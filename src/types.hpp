@@ -1,0 +1,96 @@
+#pragma once
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <variant>
+#include <vector>
+
+namespace raha {
+
+enum class DeclaredTypeKind { Int, UnsignedInt, Float, Bool, Array };
+
+inline const char* declaredTypeName(DeclaredTypeKind kind) {
+    switch (kind) {
+        case DeclaredTypeKind::Int: return "int";
+        case DeclaredTypeKind::UnsignedInt: return "unsigned int";
+        case DeclaredTypeKind::Float: return "float";
+        case DeclaredTypeKind::Bool: return "bool";
+        case DeclaredTypeKind::Array: return "array";
+    }
+    return "?";
+}
+
+enum class StaticTypeKind { Unknown, Int, UnsignedInt, Float, Bool, Array };
+
+inline const char* staticTypeName(StaticTypeKind kind) {
+    switch (kind) {
+        case StaticTypeKind::Unknown: return "unknown";
+        case StaticTypeKind::Int: return "int";
+        case StaticTypeKind::UnsignedInt: return "unsigned int";
+        case StaticTypeKind::Float: return "float";
+        case StaticTypeKind::Bool: return "bool";
+        case StaticTypeKind::Array: return "array";
+    }
+    return "?";
+}
+
+struct StaticType {
+    StaticTypeKind kind = StaticTypeKind::Unknown;
+};
+
+inline StaticType unknownType() { return StaticType{StaticTypeKind::Unknown}; }
+inline StaticType typeOf(StaticTypeKind k) { return StaticType{k}; }
+inline bool isIntegerType(const StaticType& t) {
+    return t.kind == StaticTypeKind::Int || t.kind == StaticTypeKind::UnsignedInt;
+}
+inline bool isNumericType(const StaticType& t) {
+    return t.kind == StaticTypeKind::Int || t.kind == StaticTypeKind::UnsignedInt ||
+           t.kind == StaticTypeKind::Float;
+}
+inline bool isUnknownType(const StaticType& t) { return t.kind == StaticTypeKind::Unknown; }
+
+struct ArrayValue;
+
+struct Value {
+    using ArrayPtr = std::shared_ptr<ArrayValue>;
+    using Storage = std::variant<long long, unsigned long long, double, bool, ArrayPtr>;
+
+    Storage data;
+
+    Value() : data(0LL) {}
+    explicit Value(long long v) : data(v) {}
+    explicit Value(unsigned long long v) : data(v) {}
+    explicit Value(double v) : data(v) {}
+    explicit Value(bool v) : data(v) {}
+    explicit Value(ArrayPtr v) : data(std::move(v)) {}
+
+    bool isInt() const { return std::holds_alternative<long long>(data); }
+    bool isUInt() const { return std::holds_alternative<unsigned long long>(data); }
+    bool isFloat() const { return std::holds_alternative<double>(data); }
+    bool isBool() const { return std::holds_alternative<bool>(data); }
+    bool isArray() const { return std::holds_alternative<ArrayPtr>(data); }
+    bool isInteger() const { return isInt() || isUInt(); }
+
+    long long asInt() const { return std::get<long long>(data); }
+    unsigned long long asUInt() const { return std::get<unsigned long long>(data); }
+    double asFloat() const { return std::get<double>(data); }
+    bool asBool() const { return std::get<bool>(data); }
+    const ArrayPtr& asArray() const { return std::get<ArrayPtr>(data); }
+};
+
+struct ArrayValue {
+    std::vector<Value> elements;
+    explicit ArrayValue(std::vector<Value> elems) : elements(std::move(elems)) {}
+};
+
+inline const char* valueTypeName(const Value& value) {
+    if (value.isInt()) return "int";
+    if (value.isUInt()) return "unsigned int";
+    if (value.isFloat()) return "float";
+    if (value.isBool()) return "bool";
+    if (value.isArray()) return "array";
+    return "?";
+}
+
+}

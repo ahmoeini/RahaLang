@@ -1,0 +1,30 @@
+#pragma once
+
+#include <string>
+
+namespace raha {
+
+enum class TokenKind {
+    IntLit, FloatLit, Ident,
+    KwIf, KwElse, KwWhile, KwFor, KwIn, KwOf, KwForeach, KwFunction, KwReturn,
+    KwAnd, KwOr, KwNot, KwShared, KwFixed, KwInt, KwUnsigned, KwFloat, KwBool, KwArray,
+    KwTrue, KwFalse,
+    Plus, Minus, Star, Slash, Percent,
+    Eq, EqEq, NotEq, Lt, Gt, Le, Ge,
+    ColonEq, Colon, Semicolon, Comma, DotDot,
+    LParen, RParen, LBracket, RBracket, LBrace, RBrace,
+    Newline, Eof
+};
+
+struct Token {
+    TokenKind kind = TokenKind::Eof;
+    std::string lexeme;
+    int line = 1;
+    int col = 1;
+    int indent = 1;
+};
+
+const char* tokenKindName(TokenKind kind);
+std::string describeToken(const Token& token);
+
+}
