@@ -10,6 +10,7 @@ add_library(raha_core STATIC
     src/lexer.cpp
     src/ast.cpp
     src/parser.cpp
+    src/analyzer.cpp
 )
 target_include_directories(raha_core PUBLIC src)
 if(MSVC)
