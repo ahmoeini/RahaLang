@@ -7,6 +7,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 add_library(raha_core STATIC
     src/diagnostic.cpp
+    src/lexer.cpp
 )
 target_include_directories(raha_core PUBLIC src)
 if(MSVC)
