@@ -11,6 +11,8 @@ add_library(raha_core STATIC
     src/ast.cpp
     src/parser.cpp
     src/analyzer.cpp
+    src/environment.cpp
+    src/interpreter.cpp
 )
 target_include_directories(raha_core PUBLIC src)
 if(MSVC)
@@ -18,3 +20,6 @@ if(MSVC)
 else()
     target_compile_options(raha_core PRIVATE -Wall -Wextra -Wpedantic)
 endif()
+
+add_executable(raha src/main.cpp)
+target_link_libraries(raha PRIVATE raha_core)
