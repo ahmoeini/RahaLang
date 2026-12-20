@@ -1,0 +1,181 @@
+#include "ast.hpp"
+
+#include <sstream>
+
+namespace raha {
+
+namespace {
+std::string pad(int n) { return std::string(static_cast<size_t>(n) * 2, ' '); }
+std::string loc(int line) { return " (line " + std::to_string(line) + ")"; }
+std::string boolStr(bool v) { return v ? "true" : "false"; }
+}
+
+const char* binaryOpName(BinaryOp op) {
+    switch (op) {
+        case BinaryOp::Add: return "+";
+        case BinaryOp::Sub: return "-";
+        case BinaryOp::Mul: return "*";
+        case BinaryOp::Div: return "/";
+        case BinaryOp::Mod: return "%";
+        case BinaryOp::Eq: return "==";
+        case BinaryOp::Ne: return "!=";
+        case BinaryOp::Lt: return "<";
+        case BinaryOp::Gt: return ">";
+        case BinaryOp::Le: return "<=";
+        case BinaryOp::Ge: return ">=";
+        case BinaryOp::And: return "and";
+        case BinaryOp::Or: return "or";
+    }
+    return "?";
+}
+
+const char* unaryOpName(UnaryOp op) {
+    switch (op) {
+        case UnaryOp::Neg: return "-";
+        case UnaryOp::Not: return "not";
+    }
+    return "?";
+}
+
+Expr::~Expr() = default;
+Stmt::~Stmt() = default;
+
+std::string IntLitExpr::dump(int indent) const {
+    return pad(indent) + "Int " + std::to_string(value) + loc(line) + "\n";
+}
+std::string FloatLitExpr::dump(int indent) const {
+    std::ostringstream os;
+    os << pad(indent) << "Float " << value << loc(line) << "\n";
+    return os.str();
+}
+std::string BoolLitExpr::dump(int indent) const {
+    return pad(indent) + "Bool " + boolStr(value) + loc(line) + "\n";
+}
+std::string VarExpr::dump(int indent) const {
+    return pad(indent) + "Var " + name + loc(line) + "\n";
+}
+std::string ArrayLitExpr::dump(int indent) const {
+    std::string s = pad(indent) + "ArrayLit" + loc(line) + "\n";
+    for (const auto& e : elements) s += e->dump(indent + 1);
+    return s;
+}
+std::string UnaryExpr::dump(int indent) const {
+    std::string s = pad(indent) + "Unary \"" + unaryOpName(op) + "\"" + loc(line) + "\n";
+    s += operand->dump(indent + 1);
+    return s;
+}
+std::string BinaryExpr::dump(int indent) const {
+    std::string s = pad(indent) + "Binary \"" + binaryOpName(op) + "\"" + loc(line) + "\n";
+    s += left->dump(indent + 1);
+    s += right->dump(indent + 1);
+    return s;
+}
+std::string IndexExpr::dump(int indent) const {
+    std::string s = pad(indent) + "Index" + loc(line) + "\n";
+    s += target->dump(indent + 1);
+    s += index->dump(indent + 1);
+    return s;
+}
+std::string CallExpr::dump(int indent) const {
+    std::string s = pad(indent) + "Call " + callee + loc(line) + "\n";
+    for (const auto& a : args) s += a->dump(indent + 1);
+    return s;
+}
+
+std::string Block::dump(int indent) const {
+    std::string s = pad(indent) + "Block [" +
+                    (style == BlockStyle::Brace ? "brace" : "indent") + "]" + loc(line) + "\n";
+    for (const auto& st : statements) s += st->dump(indent + 1);
+    return s;
+}
+
+std::string AssignStmt::dump(int indent) const {
+    std::string label;
+    switch (kind) {
+        case AssignKind::Assign: label = "Assign \"=\""; break;
+        case AssignKind::Declare: label = "Declare \":=\""; break;
+        case AssignKind::SharedAssign: label = "SharedAssign \"=\""; break;
+        case AssignKind::SharedDeclare: label = "SharedDeclare \":=\""; break;
+    }
+    std::string s = pad(indent) + label + " " + name + loc(line) + "\n";
+    s += value->dump(indent + 1);
+    return s;
+}
+
+std::string TypedDeclStmt::dump(int indent) const {
+    std::string s = pad(indent) + "TypedDecl " + (fixed ? "[fixed] " : "") +
+                    declaredTypeName(type) + " " + name + loc(line) + "\n";
+    s += init->dump(indent + 1);
+    return s;
+}
+
+std::string IfStmt::dump(int indent) const {
+    std::string s = pad(indent) + "If" + loc(line) + "\n";
+    s += "cond:\n" + cond->dump(indent + 1);
+    s += "then:\n" + thenBlock->dump(indent + 1);
+    if (elseBranch) {
+        s += "else:\n" + elseBranch->dump(indent + 1);
+    }
+    return s;
+}
+
+std::string WhileStmt::dump(int indent) const {
+    std::string s = pad(indent) + "While" + loc(line) + "\n";
+    s += "cond:\n" + cond->dump(indent + 1);
+    s += "body:\n" + body->dump(indent + 1);
+    return s;
+}
+
+std::string ForCStmt::dump(int indent) const {
+    std::string s = pad(indent) + "ForC " + var + " ; " + updateVar + loc(line) + "\n";
+    s += "init:\n" + init->dump(indent + 1);
+    s += "cond:\n" + cond->dump(indent + 1);
+    s += "update:\n" + update->dump(indent + 1);
+    s += "body:\n" + body->dump(indent + 1);
+    return s;
+}
+
+std::string ForInStmt::dump(int indent) const {
+    std::string s = pad(indent) + (isRange() ? "ForIn [range] " : "ForIn [index] ") + var +
+                    loc(line) + "\n";
+    s += "iterable:\n" + collection->dump(indent + 1);
+    if (rangeEnd) s += "end:\n" + rangeEnd->dump(indent + 1);
+    s += "body:\n" + body->dump(indent + 1);
+    return s;
+}
+
+std::string ForOfStmt::dump(int indent) const {
+    std::string s = pad(indent) + (viaForeach ? "Foreach " : "ForOf ") + var + loc(line) + "\n";
+    s += "iterable:\n" + collection->dump(indent + 1);
+    s += "body:\n" + body->dump(indent + 1);
+    return s;
+}
+
+std::string FuncDeclStmt::dump(int indent) const {
+    std::string s = pad(indent) + "Function " + name + "(";
+    for (size_t i = 0; i < params.size(); ++i) {
+        if (i) s += ", ";
+        s += params[i];
+    }
+    s += ")" + loc(line) + "\n";
+    s += body->dump(indent + 1);
+    return s;
+}
+
+std::string ReturnStmt::dump(int indent) const {
+    std::string s = pad(indent) + "Return" + loc(line) + "\n";
+    if (value) s += value->dump(indent + 1);
+    return s;
+}
+
+std::string ExprStmt::dump(int indent) const {
+    return pad(indent) + "ExprStmt" + loc(line) + "\n" + expr->dump(indent + 1);
+}
+
+std::string Program::dump() const {
+    std::string s = "Program\n";
+    for (const auto& st : statements) s += st->dump(1);
+    return s;
+}
+
+}
