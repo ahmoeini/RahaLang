@@ -1,0 +1,16 @@
+arr = [10, 20, 30, 40]
+print(arr[0])
+print(arr[2])
+
+total = 0
+for v of arr {
+    total = total + v
+}
+print(total)
+
+for i in arr:
+    print(i)
+
+foreach v in arr {
+    print(v)
+}

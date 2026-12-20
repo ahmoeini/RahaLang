@@ -31,9 +31,11 @@ add_executable(raha_tests
     tests/test_parser.cpp
     tests/test_analyzer.cpp
     tests/test_interpreter.cpp
+    tests/test_examples.cpp
 )
 target_link_libraries(raha_tests PRIVATE raha_core)
 target_include_directories(raha_tests PRIVATE tests)
+target_compile_definitions(raha_tests PRIVATE RAHA_EXAMPLES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples")
 if(MSVC)
     target_compile_options(raha_tests PRIVATE /utf-8)
 else()
