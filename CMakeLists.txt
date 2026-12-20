@@ -23,3 +23,20 @@ endif()
 
 add_executable(raha src/main.cpp)
 target_link_libraries(raha PRIVATE raha_core)
+
+enable_testing()
+add_executable(raha_tests
+    tests/test_main.cpp
+    tests/test_lexer.cpp
+    tests/test_parser.cpp
+    tests/test_analyzer.cpp
+    tests/test_interpreter.cpp
+)
+target_link_libraries(raha_tests PRIVATE raha_core)
+target_include_directories(raha_tests PRIVATE tests)
+if(MSVC)
+    target_compile_options(raha_tests PRIVATE /utf-8)
+else()
+    target_compile_options(raha_tests PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME raha_tests COMMAND raha_tests)
