@@ -160,7 +160,7 @@ struct ForOfStmt : Stmt {
 
 struct FuncDeclStmt : Stmt {
     std::string name;
-    std::vector<std::string> params;
+    std::vector<Param> params;
     BlockPtr body;
     std::string dump(int indent = 0) const override;
 };

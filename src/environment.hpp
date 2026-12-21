@@ -15,7 +15,7 @@ struct Block;
 
 struct FunctionDef {
     std::string name;
-    std::vector<std::string> params;
+    std::vector<Param> params;
     const Block* body = nullptr;
     std::shared_ptr<Environment> closure;
 };

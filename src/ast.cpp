@@ -181,7 +181,20 @@ std::string FuncDeclStmt::dump(int indent) const {
     std::string s = pad(indent) + "Function " + name + "(";
     for (size_t i = 0; i < params.size(); ++i) {
         if (i) s += ", ";
-        s += params[i];
+        const Param& p = params[i];
+        if (p.hasType) {
+            if (p.fixed) s += "fixed ";
+            if (p.type == DeclaredTypeKind::Ptr && p.pointerDepth > 0) {
+                for (int j = 0; j < p.pointerDepth; ++j) {
+                    if (j) s += " ";
+                    s += "ptr";
+                }
+            } else {
+                s += declaredTypeName(p.type);
+            }
+            s += " ";
+        }
+        s += p.name;
     }
     s += ")" + loc(line) + "\n";
     s += body->dump(indent + 1);

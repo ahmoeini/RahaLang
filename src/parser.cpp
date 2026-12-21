@@ -250,17 +250,50 @@ StmtPtr Parser::parseFunction() {
     }
     const Token nameTok = expect(TokenKind::Ident, "function name after function");
     expect(TokenKind::LParen, "'(' after function name");
-    std::vector<std::string> params;
+    std::vector<Param> params;
     if (!check(TokenKind::RParen)) {
-        if (isTypeKeyword(peek().kind)) {
-            error(peek(), "typed parameters or function return types are not supported in this stage");
-        }
         while (true) {
-            if (isTypeKeyword(peek().kind)) {
-                error(peek(), "typed parameters are not supported in this stage");
+            Param param;
+            const Token start = peek();
+            param.line = start.line;
+            param.col = start.col;
+            if (isTypeKeyword(start.kind)) {
+                param.hasType = true;
+                if (match(TokenKind::KwFixed)) {
+                    param.fixed = true;
+                    if (check(TokenKind::Ident)) {
+                        error(peek(), "fixed without an explicit type is not supported in this stage (for example: fixed int x = 5)");
+                    }
+                }
+                if (match(TokenKind::KwPtr)) {
+                    param.type = DeclaredTypeKind::Ptr;
+                    param.pointerDepth = 1;
+                    while (match(TokenKind::KwPtr)) ++param.pointerDepth;
+                } else if (match(TokenKind::KwInt)) {
+                    param.type = DeclaredTypeKind::Int;
+                } else if (match(TokenKind::KwUnsigned)) {
+                    if (!match(TokenKind::KwInt)) {
+                        error(peek(), "only int is allowed after unsigned (unsigned int)");
+                    }
+                    param.type = DeclaredTypeKind::UnsignedInt;
+                } else if (match(TokenKind::KwFloat)) {
+                    param.type = DeclaredTypeKind::Float;
+                } else if (match(TokenKind::KwBool)) {
+                    param.type = DeclaredTypeKind::Bool;
+                } else if (match(TokenKind::KwArray)) {
+                    param.type = DeclaredTypeKind::Array;
+                } else {
+                    error(peek(), "invalid type in typed parameter; allowed types: int, unsigned int, float, bool, array, ptr");
+                }
             }
-            const Token p = expect(TokenKind::Ident, "function parameter name");
-            params.push_back(p.lexeme);
+            if (!check(TokenKind::Ident)) {
+                if (param.hasType) {
+                    error(peek(), "expected a parameter name after parameter type");
+                }
+                error(peek(), "function parameter name");
+            }
+            param.name = advance().lexeme;
+            params.push_back(std::move(param));
             if (!match(TokenKind::Comma)) break;
         }
     }

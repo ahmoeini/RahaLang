@@ -22,6 +22,16 @@ inline const char* declaredTypeName(DeclaredTypeKind kind) {
     return "?";
 }
 
+struct Param {
+    std::string name;
+    bool hasType = false;
+    bool fixed = false;
+    DeclaredTypeKind type = DeclaredTypeKind::Int;
+    int pointerDepth = 0;
+    int line = 0;
+    int col = 0;
+};
+
 enum class StaticTypeKind { Unknown, Int, UnsignedInt, Float, Bool, Array, Ptr };
 
 inline const char* staticTypeName(StaticTypeKind kind) {
