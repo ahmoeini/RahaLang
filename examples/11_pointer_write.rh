@@ -1,0 +1,10 @@
+x = 10
+p = &x
+print(*p)
+*p = 25
+print(x, *p)
+
+y = 3
+ptr q = &y
+*q = *q + 4
+print(y, *q)

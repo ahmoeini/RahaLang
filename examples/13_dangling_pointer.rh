@@ -1,0 +1,7 @@
+function makePointer() {
+    x = 5
+    return &x
+}
+
+p = makePointer()
+print(*p)

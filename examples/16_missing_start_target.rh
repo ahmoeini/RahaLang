@@ -1,0 +1,5 @@
+startPoint = missingMain
+
+function main() {
+    print(1)
+}

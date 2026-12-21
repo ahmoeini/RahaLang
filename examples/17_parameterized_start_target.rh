@@ -1,0 +1,5 @@
+startPoint = main
+
+function main(x) {
+    print(x)
+}

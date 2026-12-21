@@ -1,0 +1,8 @@
+function f() {
+label again:
+    print(1)
+label again:
+    print(2)
+}
+
+f()

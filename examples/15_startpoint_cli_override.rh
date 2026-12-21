@@ -1,0 +1,9 @@
+startPoint = first
+
+function first() {
+    print(1)
+}
+
+function second() {
+    print(2)
+}

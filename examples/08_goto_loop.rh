@@ -1,0 +1,14 @@
+function run() {
+    i = 0
+label loop:
+    if i >= 3 {
+        goto done
+    }
+    print(i)
+    i = i + 1
+    goto loop
+label done:
+    print(99)
+}
+
+run()

@@ -1,0 +1,14 @@
+print(1)
+x = 5
+startPoint = main
+
+function first() {
+    print(2)
+}
+
+function main() {
+    print(x)
+    print(3)
+}
+
+print(4)
