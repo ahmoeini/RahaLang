@@ -420,3 +420,81 @@ TEST_CASE(analyzer_cli_start_validation) {
                                __LINE__);
     }
 }
+
+TEST_CASE(analyzer_stage3_typed_parameters) {
+    EXPECT_OK(
+        "function add(int a, int b) {\n"
+        "    return a + b\n"
+        "}\n"
+        "print(add(2, 3))\n");
+    EXPECT_OK(
+        "function all(int a, unsigned int b, float c, bool d, array e, ptr f) {\n"
+        "    return a\n"
+        "}\n"
+        "x = 1\n"
+        "print(all(1, 2, 1.5, true, [1], &x))\n");
+    EXPECT_OK(
+        "function fixedParam(fixed int x) {\n"
+        "    x = 2\n"
+        "    return x\n"
+        "}\n"
+        "print(fixedParam(1))\n");
+    EXPECT_ANALYZE_ERROR(
+        "function f(int x) {\n"
+        "    return x\n"
+        "}\n"
+        "print(f(true))\n",
+        ErrorPhase::Analyze, 4, "argument 1 for parameter 'x'");
+    EXPECT_ANALYZE_ERROR(
+        "function f(float x) {\n"
+        "    return x\n"
+        "}\n"
+        "print(f(1))\n",
+        ErrorPhase::Analyze, 4, "argument 1 for parameter 'x'");
+    EXPECT_ANALYZE_ERROR(
+        "function f(unsigned int x) {\n"
+        "    return x\n"
+        "}\n"
+        "print(f(1.5))\n",
+        ErrorPhase::Analyze, 4, "argument 1 for parameter 'x'");
+    EXPECT_ANALYZE_ERROR(
+        "function f(bool x) {\n"
+        "    return x\n"
+        "}\n"
+        "print(f(1))\n",
+        ErrorPhase::Analyze, 4, "argument 1 for parameter 'x'");
+    EXPECT_ANALYZE_ERROR(
+        "function f(array a) {\n"
+        "    return len(a)\n"
+        "}\n"
+        "print(f(5))\n",
+        ErrorPhase::Analyze, 4, "argument 1 for parameter 'a'");
+    EXPECT_ANALYZE_ERROR(
+        "function f(ptr p) {\n"
+        "    return *p\n"
+        "}\n"
+        "print(f(5))\n",
+        ErrorPhase::Analyze, 4, "argument 1 for parameter 'p'");
+    EXPECT_ANALYZE_ERROR(
+        "function f(fixed int x) {\n"
+        "    x = 1.5\n"
+        "    return x\n"
+        "}\n",
+        ErrorPhase::Analyze, 2, "type mismatch");
+    EXPECT_ANALYZE_ERROR(
+        "function f(ptr ptr p) {\n"
+        "    return 1\n"
+        "}\n",
+        ErrorPhase::Analyze, 1, "pointer-to-pointer");
+    EXPECT_ANALYZE_ERROR(
+        "function f(int x, float x) {\n"
+        "    return x\n"
+        "}\n",
+        ErrorPhase::Analyze, 1, "duplicate parameter 'x'");
+    EXPECT_ANALYZE_ERROR(
+        "startPoint = main\n"
+        "function main(int x) {\n"
+        "    return x\n"
+        "}\n",
+        ErrorPhase::Analyze, 1, "parameterless function");
+}

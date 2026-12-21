@@ -5,6 +5,7 @@
 #include "interpreter.hpp"
 #include "lexer.hpp"
 #include "parser.hpp"
+#include "precondition.hpp"
 
 #include <exception>
 #include <iostream>
@@ -84,6 +85,28 @@ inline RunOutcome runSource(const std::string& source, const std::string& cliSta
         interpreter.run(program, cliStart);
         result.ok = true;
         result.output = out.str();
+    } catch (const raha::RahaError& error) {
+        result.hasError = true;
+        result.phase = error.phase();
+        result.line = error.line();
+        result.col = error.col();
+        result.message = error.message();
+    }
+    return result;
+}
+
+inline RunOutcome analyzeSource(const std::string& source) {
+    RunOutcome result;
+    try {
+        raha::Lexer lexer(source);
+        std::vector<raha::Token> tokens = lexer.tokenize();
+        raha::Parser parser(std::move(tokens));
+        raha::Program program = parser.parseProgram();
+        raha::Analyzer analyzer;
+        analyzer.analyze(program);
+        raha::PreconditionAnalyzer preconditionAnalyzer;
+        result.output = preconditionAnalyzer.analyze(program);
+        result.ok = true;
     } catch (const raha::RahaError& error) {
         result.hasError = true;
         result.phase = error.phase();
@@ -196,5 +219,11 @@ inline void expectOutput(const RunOutcome& result, const std::string& expected,
 #define EXPECT_ERROR(src, phase, line, substr)                                    \
     do {                                                                          \
         auto r_ = ::raha_test::runSource(src);                                    \
+        ::raha_test::expectError(r_, (phase), (line), (substr), __FILE__, __LINE__); \
+    } while (0)
+
+#define EXPECT_ANALYZE_ERROR(src, phase, line, substr)                            \
+    do {                                                                          \
+        auto r_ = ::raha_test::analyzeSource(src);                                \
         ::raha_test::expectError(r_, (phase), (line), (substr), __FILE__, __LINE__); \
     } while (0)

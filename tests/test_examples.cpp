@@ -20,9 +20,27 @@ raha_test::RunOutcome runFile(const std::string& name, const std::string& cliSta
     return raha_test::runSource(ss.str(), cliStart);
 }
 
+raha_test::RunOutcome runFileAnalyze(const std::string& name) {
+    const std::string path = examplesDir() + "/" + name;
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        raha_test::reportFailure(__FILE__, __LINE__, "cannot read example file: " + path);
+        return {};
+    }
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    return raha_test::analyzeSource(ss.str());
+}
+
 void expectFileOutput(const std::string& name, const std::string& expected,
                       const char* file, int fileLine) {
     raha_test::RunOutcome r = runFile(name);
+    raha_test::expectOutput(r, expected, file, fileLine);
+}
+
+void expectFileAnalyzeOutput(const std::string& name, const std::string& expected,
+                             const char* file, int fileLine) {
+    raha_test::RunOutcome r = runFileAnalyze(name);
     raha_test::expectOutput(r, expected, file, fileLine);
 }
 
@@ -136,6 +154,46 @@ TEST_CASE(example_17_parameterized_start_target) {
                            __FILE__, __LINE__);
 }
 
+TEST_CASE(example_18_precondition_array_index) {
+    expectFileOutput("18_precondition_array_index.rh", "20\n", __FILE__, __LINE__);
+    expectFileAnalyzeOutput("18_precondition_array_index.rh",
+                            "function get(arr, i):\n"
+                            "  requires 0 <= i < len(arr)\n",
+                            __FILE__, __LINE__);
+}
+
+TEST_CASE(example_19_precondition_division) {
+    expectFileOutput("19_precondition_division.rh", "4\n", __FILE__, __LINE__);
+    expectFileAnalyzeOutput("19_precondition_division.rh",
+                            "function divide(x, y):\n"
+                            "  requires y != 0\n",
+                            __FILE__, __LINE__);
+}
+
+TEST_CASE(example_20_precondition_pointer) {
+    expectFileOutput("20_precondition_pointer.rh", "7\n", __FILE__, __LINE__);
+    expectFileAnalyzeOutput("20_precondition_pointer.rh",
+                            "function read(p):\n"
+                            "  requires p != null\n",
+                            __FILE__, __LINE__);
+}
+
+TEST_CASE(example_21_precondition_loop) {
+    expectFileOutput("21_precondition_loop.rh", "3\n", __FILE__, __LINE__);
+    expectFileAnalyzeOutput("21_precondition_loop.rh",
+                            "function advance(i, n):\n"
+                            "  requires i >= 0\n",
+                            __FILE__, __LINE__);
+}
+
+TEST_CASE(example_22_precondition_none) {
+    expectFileOutput("22_precondition_none.rh", "5\n", __FILE__, __LINE__);
+    expectFileAnalyzeOutput("22_precondition_none.rh",
+                            "function add(a, b):\n"
+                            "  (no preconditions)\n",
+                            __FILE__, __LINE__);
+}
+
 TEST_CASE(examples_directory_contains_all_files) {
     const char* names[] = {
         "01_while.rh", "02_factorial.rh", "03_array_forof.rh", "04_if_else_braces.rh",
@@ -143,7 +201,10 @@ TEST_CASE(examples_directory_contains_all_files) {
         "07_out_of_bounds.rh", "08_goto_loop.rh", "09_duplicate_label.rh",
         "10_missing_label.rh", "11_pointer_write.rh", "12_invalid_pointer_deref.rh",
         "13_dangling_pointer.rh", "14_startpoint_main.rh", "15_startpoint_cli_override.rh",
-        "16_missing_start_target.rh", "17_parameterized_start_target.rh"};
+        "16_missing_start_target.rh", "17_parameterized_start_target.rh",
+        "18_precondition_array_index.rh", "19_precondition_division.rh",
+        "20_precondition_pointer.rh", "21_precondition_loop.rh",
+        "22_precondition_none.rh"};
     for (const char* name : names) {
         std::ifstream in(examplesDir() + "/" + name, std::ios::binary);
         if (!in) {

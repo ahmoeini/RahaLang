@@ -325,10 +325,7 @@ TEST_CASE(parser_syntax_typed_declaration_rules) {
     EXPECT_PARSE_ERROR("int 5 = 1\n", 1, "variable name");
 }
 
-TEST_CASE(parser_syntax_unsupported_typed_params_and_for) {
-    EXPECT_PARSE_ERROR("function f(int x) {\n    return x\n}\n", 1, "typed parameters");
-    EXPECT_PARSE_ERROR("function f(float x) {\n    return x\n}\n", 1, "typed parameters");
-    EXPECT_PARSE_ERROR("function f(a, int x) {\n    return a\n}\n", 1, "typed parameters");
+TEST_CASE(parser_syntax_unsupported_return_type_and_for) {
     EXPECT_PARSE_ERROR("function int f() {\n    return 1\n}\n", 1, "return type");
     EXPECT_PARSE_ERROR("function f() int {\n    return 1\n}\n", 1, "return type");
     EXPECT_PARSE_ERROR("function f(a, a2)\n", 1, "expected");
@@ -384,6 +381,26 @@ TEST_CASE(parser_stage2_constructs_dump) {
     EXPECT_PARSE_ERROR("ptr ptr\n", 1, "variable name");
     EXPECT_PARSE_ERROR("startPoint = \n", 1, "function name after startPoint");
     EXPECT_PARSE_ERROR("*p + 1\n", 1, "'=' after dereferenced pointer target");
+}
+
+TEST_CASE(parser_stage3_typed_parameters) {
+    std::string d = PARSE_OK(
+        "function typed(int n, unsigned int u, float f, bool b, array arr, ptr p) {\n"
+        "    return n\n"
+        "}\n");
+    CHECK_CONTAINS(d, "Function typed(int n, unsigned int u, float f, bool b, array arr, ptr p)");
+
+    std::string mixed = PARSE_OK(
+        "function mixed(a, fixed int n, ptr ptr pp) {\n"
+        "    return a\n"
+        "}\n");
+    CHECK_CONTAINS(mixed, "Function mixed(a, fixed int n, ptr ptr pp)");
+
+    EXPECT_PARSE_ERROR("function f(fixed x) {\n    return x\n}\n", 1,
+                       "fixed without an explicit type");
+    EXPECT_PARSE_ERROR("function f(int) {\n}\n", 1, "parameter name after parameter type");
+    EXPECT_PARSE_ERROR("function f(unsigned x) {\n}\n", 1, "unsigned int");
+    EXPECT_PARSE_ERROR("function f(int x, ) {\n}\n", 1, "function parameter name");
 }
 
 TEST_CASE(parser_syntax_statement_shapes_and_literals) {

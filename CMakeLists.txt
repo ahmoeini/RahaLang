@@ -11,6 +11,7 @@ add_library(raha_core STATIC
     src/ast.cpp
     src/parser.cpp
     src/analyzer.cpp
+    src/precondition.cpp
     src/environment.cpp
     src/interpreter.cpp
 )
@@ -30,6 +31,7 @@ add_executable(raha_tests
     tests/test_lexer.cpp
     tests/test_parser.cpp
     tests/test_analyzer.cpp
+    tests/test_precondition.cpp
     tests/test_interpreter.cpp
     tests/test_examples.cpp
 )

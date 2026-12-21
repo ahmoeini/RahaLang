@@ -1145,3 +1145,111 @@ function main() {
 )",
         "6\n");
 }
+
+TEST_CASE(interpreter_stage3_typed_parameters) {
+    EXPECT_OUTPUT(
+        R"(function add(int a, int b) {
+    return a + b
+}
+print(add(2, 3))
+)",
+        "5\n");
+
+    EXPECT_OUTPUT(
+        R"(function show(unsigned int u, float f, bool b) {
+    print(u, f, b)
+}
+show(2, 1.5, true)
+)",
+        "2 1.5 true\n");
+
+    EXPECT_OUTPUT(
+        R"(function first(array a, int i) {
+    return a[i]
+}
+print(first([4, 5], 1))
+)",
+        "5\n");
+
+    EXPECT_OUTPUT(
+        R"(function read(ptr p) {
+    return *p
+}
+x = 9
+print(read(&x))
+)",
+        "9\n");
+
+    EXPECT_OUTPUT(
+        R"(function change(int x) {
+    x = 1.5
+    return x
+}
+print(change(1))
+)",
+        "1.5\n");
+
+    EXPECT_OUTPUT(
+        R"(function keep(fixed int x) {
+    x = 2
+    return x
+}
+print(keep(1))
+)",
+        "2\n");
+}
+
+TEST_CASE(interpreter_stage3_typed_parameter_runtime_checks) {
+    EXPECT_ERROR(
+        R"(function id(v) {
+    return v
+}
+function need(int x) {
+    return x
+}
+print(need(id(1.5)))
+)",
+        ErrorPhase::Runtime, 7, "parameter 'x'");
+
+    EXPECT_ERROR(
+        R"(function id(v) {
+    return v
+}
+function need(unsigned int u) {
+    return u
+}
+print(need(id(-1)))
+)",
+        ErrorPhase::Runtime, 7, "negative value");
+
+    EXPECT_ERROR(
+        R"(function set(fixed int x, v) {
+    x = v
+    return x
+}
+print(set(1, 1.5))
+)",
+        ErrorPhase::Runtime, 2, "variable 'x'");
+
+    EXPECT_ERROR(
+        R"(function id(v) {
+    return v
+}
+function first(array a) {
+    return len(a)
+}
+print(first(id(5)))
+)",
+        ErrorPhase::Runtime, 7, "parameter 'a'");
+
+    EXPECT_ERROR(
+        R"(function id(v) {
+    return v
+}
+function read(ptr p) {
+    return *p
+}
+print(read(id(5)))
+)",
+        ErrorPhase::Runtime, 7, "parameter 'p'");
+}
