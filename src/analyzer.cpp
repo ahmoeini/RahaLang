@@ -10,6 +10,18 @@ namespace {
 bool isBoolOrNumeric(const StaticType& t) {
     return t.kind == StaticTypeKind::Bool || isNumericType(t);
 }
+
+bool isDeclaredCompatible(DeclaredTypeKind declared, const StaticType& rhs) {
+    switch (declared) {
+        case DeclaredTypeKind::Int:
+        case DeclaredTypeKind::UnsignedInt: return isIntegerType(rhs);
+        case DeclaredTypeKind::Float: return rhs.kind == StaticTypeKind::Float;
+        case DeclaredTypeKind::Bool: return rhs.kind == StaticTypeKind::Bool;
+        case DeclaredTypeKind::Array: return rhs.kind == StaticTypeKind::Array;
+        case DeclaredTypeKind::Ptr: return rhs.kind == StaticTypeKind::Ptr;
+    }
+    return false;
+}
 }
 
 void Analyzer::analyze(const Program& program) {
@@ -17,6 +29,9 @@ void Analyzer::analyze(const Program& program) {
     inFunction_ = false;
     returnTypes_.clear();
     hasBareReturn_ = false;
+    currentFunctionName_.clear();
+    currentLabels_.clear();
+    startPoints_.clear();
 
     Scope top;
     top.kind = ScopeKind::TopLevel;
@@ -25,6 +40,34 @@ void Analyzer::analyze(const Program& program) {
     for (const auto& stmt : program.statements) {
         bool terminated = analyzeStmt(*stmt);
         if (terminated) break;
+    }
+
+    for (const auto& sp : startPoints_) {
+        validateStartTarget(sp.name, sp.line, sp.col, "startPoint");
+    }
+}
+
+void Analyzer::validateCliStartTarget(const std::string& name) const {
+    validateStartTarget(name, 1, 1, "--start");
+}
+
+void Analyzer::validateStartTarget(const std::string& name, int line, int col,
+                                   const std::string& context) const {
+    if (scopes_.empty()) {
+        error(line, col, context + " target '" + name + "' is not defined");
+    }
+    auto it = scopes_[0].symbols.find(name);
+    if (it == scopes_[0].symbols.end()) {
+        error(line, col, context + " target '" + name + "' is not defined");
+    }
+    if (!it->second.isFunction) {
+        error(line, col, context + " target '" + name + "' is not a function");
+    }
+    if (!it->second.func.params.empty()) {
+        error(line, col, context + " target '" + name +
+                              "' must be a parameterless function (it has " +
+                              std::to_string(it->second.func.params.size()) +
+                              (it->second.func.params.size() == 1 ? " parameter)" : " parameters)"));
     }
 }
 
@@ -78,6 +121,7 @@ StaticType Analyzer::canonicalDeclared(DeclaredTypeKind declared) {
         case DeclaredTypeKind::Float: return typeOf(StaticTypeKind::Float);
         case DeclaredTypeKind::Bool: return typeOf(StaticTypeKind::Bool);
         case DeclaredTypeKind::Array: return typeOf(StaticTypeKind::Array);
+        case DeclaredTypeKind::Ptr: return typeOf(StaticTypeKind::Ptr);
     }
     return unknownType();
 }
@@ -86,19 +130,10 @@ void Analyzer::checkDeclaredCompatible(DeclaredTypeKind declared, const StaticTy
                                        const std::string& name, int line, int col,
                                        const std::string& context) const {
     if (isUnknownType(rhs)) return;
-    bool ok = false;
-    switch (declared) {
-        case DeclaredTypeKind::Int:
-        case DeclaredTypeKind::UnsignedInt: ok = isIntegerType(rhs); break;
-        case DeclaredTypeKind::Float: ok = (rhs.kind == StaticTypeKind::Float); break;
-        case DeclaredTypeKind::Bool: ok = (rhs.kind == StaticTypeKind::Bool); break;
-        case DeclaredTypeKind::Array: ok = (rhs.kind == StaticTypeKind::Array); break;
-    }
-    if (!ok) {
-        error(line, col, "type mismatch: " + context + " for '" + name + "' has type " +
-                             declaredTypeName(declared) + ", but value has type " +
-                             staticTypeName(rhs.kind));
-    }
+    if (isDeclaredCompatible(declared, rhs)) return;
+    error(line, col, "type mismatch: " + context + " for '" + name + "' has type " +
+                         declaredTypeName(declared) + ", but value has type " +
+                         staticTypeName(rhs.kind));
 }
 
 void Analyzer::checkFixedCompatible(const VarInfo& info, const StaticType& rhs,
@@ -111,6 +146,7 @@ void Analyzer::checkFixedCompatible(const VarInfo& info, const StaticType& rhs,
         case DeclaredTypeKind::Float: ok = (rhs.kind == StaticTypeKind::Float); break;
         case DeclaredTypeKind::Bool: ok = (rhs.kind == StaticTypeKind::Bool); break;
         case DeclaredTypeKind::Array: ok = (rhs.kind == StaticTypeKind::Array); break;
+        case DeclaredTypeKind::Ptr: ok = (rhs.kind == StaticTypeKind::Ptr); break;
     }
     if (!ok) {
         error(line, col, "type mismatch: variable '" + name + "' has type " +
@@ -198,6 +234,43 @@ Analyzer::Scopes Analyzer::mergeStates(const Scopes& a, const Scopes& b) {
     return out;
 }
 
+void Analyzer::collectLabels(const Stmt& stmt, const std::string& functionName,
+                             std::map<std::string, std::pair<int, int>>& labels) {
+    if (auto* l = dynamic_cast<const LabelStmt*>(&stmt)) {
+        if (labels.find(l->name) != labels.end()) {
+            error(l->line, l->col,
+                  "duplicate label '" + l->name + "' in function '" + functionName + "'");
+        }
+        labels[l->name] = {l->line, l->col};
+        return;
+    }
+    if (auto* b = dynamic_cast<const Block*>(&stmt)) {
+        for (const auto& st : b->statements) collectLabels(*st, functionName, labels);
+        return;
+    }
+    if (auto* s = dynamic_cast<const IfStmt*>(&stmt)) {
+        collectLabels(*s->thenBlock, functionName, labels);
+        if (s->elseBranch) collectLabels(*s->elseBranch, functionName, labels);
+        return;
+    }
+    if (auto* s = dynamic_cast<const WhileStmt*>(&stmt)) {
+        collectLabels(*s->body, functionName, labels);
+        return;
+    }
+    if (auto* s = dynamic_cast<const ForCStmt*>(&stmt)) {
+        collectLabels(*s->body, functionName, labels);
+        return;
+    }
+    if (auto* s = dynamic_cast<const ForInStmt*>(&stmt)) {
+        collectLabels(*s->body, functionName, labels);
+        return;
+    }
+    if (auto* s = dynamic_cast<const ForOfStmt*>(&stmt)) {
+        collectLabels(*s->body, functionName, labels);
+        return;
+    }
+}
+
 bool Analyzer::analyzeStmt(Stmt& stmt) {
     if (auto* b = dynamic_cast<Block*>(&stmt)) return analyzeBlock(*b);
     if (auto* s = dynamic_cast<IfStmt*>(&stmt)) return analyzeIf(*s);
@@ -210,6 +283,9 @@ bool Analyzer::analyzeStmt(Stmt& stmt) {
     if (auto* s = dynamic_cast<AssignStmt*>(&stmt)) return analyzeAssign(*s);
     if (auto* s = dynamic_cast<TypedDeclStmt*>(&stmt)) return analyzeTypedDecl(*s);
     if (auto* s = dynamic_cast<ExprStmt*>(&stmt)) return analyzeExprStmt(*s);
+    if (auto* s = dynamic_cast<LabelStmt*>(&stmt)) return analyzeLabel(*s);
+    if (auto* s = dynamic_cast<GotoStmt*>(&stmt)) return analyzeGoto(*s);
+    if (auto* s = dynamic_cast<StartPointDecl*>(&stmt)) return analyzeStartPoint(*s);
     error(stmt.line, stmt.col, "unknown statement node during analysis");
 }
 
@@ -429,6 +505,12 @@ bool Analyzer::analyzeFunction(FuncDeclStmt& stmt) {
     inFunction_ = true;
     returnTypes_.clear();
     hasBareReturn_ = false;
+    std::map<std::string, std::pair<int, int>> oldLabels = std::move(currentLabels_);
+    std::string oldFunctionName = std::move(currentFunctionName_);
+    std::map<std::string, std::pair<int, int>> labels;
+    collectLabels(*stmt.body, stmt.name, labels);
+    currentLabels_ = std::move(labels);
+    currentFunctionName_ = stmt.name;
 
     analyzeBlock(*stmt.body);
 
@@ -443,6 +525,8 @@ bool Analyzer::analyzeFunction(FuncDeclStmt& stmt) {
     inFunction_ = oldInFunction;
     returnTypes_ = std::move(oldReturnTypes);
     hasBareReturn_ = oldBare;
+    currentLabels_ = std::move(oldLabels);
+    currentFunctionName_ = std::move(oldFunctionName);
     scopes_ = std::move(saved);
 
     auto it = scopes_[0].symbols.find(stmt.name);
@@ -468,53 +552,82 @@ bool Analyzer::analyzeAssign(AssignStmt& stmt) {
     StaticType rhs = analyzeExpr(*stmt.value);
 
     if (stmt.kind == AssignKind::SharedAssign || stmt.kind == AssignKind::SharedDeclare) {
+        auto* targetVar = dynamic_cast<VarExpr*>(stmt.target.get());
+        if (!targetVar) {
+            error(stmt.line, stmt.col, "shared assignment target must be a variable");
+        }
+        const std::string& name = targetVar->name;
         size_t targetIdx = scopes_.size() - 1;
         while (targetIdx > 0 && scopes_[targetIdx].kind == ScopeKind::Block) --targetIdx;
         Scope& target = scopes_[targetIdx];
 
-        auto it = target.symbols.find(stmt.name);
+        auto it = target.symbols.find(name);
         if (stmt.kind == AssignKind::SharedDeclare) {
-            checkBuiltinName(stmt.name, stmt.line, stmt.col);
+            checkBuiltinName(name, stmt.line, stmt.col);
             if (it != target.symbols.end()) {
                 if (it->second.isFunction) {
-                    error(stmt.line, stmt.col, "name '" + stmt.name + "' is already defined as a function");
+                    error(stmt.line, stmt.col, "name '" + name + "' is already defined as a function");
                 }
-                error(stmt.line, stmt.col, "redefinition of variable '" + stmt.name +
+                error(stmt.line, stmt.col, "redefinition of variable '" + name +
                                                "' with shared := is not allowed in the target scope");
             }
             Symbol sym;
             sym.isFunction = false;
             sym.var.type = rhs;
-            target.symbols[stmt.name] = std::move(sym);
+            target.symbols[name] = std::move(sym);
         } else {
             if (it == target.symbols.end()) {
-                checkBuiltinName(stmt.name, stmt.line, stmt.col);
+                checkBuiltinName(name, stmt.line, stmt.col);
                 Symbol sym;
                 sym.isFunction = false;
                 sym.var.type = rhs;
-                target.symbols[stmt.name] = std::move(sym);
+                target.symbols[name] = std::move(sym);
             } else if (it->second.isFunction) {
-                error(stmt.line, stmt.col, "cannot assign to function '" + stmt.name + "'");
+                error(stmt.line, stmt.col, "cannot assign to function '" + name + "'");
             } else {
-                assignToVar(it->second.var, stmt.name, rhs, stmt.line, stmt.col);
+                assignToVar(it->second.var, name, rhs, stmt.line, stmt.col);
             }
         }
         return false;
     }
 
     if (stmt.kind == AssignKind::Declare) {
+        auto* targetVar = dynamic_cast<VarExpr*>(stmt.target.get());
+        if (!targetVar) {
+            error(stmt.line, stmt.col, "declaration ':=' target must be a variable");
+        }
         VarInfo info;
         info.type = rhs;
-        declareLocal(stmt.name, info, stmt.line, stmt.col);
+        declareLocal(targetVar->name, info, stmt.line, stmt.col);
         return false;
     }
 
-    assignPlain(stmt.name, rhs, stmt.line, stmt.col);
-    return false;
+    if (auto* targetVar = dynamic_cast<VarExpr*>(stmt.target.get())) {
+        assignPlain(targetVar->name, rhs, stmt.line, stmt.col);
+        return false;
+    }
+    if (auto* deref = dynamic_cast<DerefExpr*>(stmt.target.get())) {
+        analyzeDeref(*deref);
+        if (rhs.kind == StaticTypeKind::Ptr) {
+            error(stmt.line, stmt.col,
+                  "type mismatch: cannot assign a pointer through dereference (pointer-to-pointer is not supported)");
+        }
+        if (rhs.kind == StaticTypeKind::Array) {
+            error(stmt.line, stmt.col,
+                  "type mismatch: cannot assign an array through pointer dereference (pointers refer to scalar variables)");
+        }
+        return false;
+    }
+    error(stmt.line, stmt.col, "invalid assignment target (expected a variable or *pointer)");
 }
 
 bool Analyzer::analyzeTypedDecl(TypedDeclStmt& stmt) {
     checkBuiltinName(stmt.name, stmt.line, stmt.col);
+    if (stmt.type == DeclaredTypeKind::Ptr && stmt.pointerDepth > 1) {
+        error(stmt.line, stmt.col,
+              "pointer-to-pointer is not supported in this stage (declaration '" + stmt.name +
+                  "' has pointer depth " + std::to_string(stmt.pointerDepth) + ")");
+    }
     if (lookupLocal(stmt.name) != nullptr) {
         error(stmt.line, stmt.col, "redefinition of variable '" + stmt.name + "' in the same scope is not allowed");
     }
@@ -536,6 +649,36 @@ bool Analyzer::analyzeExprStmt(ExprStmt& stmt) {
     return false;
 }
 
+bool Analyzer::analyzeLabel(LabelStmt& stmt) {
+    if (!inFunction_) {
+        error(stmt.line, stmt.col, "label is only allowed inside a function");
+    }
+    return false;
+}
+
+bool Analyzer::analyzeGoto(GotoStmt& stmt) {
+    if (!inFunction_) {
+        error(stmt.line, stmt.col, "goto is only allowed inside a function");
+    }
+    if (currentLabels_.find(stmt.name) == currentLabels_.end()) {
+        error(stmt.line, stmt.col, "goto target label '" + stmt.name +
+                                       "' is not defined in function '" + currentFunctionName_ + "'");
+    }
+    return false;
+}
+
+bool Analyzer::analyzeStartPoint(StartPointDecl& stmt) {
+    if (inFunction_ || scopes_.size() != 1) {
+        error(stmt.line, stmt.col, "startPoint is only allowed at top level");
+    }
+    if (!startPoints_.empty()) {
+        error(stmt.line, stmt.col,
+              "duplicate startPoint declaration (already set to '" + startPoints_[0].name + "')");
+    }
+    startPoints_.push_back({stmt.name, stmt.line, stmt.col});
+    return false;
+}
+
 StaticType Analyzer::analyzeExpr(Expr& expr) {
     if (auto* e = dynamic_cast<IntLitExpr*>(&expr)) { (void)e; return typeOf(StaticTypeKind::Int); }
     if (auto* e = dynamic_cast<FloatLitExpr*>(&expr)) { (void)e; return typeOf(StaticTypeKind::Float); }
@@ -546,10 +689,51 @@ StaticType Analyzer::analyzeExpr(Expr& expr) {
         return typeOf(StaticTypeKind::Array);
     }
     if (auto* e = dynamic_cast<UnaryExpr*>(&expr)) return analyzeUnary(*e);
+    if (auto* e = dynamic_cast<AddressOfExpr*>(&expr)) return analyzeAddressOf(*e);
+    if (auto* e = dynamic_cast<DerefExpr*>(&expr)) return analyzeDeref(*e);
     if (auto* e = dynamic_cast<BinaryExpr*>(&expr)) return analyzeBinary(*e);
     if (auto* e = dynamic_cast<IndexExpr*>(&expr)) return analyzeIndex(*e);
     if (auto* e = dynamic_cast<CallExpr*>(&expr)) return analyzeCall(*e);
     error(expr.line, expr.col, "unknown expression node during analysis");
+}
+
+StaticType Analyzer::analyzeAddressOf(AddressOfExpr& expr) {
+    auto* var = dynamic_cast<VarExpr*>(expr.operand.get());
+    if (!var) {
+        error(expr.line, expr.col,
+              "address-of (&) is only allowed on a local variable (not arrays, array elements, or functions)");
+    }
+    Symbol* sym = lookup(var->name);
+    if (!sym) {
+        error(var->line, var->col, "variable '" + var->name + "' is not defined");
+    }
+    if (sym->isFunction) {
+        error(expr.line, expr.col, "cannot take address of function '" + var->name + "'");
+    }
+    StaticType t = sym->var.type;
+    if (t.kind == StaticTypeKind::Array) {
+        error(expr.line, expr.col,
+              "cannot take address of array variable '" + var->name +
+                  "' (only non-array scalar variables are supported)");
+    }
+    if (t.kind == StaticTypeKind::Ptr) {
+        error(expr.line, expr.col,
+              "pointer-to-pointer is not supported: cannot take address of pointer variable '" +
+                  var->name + "'");
+    }
+    return typeOf(StaticTypeKind::Ptr);
+}
+
+StaticType Analyzer::analyzeDeref(DerefExpr& expr) {
+    if (dynamic_cast<DerefExpr*>(expr.operand.get()) != nullptr) {
+        error(expr.line, expr.col,
+              "pointer-to-pointer is not supported: multiple dereference is not allowed");
+    }
+    StaticType t = analyzeExpr(*expr.operand);
+    if (t.kind == StaticTypeKind::Ptr || isUnknownType(t)) return unknownType();
+    error(expr.line, expr.col,
+          "dereference (*) is only allowed on pointer (ptr) values (got: " +
+              std::string(staticTypeName(t.kind)) + ")");
 }
 
 StaticType Analyzer::analyzeVar(VarExpr& expr) {
@@ -566,6 +750,11 @@ StaticType Analyzer::analyzeVar(VarExpr& expr) {
 
 StaticType Analyzer::analyzeUnary(UnaryExpr& expr) {
     StaticType t = analyzeExpr(*expr.operand);
+    if (t.kind == StaticTypeKind::Ptr) {
+        error(expr.line, expr.col,
+              "operator " + std::string(unaryOpName(expr.op)) +
+                  " is not allowed on pointer values (pointer arithmetic and logic are not supported)");
+    }
     if (expr.op == UnaryOp::Not) {
         if (!isUnknownType(t) && !isBoolOrNumeric(t)) {
             error(expr.line, expr.col, "operator not is only allowed on Bool or numeric values (got: " +
@@ -586,6 +775,12 @@ StaticType Analyzer::analyzeUnary(UnaryExpr& expr) {
 StaticType Analyzer::analyzeBinary(BinaryExpr& expr) {
     StaticType l = analyzeExpr(*expr.left);
     StaticType r = analyzeExpr(*expr.right);
+
+    if (l.kind == StaticTypeKind::Ptr || r.kind == StaticTypeKind::Ptr) {
+        error(expr.line, expr.col,
+              "operator '" + std::string(binaryOpName(expr.op)) +
+                  "' is not allowed on pointer values (pointer arithmetic and comparison are not supported)");
+    }
 
     if (expr.op == BinaryOp::And || expr.op == BinaryOp::Or) {
         if (!isUnknownType(l) && !isBoolOrNumeric(l)) {
@@ -676,6 +871,10 @@ StaticType Analyzer::analyzeBinary(BinaryExpr& expr) {
 StaticType Analyzer::analyzeIndex(IndexExpr& expr) {
     StaticType targetT = analyzeExpr(*expr.target);
     StaticType indexT = analyzeExpr(*expr.index);
+    if (targetT.kind == StaticTypeKind::Ptr) {
+        error(expr.target->line, expr.target->col,
+              "index access on pointer values is not supported (pointer indexing is disabled)");
+    }
     if (!isUnknownType(targetT) && targetT.kind != StaticTypeKind::Array) {
         error(expr.target->line, expr.target->col,
               "index access is only allowed on arrays (got: " +

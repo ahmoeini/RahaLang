@@ -5,6 +5,7 @@
 
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace raha {
@@ -12,6 +13,8 @@ namespace raha {
 class Analyzer {
 public:
     void analyze(const Program& program);
+
+    void validateCliStartTarget(const std::string& name) const;
 
 private:
     struct FuncInfo {
@@ -38,12 +41,22 @@ private:
         std::map<std::string, Symbol> symbols;
     };
 
+    struct StartPointRecord {
+        std::string name;
+        int line = 0;
+        int col = 0;
+    };
+
     using Scopes = std::vector<Scope>;
 
     Scopes scopes_;
     bool inFunction_ = false;
     std::vector<StaticType> returnTypes_;
     bool hasBareReturn_ = false;
+
+    std::string currentFunctionName_;
+    std::map<std::string, std::pair<int, int>> currentLabels_;
+    std::vector<StartPointRecord> startPoints_;
 
     [[noreturn]] void error(int line, int col, const std::string& message) const;
 
@@ -65,6 +78,11 @@ private:
     void assignPlain(const std::string& name, const StaticType& rhs, int line, int col);
     void degradeGlobals();
 
+    void collectLabels(const Stmt& stmt, const std::string& functionName,
+                       std::map<std::string, std::pair<int, int>>& labels);
+    void validateStartTarget(const std::string& name, int line, int col,
+                             const std::string& context) const;
+
     static StaticType canonicalDeclared(DeclaredTypeKind declared);
     static StaticType joinTypes(const StaticType& a, const StaticType& b);
     static Scopes mergeStates(const Scopes& a, const Scopes& b);
@@ -81,6 +99,9 @@ private:
     bool analyzeAssign(AssignStmt& stmt);
     bool analyzeTypedDecl(TypedDeclStmt& stmt);
     bool analyzeExprStmt(ExprStmt& stmt);
+    bool analyzeLabel(LabelStmt& stmt);
+    bool analyzeGoto(GotoStmt& stmt);
+    bool analyzeStartPoint(StartPointDecl& stmt);
 
     StaticType analyzeExpr(Expr& expr);
     StaticType analyzeUnary(UnaryExpr& expr);
@@ -88,6 +109,8 @@ private:
     StaticType analyzeIndex(IndexExpr& expr);
     StaticType analyzeCall(CallExpr& expr);
     StaticType analyzeVar(VarExpr& expr);
+    StaticType analyzeAddressOf(AddressOfExpr& expr);
+    StaticType analyzeDeref(DerefExpr& expr);
 };
 
 }
