@@ -128,10 +128,8 @@ TEST_CASE(lexer_indentation_columns) {
 }
 
 TEST_CASE(lexer_rejects_out_of_scope_constructs) {
-    expectLexError("goto x\n", 1, "goto");
     expectLexError("x = \"hello\"\n", 1, "string");
     expectLexError("x = 'a'\n", 1, "char");
-    expectLexError("x = &y\n", 1, "'&'");
     expectLexError("x = a -> b\n", 1, "'->'");
     expectLexError("x = 1 | 2\n", 1, "'|'");
     expectLexError("x = !y\n", 1, "'!'");
@@ -139,10 +137,27 @@ TEST_CASE(lexer_rejects_out_of_scope_constructs) {
     expectLexError("x = 1 @ 2\n", 2 - 1, "'@'");
     expectLexError("/* unclosed\n", 1, "comment");
     expectLexError("startFrom = main\n", 1, "startFrom");
-    expectLexError("startPoint = 3\n", 1, "startFrom/startPoint");
     expectLexError("struct S { }\n", 1, "struct");
     expectLexError("x = new int\n", 1, "new");
     expectLexError("enum E { }\n", 1, "enum");
+}
+
+TEST_CASE(lexer_stage2_keywords_and_pointer_operators) {
+    auto tokens = lexAll("goto done\nlabel done:\nptr p = &x\np = *q\nstartPoint = main\n");
+    std::vector<TokenKind> kinds;
+    for (const auto& t : tokens) {
+        if (t.kind != TokenKind::Newline) kinds.push_back(t.kind);
+    }
+    std::vector<TokenKind> expected = {
+        TokenKind::KwGoto, TokenKind::Ident,
+        TokenKind::KwLabel, TokenKind::Ident, TokenKind::Colon,
+        TokenKind::KwPtr, TokenKind::Ident, TokenKind::Eq, TokenKind::Amp, TokenKind::Ident,
+        TokenKind::Ident, TokenKind::Eq, TokenKind::Star, TokenKind::Ident,
+        TokenKind::KwStartPoint, TokenKind::Eq, TokenKind::Ident, TokenKind::Eof
+    };
+    CHECK(kinds == expected);
+    CHECK_EQ(tokens[10].lexeme, "&");
+    CHECK_EQ(tokens[15].lexeme, "*");
 }
 
 TEST_CASE(lexer_unsupported_identifier_is_error_at_right_line) {

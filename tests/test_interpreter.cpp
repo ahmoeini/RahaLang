@@ -880,3 +880,268 @@ print(get(arr, 2))
 )",
         ErrorPhase::Runtime, 2, "out of bounds");
 }
+
+TEST_CASE(interpreter_goto_loops_and_blocks) {
+    EXPECT_OUTPUT(
+        R"(function run() {
+    i = 0
+label loop:
+    if i >= 3 {
+        goto done
+    }
+    print(i)
+    i = i + 1
+    goto loop
+label done:
+    print(99)
+}
+run()
+)",
+        "0\n1\n2\n99\n");
+
+    EXPECT_OUTPUT(
+        R"(function f() {
+    x = 1
+    if true {
+        x = 2
+        goto out
+        x = 3
+    }
+label out:
+    print(x)
+}
+f()
+)",
+        "2\n");
+
+    EXPECT_OUTPUT(
+        R"(function f() {
+    goto inside
+    print(1)
+    if true {
+label inside:
+        print(42)
+    }
+    print(2)
+}
+f()
+)",
+        "42\n2\n");
+
+    EXPECT_OUTPUT(
+        R"(function f() {
+    for i = 0; i < 5; i = i + 1 {
+        if i == 2 {
+            goto next
+        }
+        print(i)
+label next:
+    }
+    print(99)
+}
+f()
+)",
+        "0\n1\n3\n4\n99\n");
+
+    EXPECT_OUTPUT(
+        R"(function f() {
+    for i = 0; i < 10; i = i + 1 {
+        if i == 2 {
+            goto out
+        }
+        print(i)
+    }
+label out:
+    print(77)
+}
+f()
+)",
+        "0\n1\n77\n");
+
+    EXPECT_OUTPUT(
+        R"(function one() {
+label same:
+    print(1)
+    return 0
+}
+function two() {
+label same:
+    print(2)
+    return 0
+}
+one()
+two()
+)",
+        "1\n2\n");
+
+    EXPECT_OUTPUT(
+        R"(function f() {
+    i = 0
+label loop:
+    x = i
+    if i < 2 {
+        i = i + 1
+        goto loop
+    }
+    print(x, i)
+}
+f()
+)",
+        "2 2\n");
+}
+
+TEST_CASE(interpreter_pointer_read_write_and_lifetimes) {
+    EXPECT_OUTPUT("x = 10\np = &x\nprint(*p)\n*p = 25\nprint(x, *p)\n",
+                  "10\n25 25\n");
+    EXPECT_OUTPUT("x = 3\nptr p = &x\n*p = *p + 4\nprint(x)\n", "7\n");
+    EXPECT_OUTPUT("x = true\np = &x\n*p = false\nprint(x, *p)\n", "false false\n");
+    EXPECT_OUTPUT("fixed int x = 1\np = &x\n*p = 2\nprint(x)\n", "2\n");
+    EXPECT_OUTPUT(
+        R"(function set(p) {
+    *p = 9
+}
+x = 1
+set(&x)
+print(x)
+)",
+        "9\n");
+    EXPECT_OUTPUT(
+        R"(x = 1
+function bump() {
+    p = &x
+    *p = *p + 4
+}
+bump()
+print(x)
+)",
+        "5\n");
+    EXPECT_OUTPUT(
+        R"(function set(p) {
+    *p = 9
+    print(*p)
+}
+x = 1
+set(&x)
+print(x)
+)",
+        "9\n9\n");
+
+    EXPECT_ERROR("fixed int x = 1\np = &x\n*p = 2.5\n", ErrorPhase::Runtime, 3,
+                 "type mismatch");
+    EXPECT_ERROR(
+        R"(function identity(v) {
+    return v
+}
+p = identity(5)
+print(*p)
+)",
+        ErrorPhase::Runtime, 5, "not a pointer");
+    EXPECT_ERROR(
+        R"(function identity(v) {
+    return v
+}
+p = identity(5)
+*p = 7
+)",
+        ErrorPhase::Runtime, 5, "not a pointer");
+    EXPECT_ERROR(
+        R"(function makePointer() {
+    x = 5
+    return &x
+}
+p = makePointer()
+print(*p)
+)",
+        ErrorPhase::Runtime, 6, "dangling pointer");
+    EXPECT_ERROR(
+        R"(p = 1
+if true {
+    x = 5
+    p = &x
+}
+print(*p)
+)",
+        ErrorPhase::Runtime, 6, "dangling pointer");
+    EXPECT_ERROR(
+        R"(p = 1
+for i in 0..2 {
+    p = &i
+}
+print(*p)
+)",
+        ErrorPhase::Runtime, 5, "dangling pointer");
+    EXPECT_ERROR(
+        R"(function addOne(p) {
+    return p + 1
+}
+x = 1
+addOne(&x)
+)",
+        ErrorPhase::Runtime, 2, "not allowed on pointer");
+    EXPECT_ERROR(
+        R"(function identity(v) {
+    return v
+}
+x = identity([1, 2])
+p = &x
+)",
+        ErrorPhase::Runtime, 5, "cannot take address of array");
+    EXPECT_ERROR(
+        R"(function identity(v) {
+    return v
+}
+x = 1
+y = identity(&x)
+p = &y
+)",
+        ErrorPhase::Runtime, 6, "pointer-to-pointer");
+}
+
+TEST_CASE(interpreter_startpoint_and_cli_override) {
+    EXPECT_OUTPUT(
+        R"(print(1)
+x = 5
+startPoint = main
+function helper() {
+    print(2)
+}
+function main() {
+    print(x)
+    print(3)
+}
+print(4)
+)",
+        "5\n3\n");
+
+    EXPECT_OUTPUT(
+        R"(function f() {
+    print(1)
+}
+f()
+)",
+        "1\n");
+
+    {
+        raha_test::RunOutcome r = raha_test::runSource(
+            R"(startPoint = first
+function first() {
+    print(1)
+}
+function second() {
+    print(2)
+}
+)",
+            "second");
+        raha_test::expectOutput(r, "2\n", __FILE__, __LINE__);
+    }
+
+    EXPECT_OUTPUT(
+        R"(x = 5
+startPoint = main
+function main() {
+    x = x + 1
+    print(x)
+}
+)",
+        "6\n");
+}

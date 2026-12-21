@@ -69,7 +69,7 @@ struct RunOutcome {
     std::string message;
 };
 
-inline RunOutcome runSource(const std::string& source) {
+inline RunOutcome runSource(const std::string& source, const std::string& cliStart = {}) {
     RunOutcome result;
     try {
         raha::Lexer lexer(source);
@@ -78,9 +78,10 @@ inline RunOutcome runSource(const std::string& source) {
         raha::Program program = parser.parseProgram();
         raha::Analyzer analyzer;
         analyzer.analyze(program);
+        if (!cliStart.empty()) analyzer.validateCliStartTarget(cliStart);
         std::ostringstream out;
         raha::Interpreter interpreter(out);
-        interpreter.run(program);
+        interpreter.run(program, cliStart);
         result.ok = true;
         result.output = out.str();
     } catch (const raha::RahaError& error) {

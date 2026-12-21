@@ -316,3 +316,107 @@ TEST_CASE(analyzer_loop_variable_type_checks) {
                  ErrorPhase::Analyze, 1, "ordered");
     EXPECT_OK("for i = 0; i < 3; i = i + 1 {\n    x = i + 1\n}\n");
 }
+
+TEST_CASE(analyzer_goto_and_label_rules) {
+    EXPECT_OK("function f() {\nlabel start:\n    goto start\n}\n");
+    EXPECT_OK("function f() {\n    if true {\n        goto out\n    }\nlabel out:\n    return 1\n}\n");
+    EXPECT_ERROR("label top:\n", ErrorPhase::Analyze, 1, "only allowed inside a function");
+    EXPECT_ERROR("goto top\n", ErrorPhase::Analyze, 1, "only allowed inside a function");
+    EXPECT_ERROR("function f() {\nlabel a:\nlabel a:\n}\n", ErrorPhase::Analyze, 3,
+                 "duplicate label");
+    EXPECT_ERROR("function f() {\n    if true {\n        while false {\nlabel a:\n        }\n    }\nlabel a:\n}\n",
+                 ErrorPhase::Analyze, 7, "duplicate label");
+    EXPECT_ERROR("function f() {\n    goto missing\n}\n", ErrorPhase::Analyze, 2,
+                 "goto target label 'missing' is not defined");
+    EXPECT_ERROR("function a() {\nlabel other:\n    return 1\n}\nfunction b() {\n    goto other\n}\n",
+                 ErrorPhase::Analyze, 6, "not defined in function 'b'");
+    EXPECT_OK("function a() {\nlabel same:\n    return 1\n}\nfunction b() {\nlabel same:\n    return 2\n}\nprint(a(), b())\n");
+}
+
+TEST_CASE(analyzer_startpoint_rules) {
+    EXPECT_OK("startPoint = main\nfunction main() {\n    print(1)\n}\n");
+    EXPECT_OK("function main() {\n    print(1)\n}\nstartPoint = main\n");
+    EXPECT_ERROR("startPoint = missing\n", ErrorPhase::Analyze, 1,
+                 "startPoint target 'missing' is not defined");
+    EXPECT_ERROR("x = 1\nstartPoint = x\n", ErrorPhase::Analyze, 2, "not a function");
+    EXPECT_ERROR("startPoint = main\nfunction main(x) {\n    print(x)\n}\n",
+                 ErrorPhase::Analyze, 1, "parameterless function");
+    EXPECT_ERROR("startPoint = a\nstartPoint = b\nfunction a() {\n}\nfunction b() {\n}\n",
+                 ErrorPhase::Analyze, 2, "duplicate startPoint");
+    EXPECT_ERROR("function f() {\n    startPoint = f\n}\n", ErrorPhase::Analyze, 2,
+                 "only allowed at top level");
+    EXPECT_ERROR("function f() {\n}\nif true {\n    startPoint = f\n}\n",
+                 ErrorPhase::Analyze, 4, "only allowed at top level");
+}
+
+TEST_CASE(analyzer_pointer_rules) {
+    EXPECT_OK("x = 10\np = &x\n*p = 20\ny = *p + 1\n");
+    EXPECT_OK("x = 1.5\nptr p = &x\n*p = 2.5\n");
+    EXPECT_OK("b = true\nfixed ptr p = &b\n");
+    EXPECT_OK("function f() {\n    x = 5\n    return &x\n}\n");
+    EXPECT_OK("function mutate(p) {\n    *p = 9\n}\nx = 1\nmutate(&x)\n");
+
+    EXPECT_ERROR("x = 1\np = &x\nq = &p\n", ErrorPhase::Analyze, 3, "pointer-to-pointer");
+    EXPECT_ERROR("x = 1\nptr ptr p = &x\n", ErrorPhase::Analyze, 2, "pointer-to-pointer");
+    EXPECT_ERROR("x = 1\np = &x\nprint(**p)\n", ErrorPhase::Analyze, 3, "pointer-to-pointer");
+    EXPECT_ERROR("arr = [1, 2]\np = &arr\n", ErrorPhase::Analyze, 2, "array");
+    EXPECT_ERROR("arr = [1, 2]\np = &arr[0]\n", ErrorPhase::Analyze, 2, "local variable");
+    EXPECT_ERROR("function f() {\n    return 1\n}\np = &f\n", ErrorPhase::Analyze, 4,
+                 "address of function");
+    EXPECT_ERROR("x = 1\nprint(&5)\n", ErrorPhase::Analyze, 2, "local variable");
+    EXPECT_ERROR("x = 1\np = &x\nq = p + 1\n", ErrorPhase::Analyze, 3,
+                 "not allowed on pointer");
+    EXPECT_ERROR("x = 1\np = &x\nq = p == p\n", ErrorPhase::Analyze, 3,
+                 "not allowed on pointer");
+    EXPECT_ERROR("x = 1\np = &x\nif p {\n    print(1)\n}\n", ErrorPhase::Analyze, 3,
+                 "condition");
+    EXPECT_ERROR("x = 1\np = &x\nprint(-p)\n", ErrorPhase::Analyze, 3,
+                 "not allowed on pointer");
+    EXPECT_ERROR("x = 1\np = &x\nprint(not p)\n", ErrorPhase::Analyze, 3,
+                 "not allowed on pointer");
+    EXPECT_ERROR("x = 1\np = &x\nprint(p[0])\n", ErrorPhase::Analyze, 3,
+                 "index access on pointer");
+    EXPECT_ERROR("x = 1\nprint(*x)\n", ErrorPhase::Analyze, 2, "only allowed on pointer");
+    EXPECT_ERROR("x = 1\nptr p = 5\n", ErrorPhase::Analyze, 2, "type mismatch");
+    EXPECT_ERROR("x = 1\nint p = &x\n", ErrorPhase::Analyze, 2, "type mismatch");
+    EXPECT_ERROR("x = 1\ny = 2\np = &x\n*p = &y\n", ErrorPhase::Analyze, 4,
+                 "pointer-to-pointer");
+    EXPECT_ERROR("x = 1\na = [1]\np = &x\n*p = a\n", ErrorPhase::Analyze, 4, "array");
+}
+
+TEST_CASE(analyzer_cli_start_validation) {
+    {
+        raha_test::RunOutcome r = raha_test::runSource(
+            "startPoint = first\nfunction first() {\n    print(1)\n}\nfunction second() {\n    print(2)\n}\n",
+            "second");
+        raha_test::expectOutput(r, "2\n", __FILE__, __LINE__);
+    }
+    {
+        raha_test::RunOutcome r = raha_test::runSource("function f() {\n}\n", "missing");
+        raha_test::expectError(r, ErrorPhase::Analyze, 1, "--start target 'missing' is not defined",
+                               __FILE__, __LINE__);
+    }
+    {
+        raha_test::RunOutcome r =
+            raha_test::runSource("function f(x) {\n    return x\n}\n", "f");
+        raha_test::expectError(r, ErrorPhase::Analyze, 1, "parameterless function",
+                               __FILE__, __LINE__);
+    }
+    {
+        raha_test::RunOutcome r =
+            raha_test::runSource("x = 1\nfunction f() {\n}\n", "x");
+        raha_test::expectError(r, ErrorPhase::Analyze, 1, "not a function", __FILE__, __LINE__);
+    }
+    {
+        raha_test::RunOutcome r = raha_test::runSource(
+            "startPoint = missing\nfunction f() {\n    print(1)\n}\n", "f");
+        raha_test::expectError(r, ErrorPhase::Analyze, 1, "startPoint target 'missing' is not defined",
+                               __FILE__, __LINE__);
+    }
+    {
+        raha_test::RunOutcome r = raha_test::runSource(
+            "startPoint = a\nstartPoint = b\nfunction a() {\n}\nfunction b() {\n}\n", "a");
+        raha_test::expectError(r, ErrorPhase::Analyze, 2, "duplicate startPoint", __FILE__,
+                               __LINE__);
+    }
+}

@@ -8,7 +8,7 @@ namespace {
 
 std::string examplesDir() { return RAHA_EXAMPLES_DIR; }
 
-raha_test::RunOutcome runFile(const std::string& name) {
+raha_test::RunOutcome runFile(const std::string& name, const std::string& cliStart = {}) {
     const std::string path = examplesDir() + "/" + name;
     std::ifstream in(path, std::ios::binary);
     if (!in) {
@@ -17,7 +17,7 @@ raha_test::RunOutcome runFile(const std::string& name) {
     }
     std::ostringstream ss;
     ss << in.rdbuf();
-    return raha_test::runSource(ss.str());
+    return raha_test::runSource(ss.str(), cliStart);
 }
 
 void expectFileOutput(const std::string& name, const std::string& expected,
@@ -77,11 +77,73 @@ TEST_CASE(example_07_out_of_bounds) {
     }
 }
 
+TEST_CASE(example_08_goto_loop) {
+    expectFileOutput("08_goto_loop.rh", "0\n1\n2\n99\n", __FILE__, __LINE__);
+}
+
+TEST_CASE(example_09_duplicate_label) {
+    raha_test::RunOutcome r = runFile("09_duplicate_label.rh");
+    raha_test::expectError(r, raha::ErrorPhase::Analyze, 4, "duplicate label", __FILE__, __LINE__);
+}
+
+TEST_CASE(example_10_missing_label) {
+    raha_test::RunOutcome r = runFile("10_missing_label.rh");
+    raha_test::expectError(r, raha::ErrorPhase::Analyze, 2, "goto target label 'nowhere' is not defined",
+                           __FILE__, __LINE__);
+}
+
+TEST_CASE(example_11_pointer_write) {
+    expectFileOutput("11_pointer_write.rh", "10\n25 25\n7 7\n", __FILE__, __LINE__);
+}
+
+TEST_CASE(example_12_invalid_pointer_deref) {
+    raha_test::RunOutcome r = runFile("12_invalid_pointer_deref.rh");
+    raha_test::expectError(r, raha::ErrorPhase::Runtime, 6, "invalid pointer dereference",
+                           __FILE__, __LINE__);
+    if (!r.output.empty()) {
+        raha_test::reportFailure(__FILE__, __LINE__,
+                                 "example 12 must not produce output before the runtime error");
+    }
+}
+
+TEST_CASE(example_13_dangling_pointer) {
+    raha_test::RunOutcome r = runFile("13_dangling_pointer.rh");
+    raha_test::expectError(r, raha::ErrorPhase::Runtime, 7, "dangling pointer", __FILE__, __LINE__);
+    if (!r.output.empty()) {
+        raha_test::reportFailure(__FILE__, __LINE__,
+                                 "example 13 must not produce output before the runtime error");
+    }
+}
+
+TEST_CASE(example_14_startpoint_main) {
+    expectFileOutput("14_startpoint_main.rh", "5\n3\n", __FILE__, __LINE__);
+}
+
+TEST_CASE(example_15_startpoint_cli_override) {
+    raha_test::RunOutcome r = runFile("15_startpoint_cli_override.rh", "second");
+    raha_test::expectOutput(r, "2\n", __FILE__, __LINE__);
+}
+
+TEST_CASE(example_16_missing_start_target) {
+    raha_test::RunOutcome r = runFile("16_missing_start_target.rh");
+    raha_test::expectError(r, raha::ErrorPhase::Analyze, 1,
+                           "startPoint target 'missingMain' is not defined", __FILE__, __LINE__);
+}
+
+TEST_CASE(example_17_parameterized_start_target) {
+    raha_test::RunOutcome r = runFile("17_parameterized_start_target.rh");
+    raha_test::expectError(r, raha::ErrorPhase::Analyze, 1, "parameterless function",
+                           __FILE__, __LINE__);
+}
+
 TEST_CASE(examples_directory_contains_all_files) {
     const char* names[] = {
         "01_while.rh", "02_factorial.rh", "03_array_forof.rh", "04_if_else_braces.rh",
         "04b_if_else_colon.rh", "05_for_c.rh", "05b_for_range.rh", "06_syntax_error.rh",
-        "07_out_of_bounds.rh"};
+        "07_out_of_bounds.rh", "08_goto_loop.rh", "09_duplicate_label.rh",
+        "10_missing_label.rh", "11_pointer_write.rh", "12_invalid_pointer_deref.rh",
+        "13_dangling_pointer.rh", "14_startpoint_main.rh", "15_startpoint_cli_override.rh",
+        "16_missing_start_target.rh", "17_parameterized_start_target.rh"};
     for (const char* name : names) {
         std::ifstream in(examplesDir() + "/" + name, std::ios::binary);
         if (!in) {

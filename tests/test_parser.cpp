@@ -338,11 +338,8 @@ TEST_CASE(parser_syntax_unsupported_typed_params_and_for) {
 }
 
 TEST_CASE(parser_syntax_source_level_constructs) {
-    EXPECT_PARSE_ERROR("goto end\n", 1, "goto");
     EXPECT_PARSE_ERROR("x = \"hello\"\n", 1, "string");
     EXPECT_PARSE_ERROR("x = 'a'\n", 1, "char");
-    EXPECT_PARSE_ERROR("x = &y\n", 1, "'&'");
-    EXPECT_PARSE_ERROR("x = *p\n", 1, "pointer");
     EXPECT_PARSE_ERROR("p = a->b\n", 1, "'->'");
     EXPECT_PARSE_ERROR("struct S { int x = 1 }\n", 1, "struct");
     EXPECT_PARSE_ERROR("enum E { A }\n", 1, "enum");
@@ -353,7 +350,40 @@ TEST_CASE(parser_syntax_source_level_constructs) {
     EXPECT_PARSE_ERROR("x = malloc(4)\n", 1, "malloc");
     EXPECT_PARSE_ERROR("#define X 1\n", 1, "macro");
     EXPECT_PARSE_ERROR("startFrom x\n", 1, "startFrom");
-    EXPECT_PARSE_ERROR("startPoint(1)\n", 1, "startFrom/startPoint");
+    EXPECT_PARSE_ERROR("startPoint(1)\n", 1, "after startPoint");
+    EXPECT_PARSE_ERROR("startPoint = 3\n", 1, "function name after startPoint");
+    EXPECT_PARSE_ERROR("label x\n", 1, "':' after label name");
+    EXPECT_PARSE_ERROR("goto\n", 1, "label name after goto");
+    EXPECT_PARSE_ERROR("*p := 5\n", 1, "not ':='");
+}
+
+TEST_CASE(parser_stage2_constructs_dump) {
+    std::string d = PARSE_OK(
+        "startPoint = main\n"
+        "function main() {\n"
+        "label loop:\n"
+        "    p = &x\n"
+        "    *p = 5 + *p\n"
+        "    ptr q = &y\n"
+        "    goto loop\n"
+        "}\n");
+    CHECK_CONTAINS(d, "StartPoint \"main\"");
+    CHECK_CONTAINS(d, "Label \"loop\"");
+    CHECK_CONTAINS(d, "Goto \"loop\"");
+    CHECK_CONTAINS(d, "TypedDecl ptr q");
+    CHECK_CONTAINS(d, "AddressOf");
+    CHECK_CONTAINS(d, "Deref");
+    CHECK_CONTAINS(d, "Assign \"=\"");
+    CHECK_CONTAINS(d, "target:");
+
+    std::string d2 = PARSE_OK("fixed ptr ptr pp = &x\n");
+    CHECK_CONTAINS(d2, "TypedDecl [fixed] ptr ptr pp");
+
+    EXPECT_PARSE_ERROR("ptr p := &x\n", 1, "not ':='");
+    EXPECT_PARSE_ERROR("ptr p\n", 1, "initializer");
+    EXPECT_PARSE_ERROR("ptr ptr\n", 1, "variable name");
+    EXPECT_PARSE_ERROR("startPoint = \n", 1, "function name after startPoint");
+    EXPECT_PARSE_ERROR("*p + 1\n", 1, "'=' after dereferenced pointer target");
 }
 
 TEST_CASE(parser_syntax_statement_shapes_and_literals) {
