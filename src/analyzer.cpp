@@ -136,6 +136,17 @@ void Analyzer::checkDeclaredCompatible(DeclaredTypeKind declared, const StaticTy
                          staticTypeName(rhs.kind));
 }
 
+void Analyzer::checkArgumentCompatible(const Param& param, const StaticType& rhs,
+                                       const std::string& functionName, size_t index,
+                                       int line, int col) const {
+    if (isUnknownType(rhs)) return;
+    if (isDeclaredCompatible(param.type, rhs)) return;
+    error(line, col, "type mismatch: argument " + std::to_string(index) +
+                         " for parameter '" + param.name + "' of function '" + functionName +
+                         "' has type " + declaredTypeName(param.type) + ", but value has type " +
+                         staticTypeName(rhs.kind));
+}
+
 void Analyzer::checkFixedCompatible(const VarInfo& info, const StaticType& rhs,
                                     const std::string& name, int line, int col) const {
     if (isUnknownType(rhs)) return;
@@ -473,9 +484,14 @@ bool Analyzer::analyzeFunction(FuncDeclStmt& stmt) {
     }
     std::set<std::string> seenParams;
     for (const auto& p : stmt.params) {
-        checkBuiltinName(p, stmt.line, stmt.col);
-        if (!seenParams.insert(p).second) {
-            error(stmt.line, stmt.col, "duplicate parameter '" + p + "' in function " + stmt.name);
+        checkBuiltinName(p.name, stmt.line, stmt.col);
+        if (!seenParams.insert(p.name).second) {
+            error(stmt.line, stmt.col, "duplicate parameter '" + p.name + "' in function " + stmt.name);
+        }
+        if (p.hasType && p.type == DeclaredTypeKind::Ptr && p.pointerDepth > 1) {
+            error(p.line, p.col,
+                  "pointer-to-pointer is not supported in this stage (parameter '" + p.name +
+                      "' has pointer depth " + std::to_string(p.pointerDepth) + ")");
         }
     }
 
@@ -493,8 +509,14 @@ bool Analyzer::analyzeFunction(FuncDeclStmt& stmt) {
     for (const auto& p : stmt.params) {
         Symbol param;
         param.isFunction = false;
-        param.var.type = unknownType();
-        fnScope.symbols[p] = std::move(param);
+        if (p.hasType) {
+            param.var.type = canonicalDeclared(p.type);
+            param.var.fixed = p.fixed;
+            param.var.lock = p.type;
+        } else {
+            param.var.type = unknownType();
+        }
+        fnScope.symbols[p.name] = std::move(param);
     }
     fnScopes.push_back(std::move(fnScope));
     scopes_ = std::move(fnScopes);
@@ -921,7 +943,13 @@ StaticType Analyzer::analyzeCall(CallExpr& expr) {
                                                                      : " arguments, but got ") +
                                        std::to_string(expr.args.size()));
     }
-    for (const auto& arg : expr.args) analyzeExpr(*arg);
+    for (size_t i = 0; i < expr.args.size(); ++i) {
+        StaticType argType = analyzeExpr(*expr.args[i]);
+        const Param& param = sym->func.params[i];
+        if (param.hasType) {
+            checkArgumentCompatible(param, argType, expr.callee, i + 1, expr.line, expr.col);
+        }
+    }
     StaticType ret = sym->func.returnType;
     degradeGlobals();
     return ret;

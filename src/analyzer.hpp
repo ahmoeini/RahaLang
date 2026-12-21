@@ -18,7 +18,7 @@ public:
 
 private:
     struct FuncInfo {
-        std::vector<std::string> params;
+        std::vector<Param> params;
         StaticType returnType = unknownType();
     };
 
@@ -70,6 +70,9 @@ private:
     void checkDeclaredCompatible(DeclaredTypeKind declared, const StaticType& rhs,
                                  const std::string& name, int line, int col,
                                  const std::string& context) const;
+    void checkArgumentCompatible(const Param& param, const StaticType& rhs,
+                                 const std::string& functionName, size_t index,
+                                 int line, int col) const;
     void checkFixedCompatible(const VarInfo& info, const StaticType& rhs,
                               const std::string& name, int line, int col) const;
     void assignToVar(VarInfo& info, const std::string& name, const StaticType& rhs,
