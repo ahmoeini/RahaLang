@@ -95,8 +95,13 @@ StmtPtr Parser::parseStmt() {
         case TokenKind::KwFloat:
         case TokenKind::KwBool:
         case TokenKind::KwArray:
+        case TokenKind::KwPtr:
             return parseTypedDecl();
         case TokenKind::Ident: return parseIdentStmt();
+        case TokenKind::KwLabel: return parseLabel();
+        case TokenKind::KwGoto: return parseGoto();
+        case TokenKind::KwStartPoint: return parseStartPoint();
+        case TokenKind::Star: return parseDerefAssign();
         case TokenKind::KwElse:
             error(peek(), "else without matching if");
         case TokenKind::Colon:
@@ -237,10 +242,11 @@ StmtPtr Parser::parseFunction() {
     const Token funcTok = advance();
     auto isTypeKeyword = [](TokenKind k) {
         return k == TokenKind::KwInt || k == TokenKind::KwFloat || k == TokenKind::KwBool ||
-               k == TokenKind::KwArray || k == TokenKind::KwFixed || k == TokenKind::KwUnsigned;
+               k == TokenKind::KwArray || k == TokenKind::KwFixed || k == TokenKind::KwUnsigned ||
+               k == TokenKind::KwPtr;
     };
     if (isTypeKeyword(peek().kind)) {
-        error(peek(), "function return types are not supported in this stage (no typed parameters or return values)");
+        error(peek(), "function return types are not supported in this stage");
     }
     const Token nameTok = expect(TokenKind::Ident, "function name after function");
     expect(TokenKind::LParen, "'(' after function name");
@@ -303,10 +309,14 @@ StmtPtr Parser::parseShared() {
         error(peek(), "expected '=' or ':=' after variable name in shared");
     }
     ExprPtr value = parseExpr();
+    auto target = std::make_unique<VarExpr>();
+    target->line = nameTok.line;
+    target->col = nameTok.col;
+    target->name = nameTok.lexeme;
     auto stmt = std::make_unique<AssignStmt>();
     stmt->line = tok.line;
     stmt->col = tok.col;
-    stmt->name = nameTok.lexeme;
+    stmt->target = std::move(target);
     stmt->kind = kind;
     stmt->value = std::move(value);
     return stmt;
@@ -323,7 +333,12 @@ StmtPtr Parser::parseTypedDecl() {
     }
 
     DeclaredTypeKind type = DeclaredTypeKind::Int;
-    if (match(TokenKind::KwInt)) {
+    int pointerDepth = 0;
+    if (match(TokenKind::KwPtr)) {
+        type = DeclaredTypeKind::Ptr;
+        pointerDepth = 1;
+        while (match(TokenKind::KwPtr)) ++pointerDepth;
+    } else if (match(TokenKind::KwInt)) {
         type = DeclaredTypeKind::Int;
     } else if (match(TokenKind::KwUnsigned)) {
         if (!match(TokenKind::KwInt)) {
@@ -337,7 +352,7 @@ StmtPtr Parser::parseTypedDecl() {
     } else if (match(TokenKind::KwArray)) {
         type = DeclaredTypeKind::Array;
     } else {
-        error(peek(), "invalid type in typed declaration; allowed types: int, unsigned int, float, bool, array");
+        error(peek(), "invalid type in typed declaration; allowed types: int, unsigned int, float, bool, array, ptr");
     }
 
     if (!check(TokenKind::Ident)) {
@@ -357,6 +372,7 @@ StmtPtr Parser::parseTypedDecl() {
     stmt->col = start.col;
     stmt->fixed = fixed;
     stmt->type = type;
+    stmt->pointerDepth = pointerDepth;
     stmt->name = nameTok.lexeme;
     stmt->init = std::move(init);
     return stmt;
@@ -368,10 +384,14 @@ StmtPtr Parser::parseIdentStmt() {
         bool declare = check(TokenKind::ColonEq);
         advance();
         ExprPtr value = parseExpr();
+        auto target = std::make_unique<VarExpr>();
+        target->line = id.line;
+        target->col = id.col;
+        target->name = id.lexeme;
         auto stmt = std::make_unique<AssignStmt>();
         stmt->line = id.line;
         stmt->col = id.col;
-        stmt->name = id.lexeme;
+        stmt->target = std::move(target);
         stmt->kind = declare ? AssignKind::Declare : AssignKind::Assign;
         stmt->value = std::move(value);
         return stmt;
@@ -390,6 +410,54 @@ StmtPtr Parser::parseIdentStmt() {
     }
     error(peek(), "invalid statement: expected '=', ':=', or '(' after variable name '" +
                       id.lexeme + "'");
+}
+
+StmtPtr Parser::parseLabel() {
+    const Token tok = advance();
+    const Token nameTok = expect(TokenKind::Ident, "label name after label");
+    expect(TokenKind::Colon, "':' after label name");
+    auto stmt = std::make_unique<LabelStmt>();
+    stmt->line = tok.line;
+    stmt->col = tok.col;
+    stmt->name = nameTok.lexeme;
+    return stmt;
+}
+
+StmtPtr Parser::parseGoto() {
+    const Token tok = advance();
+    const Token nameTok = expect(TokenKind::Ident, "label name after goto");
+    auto stmt = std::make_unique<GotoStmt>();
+    stmt->line = tok.line;
+    stmt->col = tok.col;
+    stmt->name = nameTok.lexeme;
+    return stmt;
+}
+
+StmtPtr Parser::parseStartPoint() {
+    const Token tok = advance();
+    expect(TokenKind::Eq, "'=' after startPoint");
+    const Token nameTok = expect(TokenKind::Ident, "function name after startPoint =");
+    auto stmt = std::make_unique<StartPointDecl>();
+    stmt->line = tok.line;
+    stmt->col = tok.col;
+    stmt->name = nameTok.lexeme;
+    return stmt;
+}
+
+StmtPtr Parser::parseDerefAssign() {
+    ExprPtr target = parseUnary();
+    if (check(TokenKind::ColonEq)) {
+        error(peek(), "use '=' when assigning through a dereferenced pointer, not ':='");
+    }
+    expect(TokenKind::Eq, "'=' after dereferenced pointer target");
+    ExprPtr value = parseExpr();
+    auto stmt = std::make_unique<AssignStmt>();
+    stmt->line = target->line;
+    stmt->col = target->col;
+    stmt->kind = AssignKind::Assign;
+    stmt->target = std::move(target);
+    stmt->value = std::move(value);
+    return stmt;
 }
 
 BlockPtr Parser::parseBlockAfterHeader(int headerIndent, const std::string& what) {
@@ -600,6 +668,22 @@ ExprPtr Parser::parseUnary() {
         e->operand = parseUnary();
         return e;
     }
+    if (check(TokenKind::Star)) {
+        const Token op = advance();
+        auto e = std::make_unique<DerefExpr>();
+        e->line = op.line;
+        e->col = op.col;
+        e->operand = parseUnary();
+        return e;
+    }
+    if (check(TokenKind::Amp)) {
+        const Token op = advance();
+        auto e = std::make_unique<AddressOfExpr>();
+        e->line = op.line;
+        e->col = op.col;
+        e->operand = parseUnary();
+        return e;
+    }
     return parsePostfix();
 }
 
@@ -718,8 +802,6 @@ ExprPtr Parser::parsePrimary() {
             expect(TokenKind::RBracket, "']' to close array literal");
             return arr;
         }
-        case TokenKind::Star:
-            error(t, "pointers (operator '*') are not supported in this stage");
         default:
             error(t, "expected an expression, but got " + describeToken(t));
     }

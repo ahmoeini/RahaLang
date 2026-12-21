@@ -39,6 +39,10 @@ private:
     StmtPtr parseShared();
     StmtPtr parseTypedDecl();
     StmtPtr parseIdentStmt();
+    StmtPtr parseLabel();
+    StmtPtr parseGoto();
+    StmtPtr parseStartPoint();
+    StmtPtr parseDerefAssign();
 
     BlockPtr parseBlockAfterHeader(int headerIndent, const std::string& what);
     BlockPtr parseBraceBlock();

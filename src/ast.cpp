@@ -64,6 +64,16 @@ std::string UnaryExpr::dump(int indent) const {
     s += operand->dump(indent + 1);
     return s;
 }
+std::string AddressOfExpr::dump(int indent) const {
+    std::string s = pad(indent) + "AddressOf" + loc(line) + "\n";
+    s += operand->dump(indent + 1);
+    return s;
+}
+std::string DerefExpr::dump(int indent) const {
+    std::string s = pad(indent) + "Deref" + loc(line) + "\n";
+    s += operand->dump(indent + 1);
+    return s;
+}
 std::string BinaryExpr::dump(int indent) const {
     std::string s = pad(indent) + "Binary \"" + binaryOpName(op) + "\"" + loc(line) + "\n";
     s += left->dump(indent + 1);
@@ -97,14 +107,30 @@ std::string AssignStmt::dump(int indent) const {
         case AssignKind::SharedAssign: label = "SharedAssign \"=\""; break;
         case AssignKind::SharedDeclare: label = "SharedDeclare \":=\""; break;
     }
-    std::string s = pad(indent) + label + " " + name + loc(line) + "\n";
+    std::string s = pad(indent) + label;
+    if (auto* var = dynamic_cast<VarExpr*>(target.get())) {
+        s += " " + var->name + loc(line) + "\n";
+    } else {
+        s += loc(line) + "\n";
+        s += "target:\n";
+        s += target->dump(indent + 1);
+    }
     s += value->dump(indent + 1);
     return s;
 }
 
 std::string TypedDeclStmt::dump(int indent) const {
+    std::string typeText;
+    if (type == DeclaredTypeKind::Ptr && pointerDepth > 0) {
+        for (int i = 0; i < pointerDepth; ++i) {
+            if (i) typeText += " ";
+            typeText += "ptr";
+        }
+    } else {
+        typeText = declaredTypeName(type);
+    }
     std::string s = pad(indent) + "TypedDecl " + (fixed ? "[fixed] " : "") +
-                    declaredTypeName(type) + " " + name + loc(line) + "\n";
+                    typeText + " " + name + loc(line) + "\n";
     s += init->dump(indent + 1);
     return s;
 }
@@ -172,10 +198,29 @@ std::string ExprStmt::dump(int indent) const {
     return pad(indent) + "ExprStmt" + loc(line) + "\n" + expr->dump(indent + 1);
 }
 
+std::string LabelStmt::dump(int indent) const {
+    return pad(indent) + "Label \"" + name + "\"" + loc(line) + "\n";
+}
+
+std::string GotoStmt::dump(int indent) const {
+    return pad(indent) + "Goto \"" + name + "\"" + loc(line) + "\n";
+}
+
+std::string StartPointDecl::dump(int indent) const {
+    return pad(indent) + "StartPoint \"" + name + "\"" + loc(line) + "\n";
+}
+
 std::string Program::dump() const {
     std::string s = "Program\n";
     for (const auto& st : statements) s += st->dump(1);
     return s;
+}
+
+std::string Program::startPointName() const {
+    for (const auto& st : statements) {
+        if (auto* sp = dynamic_cast<const StartPointDecl*>(st.get())) return sp->name;
+    }
+    return {};
 }
 
 }

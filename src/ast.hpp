@@ -53,6 +53,16 @@ struct UnaryExpr : Expr {
     std::string dump(int indent = 0) const override;
 };
 
+struct AddressOfExpr : Expr {
+    ExprPtr operand;
+    std::string dump(int indent = 0) const override;
+};
+
+struct DerefExpr : Expr {
+    ExprPtr operand;
+    std::string dump(int indent = 0) const override;
+};
+
 struct BinaryExpr : Expr {
     explicit BinaryExpr(BinaryOp o = BinaryOp::Add) : op(o) {}
     BinaryOp op = BinaryOp::Add;
@@ -93,8 +103,8 @@ using BlockPtr = std::unique_ptr<Block>;
 enum class AssignKind { Assign, Declare, SharedAssign, SharedDeclare };
 
 struct AssignStmt : Stmt {
-    std::string name;
     AssignKind kind = AssignKind::Assign;
+    ExprPtr target;
     ExprPtr value;
     std::string dump(int indent = 0) const override;
 };
@@ -102,6 +112,7 @@ struct AssignStmt : Stmt {
 struct TypedDeclStmt : Stmt {
     bool fixed = false;
     DeclaredTypeKind type = DeclaredTypeKind::Int;
+    int pointerDepth = 0;
     std::string name;
     ExprPtr init;
     std::string dump(int indent = 0) const override;
@@ -164,9 +175,25 @@ struct ExprStmt : Stmt {
     std::string dump(int indent = 0) const override;
 };
 
+struct LabelStmt : Stmt {
+    std::string name;
+    std::string dump(int indent = 0) const override;
+};
+
+struct GotoStmt : Stmt {
+    std::string name;
+    std::string dump(int indent = 0) const override;
+};
+
+struct StartPointDecl : Stmt {
+    std::string name;
+    std::string dump(int indent = 0) const override;
+};
+
 struct Program {
     std::vector<StmtPtr> statements;
     std::string dump() const;
+    std::string startPointName() const;
 };
 
 }

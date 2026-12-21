@@ -32,11 +32,16 @@ const char* tokenKindName(TokenKind kind) {
         case TokenKind::KwArray: return "array";
         case TokenKind::KwTrue: return "true";
         case TokenKind::KwFalse: return "false";
+        case TokenKind::KwGoto: return "goto";
+        case TokenKind::KwLabel: return "label";
+        case TokenKind::KwPtr: return "ptr";
+        case TokenKind::KwStartPoint: return "startPoint";
         case TokenKind::Plus: return "+";
         case TokenKind::Minus: return "-";
         case TokenKind::Star: return "*";
         case TokenKind::Slash: return "/";
         case TokenKind::Percent: return "%";
+        case TokenKind::Amp: return "&";
         case TokenKind::Eq: return "=";
         case TokenKind::EqEq: return "==";
         case TokenKind::NotEq: return "!=";
@@ -118,8 +123,11 @@ bool lookupWord(const std::string& word, TokenKind& kind, std::string& err) {
     if (word == "array") { kind = TokenKind::KwArray; return true; }
     if (word == "true") { kind = TokenKind::KwTrue; return true; }
     if (word == "false") { kind = TokenKind::KwFalse; return true; }
+    if (word == "goto") { kind = TokenKind::KwGoto; return true; }
+    if (word == "label") { kind = TokenKind::KwLabel; return true; }
+    if (word == "ptr") { kind = TokenKind::KwPtr; return true; }
+    if (word == "startPoint") { kind = TokenKind::KwStartPoint; return true; }
 
-    if (word == "goto") { err = "goto is not supported in this stage"; return true; }
     if (word == "struct") { err = "struct is not supported in this stage"; return true; }
     if (word == "enum") {
         err = "enum is not supported in this version (planned for a later version)";
@@ -133,8 +141,8 @@ bool lookupWord(const std::string& word, TokenKind& kind, std::string& err) {
         err = "string type is not supported in this version (planned for a later version)";
         return true;
     }
-    if (word == "startFrom" || word == "startPoint") {
-        err = "startFrom/startPoint is not supported in this stage (planned for a later stage)";
+    if (word == "startFrom") {
+        err = "startFrom is not supported in this stage (use startPoint)";
         return true;
     }
     if (word == "new" || word == "delete" || word == "malloc" || word == "calloc" ||
@@ -368,6 +376,7 @@ std::vector<Token> Lexer::tokenize() {
             case '+': pushSimple(TokenKind::Plus, 1, sl, sc); continue;
             case '-': pushSimple(TokenKind::Minus, 1, sl, sc); continue;
             case '*': pushSimple(TokenKind::Star, 1, sl, sc); continue;
+            case '&': pushSimple(TokenKind::Amp, 1, sl, sc); continue;
             case '/': pushSimple(TokenKind::Slash, 1, sl, sc); continue;
             case '%': pushSimple(TokenKind::Percent, 1, sl, sc); continue;
             case '=': pushSimple(TokenKind::Eq, 1, sl, sc); continue;
@@ -384,9 +393,6 @@ std::vector<Token> Lexer::tokenize() {
             case '}': pushSimple(TokenKind::RBrace, 1, sl, sc); continue;
             case '.':
                 fail(sl, sc, "invalid '.' token (use '..' for a range)");
-            case '&':
-                fail(sl, sc,
-                     "operator '&' (pointer/reference) is not supported in this stage; use and for logical and");
             case '|':
                 fail(sl, sc, "operator '|' is not supported in this stage; use or for logical or");
             case '!':

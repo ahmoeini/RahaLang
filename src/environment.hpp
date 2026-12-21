@@ -2,6 +2,7 @@
 
 #include "types.hpp"
 
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <string>
@@ -20,9 +21,7 @@ struct FunctionDef {
 };
 
 struct VarSlot {
-    Value value;
-    bool fixed = false;
-    DeclaredTypeKind lock = DeclaredTypeKind::Int;
+    std::uint64_t cell = 0;
 };
 
 struct Symbol {
@@ -31,13 +30,10 @@ struct Symbol {
     VarSlot var;
     std::shared_ptr<FunctionDef> func;
 
-    static Symbol makeVariable(Value value, bool fixed = false,
-                               DeclaredTypeKind lock = DeclaredTypeKind::Int) {
+    static Symbol makeVariable(std::uint64_t cell) {
         Symbol s;
         s.kind = Kind::Variable;
-        s.var.value = std::move(value);
-        s.var.fixed = fixed;
-        s.var.lock = lock;
+        s.var.cell = cell;
         return s;
     }
     static Symbol makeFunction(std::shared_ptr<FunctionDef> fn) {
@@ -57,6 +53,7 @@ public:
     ScopeKind kind;
     std::shared_ptr<Environment> parent;
     std::map<std::string, Symbol> symbols;
+    std::vector<std::uint64_t> cells;
 
     Symbol* find(const std::string& name);
     const Symbol* find(const std::string& name) const;
