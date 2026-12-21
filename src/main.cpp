@@ -33,11 +33,18 @@ int main(int argc, char** argv) {
 #ifdef _WIN32
     SetConsoleOutputCP(CP_UTF8);
 #endif
-    if (argc != 2) {
-        std::cerr << "Usage: raha <file.rh>\n";
+    std::string path;
+    std::string cliStart;
+    if (argc == 2) {
+        path = argv[1];
+    } else if (argc == 4 && std::string(argv[1]) != "--start" &&
+               std::string(argv[2]) == "--start" && argv[3][0] != '\0') {
+        path = argv[1];
+        cliStart = argv[3];
+    } else {
+        std::cerr << "Usage: raha <file.rh> [--start <name>]\n";
         return 2;
     }
-    const std::string path = argv[1];
     bool ok = false;
     std::string source = readFile(path, ok);
     if (!ok) {
@@ -51,8 +58,11 @@ int main(int argc, char** argv) {
         raha::Program program = parser.parseProgram();
         raha::Analyzer analyzer;
         analyzer.analyze(program);
+        if (!cliStart.empty()) {
+            analyzer.validateCliStartTarget(cliStart);
+        }
         raha::Interpreter interpreter(std::cout);
-        interpreter.run(program);
+        interpreter.run(program, cliStart);
     } catch (const raha::RahaError& error) {
         std::cerr << path << ": " << raha::formatError(error) << "\n";
         return 1;

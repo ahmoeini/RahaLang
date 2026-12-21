@@ -115,7 +115,126 @@ void Interpreter::fail(int line, int col, const std::string& message) const {
     throw RahaError(ErrorPhase::Runtime, line, col, message);
 }
 
-void Interpreter::run(const Program& program) {
+std::string Interpreter::effectiveStartName(const Program& program,
+                                            const std::string& cliStart) {
+    if (!cliStart.empty()) return cliStart;
+    return program.startPointName();
+}
+
+std::uint64_t Interpreter::createCell(const std::string& name, const Value& value,
+                                      bool fixed, DeclaredTypeKind lock) {
+    if (!freeCells_.empty()) {
+        const std::size_t index = freeCells_.back();
+        freeCells_.pop_back();
+        Cell& cell = cells_[index];
+        cell.value = value;
+        cell.alive = true;
+        cell.fixed = fixed;
+        cell.lock = lock;
+        ++cell.generation;
+        cell.name = name;
+        return static_cast<std::uint64_t>(index + 1);
+    }
+    Cell cell;
+    cell.value = value;
+    cell.alive = true;
+    cell.fixed = fixed;
+    cell.lock = lock;
+    cell.generation = 1;
+    cell.name = name;
+    cells_.push_back(std::move(cell));
+    return static_cast<std::uint64_t>(cells_.size());
+}
+
+void Interpreter::declareVariable(const std::shared_ptr<Environment>& env,
+                                  const std::string& name, const Value& value, bool fixed,
+                                  DeclaredTypeKind lock) {
+    std::uint64_t id = createCell(name, value, fixed, lock);
+    env->cells.push_back(id);
+    env->symbols[name] = Symbol::makeVariable(id);
+}
+
+Interpreter::Cell& Interpreter::cellForSymbol(const Symbol& sym, int line, int col) {
+    if (sym.kind != Symbol::Kind::Variable) {
+        fail(line, col, "symbol is not a variable");
+    }
+    std::uint64_t id = sym.var.cell;
+    if (id == 0 || id > cells_.size()) {
+        fail(line, col, "invalid variable storage cell");
+    }
+    Cell& cell = cells_[static_cast<size_t>(id - 1)];
+    if (!cell.alive) {
+        fail(line, col, "variable '" + cell.name + "' is no longer alive");
+    }
+    return cell;
+}
+
+void Interpreter::releaseEnvironmentCells(Environment& env) {
+    for (std::uint64_t id : env.cells) {
+        if (id == 0 || id > cells_.size()) continue;
+        Cell& cell = cells_[static_cast<size_t>(id - 1)];
+        if (cell.alive) {
+            cell.alive = false;
+            ++cell.generation;
+            cell.value = Value(0LL);
+            freeCells_.push_back(static_cast<std::size_t>(id - 1));
+        }
+    }
+    env.cells.clear();
+}
+
+void Interpreter::assignCell(Cell& cell, const Value& value, int line, int col) {
+    if (cell.fixed) {
+        cell.value = convertToDeclared(cell.lock, value, cell.name, line, col);
+    } else {
+        cell.value = value;
+    }
+}
+
+Interpreter::Cell& Interpreter::derefCell(const Value& pointerValue, int line, int col) {
+    if (!pointerValue.isPtr()) {
+        fail(line, col, "invalid pointer dereference: value is not a pointer (got: " +
+                            std::string(valueTypeName(pointerValue)) + ")");
+    }
+    PointerValue pointer = pointerValue.asPtr();
+    if (pointer.id == 0 || pointer.id > cells_.size()) {
+        fail(line, col, "invalid pointer dereference: pointer target does not exist");
+    }
+    Cell& cell = cells_[static_cast<size_t>(pointer.id - 1)];
+    if (!cell.alive || cell.generation != pointer.generation) {
+        fail(line, col,
+             "invalid pointer dereference (dangling pointer): pointer target is no longer alive");
+    }
+    return cell;
+}
+
+void Interpreter::run(const Program& program, const std::string& cliStart) {
+    cells_.clear();
+    freeCells_.clear();
+    compiled_.clear();
+    callDepth_ = 0;
+    activeStartName_ = effectiveStartName(program, cliStart);
+    if (activeStartName_.empty()) {
+        runTopLevel(program);
+    } else {
+        runWithEntryPoint(program, activeStartName_);
+    }
+}
+
+void Interpreter::registerFunction(FuncDeclStmt& stmt,
+                                   const std::shared_ptr<Environment>& env) {
+    if (env->symbols.find(stmt.name) != env->symbols.end()) {
+        fail(stmt.line, stmt.col, "name '" + stmt.name + "' is already defined in this scope");
+    }
+    auto def = std::make_shared<FunctionDef>();
+    def->name = stmt.name;
+    def->params = stmt.params;
+    def->body = stmt.body.get();
+    def->closure = env;
+    env->symbols[stmt.name] = Symbol::makeFunction(std::move(def));
+}
+
+void Interpreter::runTopLevel(const Program& program) {
     auto global = std::make_shared<Environment>(ScopeKind::TopLevel);
     for (const auto& stmt : program.statements) {
         Flow f = executeStmt(*stmt, global);
@@ -125,11 +244,834 @@ void Interpreter::run(const Program& program) {
     }
 }
 
+void Interpreter::runWithEntryPoint(const Program& program, const std::string& startName) {
+    auto global = std::make_shared<Environment>(ScopeKind::TopLevel);
+    for (const auto& stmt : program.statements) {
+        if (auto* fn = dynamic_cast<FuncDeclStmt*>(stmt.get())) {
+            registerFunction(*fn, global);
+            continue;
+        }
+        if (auto* typed = dynamic_cast<TypedDeclStmt*>(stmt.get())) {
+            executeStmt(*typed, global);
+            continue;
+        }
+        if (auto* assign = dynamic_cast<AssignStmt*>(stmt.get())) {
+            if (dynamic_cast<VarExpr*>(assign->target.get()) != nullptr) {
+                executeStmt(*assign, global);
+            }
+            continue;
+        }
+    }
+    Symbol* sym = global->find(startName);
+    if (sym == nullptr) {
+        fail(1, 1, "start function '" + startName + "' is not defined");
+    }
+    if (sym->kind != Symbol::Kind::Function) {
+        fail(1, 1, "start target '" + startName + "' is not a function");
+    }
+    callUserFunction(*sym->func, {}, 1, 1);
+}
+
+std::shared_ptr<Interpreter::CompiledFunction> Interpreter::compileFunction(const Block& body) {
+    Compiler compiler(*this);
+    compiler.compileScopedBlock(body);
+    compiler.finish();
+    return std::make_shared<CompiledFunction>(std::move(compiler.cf));
+}
+
+std::shared_ptr<Interpreter::CompiledFunction> Interpreter::getCompiledFunction(
+    const FunctionDef& def) {
+    const Block* key = def.body;
+    auto it = compiled_.find(key);
+    if (it != compiled_.end()) return it->second;
+    auto compiled = compileFunction(*def.body);
+    compiled_[key] = compiled;
+    return compiled;
+}
+
+Interpreter::Compiler::Compiler(Interpreter& interpreter) : interp(interpreter) {
+    cf.paths.push_back(std::vector<int>{0});
+    path.push_back(0);
+}
+
+int Interpreter::Compiler::newScope() { return nextScopeId++; }
+
+int Interpreter::Compiler::currentPathId() {
+    for (size_t i = 0; i < cf.paths.size(); ++i) {
+        if (cf.paths[i] == path) return static_cast<int>(i);
+    }
+    cf.paths.push_back(path);
+    return static_cast<int>(cf.paths.size() - 1);
+}
+
+int Interpreter::Compiler::emit(Instruction instr) {
+    cf.code.push_back(std::move(instr));
+    return static_cast<int>(cf.code.size() - 1);
+}
+
+void Interpreter::Compiler::compileBlockContents(const Block& block) {
+    for (const auto& stmt : block.statements) compileStmt(*stmt);
+}
+
+void Interpreter::Compiler::compileScopedBlock(const Block& block) {
+    int scope = newScope();
+    Instruction enter;
+    enter.op = Instruction::Op::EnterScope;
+    enter.scopeId = scope;
+    emit(enter);
+    path.push_back(scope);
+    compileBlockContents(block);
+    path.pop_back();
+    Instruction exit;
+    exit.op = Instruction::Op::ExitScope;
+    exit.scopeId = scope;
+    emit(exit);
+}
+
+void Interpreter::Compiler::compileIf(IfStmt& stmt) {
+    Instruction jf;
+    jf.op = Instruction::Op::JumpIfFalse;
+    jf.expr = stmt.cond.get();
+    jf.line = stmt.cond->line;
+    jf.col = stmt.cond->col;
+    int jfIndex = emit(jf);
+
+    compileScopedBlock(*stmt.thenBlock);
+
+    Instruction endJump;
+    endJump.op = Instruction::Op::Jump;
+    int endJumpIndex = emit(endJump);
+
+    cf.code[static_cast<size_t>(jfIndex)].target = static_cast<int>(cf.code.size());
+    if (stmt.elseBranch) {
+        if (auto* block = dynamic_cast<Block*>(stmt.elseBranch.get())) {
+            compileScopedBlock(*block);
+        } else if (auto* nested = dynamic_cast<IfStmt*>(stmt.elseBranch.get())) {
+            compileIf(*nested);
+        } else {
+            interp.fail(stmt.line, stmt.col, "invalid else branch during compilation");
+        }
+    }
+    cf.code[static_cast<size_t>(endJumpIndex)].target = static_cast<int>(cf.code.size());
+}
+
+void Interpreter::Compiler::compileWhile(WhileStmt& stmt) {
+    int loopStart = static_cast<int>(cf.code.size());
+    Instruction jf;
+    jf.op = Instruction::Op::JumpIfFalse;
+    jf.expr = stmt.cond.get();
+    jf.line = stmt.cond->line;
+    jf.col = stmt.cond->col;
+    int jfIndex = emit(jf);
+
+    compileScopedBlock(*stmt.body);
+
+    Instruction back;
+    back.op = Instruction::Op::Jump;
+    back.target = loopStart;
+    emit(back);
+    cf.code[static_cast<size_t>(jfIndex)].target = static_cast<int>(cf.code.size());
+}
+
+void Interpreter::Compiler::compileForC(ForCStmt& stmt) {
+    int loopScope = newScope();
+    Instruction enter;
+    enter.op = Instruction::Op::EnterLoopScope;
+    enter.scopeId = loopScope;
+    enter.name = stmt.var;
+    enter.expr = stmt.init.get();
+    enter.line = stmt.line;
+    enter.col = stmt.col;
+    emit(enter);
+
+    path.push_back(loopScope);
+    int checkPc = static_cast<int>(cf.code.size());
+    Instruction jf;
+    jf.op = Instruction::Op::JumpIfFalse;
+    jf.expr = stmt.cond.get();
+    jf.line = stmt.cond->line;
+    jf.col = stmt.cond->col;
+    int jfIndex = emit(jf);
+
+    compileScopedBlock(*stmt.body);
+
+    Instruction update;
+    update.op = Instruction::Op::ForCUpdate;
+    update.expr = stmt.update.get();
+    update.name = stmt.updateVar;
+    update.line = stmt.update->line;
+    update.col = stmt.update->col;
+    emit(update);
+
+    Instruction back;
+    back.op = Instruction::Op::Jump;
+    back.target = checkPc;
+    emit(back);
+
+    cf.code[static_cast<size_t>(jfIndex)].target = static_cast<int>(cf.code.size());
+    path.pop_back();
+
+    Instruction exit;
+    exit.op = Instruction::Op::ExitScope;
+    exit.scopeId = loopScope;
+    emit(exit);
+}
+
+void Interpreter::Compiler::compileForIn(ForInStmt& stmt) {
+    int loopId = cf.loopCount++;
+    Instruction init;
+    init.op = Instruction::Op::ForInit;
+    init.loopId = loopId;
+    init.loopMode = stmt.isRange() ? LoopState::Mode::Range : LoopState::Mode::Index;
+    init.expr = stmt.collection.get();
+    init.expr2 = stmt.rangeEnd.get();
+    init.line = stmt.line;
+    init.col = stmt.col;
+    emit(init);
+
+    int loopScope = newScope();
+    Instruction enter;
+    enter.op = Instruction::Op::EnterLoopScope;
+    enter.scopeId = loopScope;
+    enter.name = stmt.var;
+    enter.line = stmt.line;
+    enter.col = stmt.col;
+    emit(enter);
+
+    path.push_back(loopScope);
+    int checkPc = static_cast<int>(cf.code.size());
+    Instruction check;
+    check.op = Instruction::Op::ForCheck;
+    check.loopId = loopId;
+    check.name = stmt.var;
+    check.line = stmt.line;
+    check.col = stmt.col;
+    int checkIndex = emit(check);
+
+    compileScopedBlock(*stmt.body);
+
+    Instruction advance;
+    advance.op = Instruction::Op::ForAdvance;
+    advance.loopId = loopId;
+    emit(advance);
+
+    Instruction back;
+    back.op = Instruction::Op::Jump;
+    back.target = checkPc;
+    emit(back);
+
+    cf.code[static_cast<size_t>(checkIndex)].target = static_cast<int>(cf.code.size());
+    path.pop_back();
+
+    Instruction exit;
+    exit.op = Instruction::Op::ExitScope;
+    exit.scopeId = loopScope;
+    emit(exit);
+}
+
+void Interpreter::Compiler::compileForOf(ForOfStmt& stmt) {
+    int loopId = cf.loopCount++;
+    Instruction init;
+    init.op = Instruction::Op::ForInit;
+    init.loopId = loopId;
+    init.loopMode = LoopState::Mode::Of;
+    init.viaForeach = stmt.viaForeach;
+    init.expr = stmt.collection.get();
+    init.line = stmt.line;
+    init.col = stmt.col;
+    emit(init);
+
+    int loopScope = newScope();
+    Instruction enter;
+    enter.op = Instruction::Op::EnterLoopScope;
+    enter.scopeId = loopScope;
+    enter.name = stmt.var;
+    enter.line = stmt.line;
+    enter.col = stmt.col;
+    emit(enter);
+
+    path.push_back(loopScope);
+    int checkPc = static_cast<int>(cf.code.size());
+    Instruction check;
+    check.op = Instruction::Op::ForCheck;
+    check.loopId = loopId;
+    check.name = stmt.var;
+    check.line = stmt.line;
+    check.col = stmt.col;
+    int checkIndex = emit(check);
+
+    compileScopedBlock(*stmt.body);
+
+    Instruction advance;
+    advance.op = Instruction::Op::ForAdvance;
+    advance.loopId = loopId;
+    emit(advance);
+
+    Instruction back;
+    back.op = Instruction::Op::Jump;
+    back.target = checkPc;
+    emit(back);
+
+    cf.code[static_cast<size_t>(checkIndex)].target = static_cast<int>(cf.code.size());
+    path.pop_back();
+
+    Instruction exit;
+    exit.op = Instruction::Op::ExitScope;
+    exit.scopeId = loopScope;
+    emit(exit);
+}
+
+void Interpreter::Compiler::compileStmt(Stmt& stmt) {
+    if (auto* block = dynamic_cast<Block*>(&stmt)) {
+        compileScopedBlock(*block);
+        return;
+    }
+    if (auto* s = dynamic_cast<IfStmt*>(&stmt)) {
+        compileIf(*s);
+        return;
+    }
+    if (auto* s = dynamic_cast<WhileStmt*>(&stmt)) {
+        compileWhile(*s);
+        return;
+    }
+    if (auto* s = dynamic_cast<ForCStmt*>(&stmt)) {
+        compileForC(*s);
+        return;
+    }
+    if (auto* s = dynamic_cast<ForInStmt*>(&stmt)) {
+        compileForIn(*s);
+        return;
+    }
+    if (auto* s = dynamic_cast<ForOfStmt*>(&stmt)) {
+        compileForOf(*s);
+        return;
+    }
+    if (auto* s = dynamic_cast<LabelStmt*>(&stmt)) {
+        if (cf.labels.find(s->name) != cf.labels.end()) {
+            interp.fail(s->line, s->col, "duplicate label '" + s->name + "'");
+        }
+        cf.labels[s->name] = {static_cast<int>(cf.code.size()), currentPathId()};
+        return;
+    }
+    if (auto* s = dynamic_cast<GotoStmt*>(&stmt)) {
+        Instruction instr;
+        instr.op = Instruction::Op::Goto;
+        instr.name = s->name;
+        instr.line = s->line;
+        instr.col = s->col;
+        int index = emit(instr);
+        pendingGotos.push_back({index, s->name, s->line, s->col});
+        return;
+    }
+    if (dynamic_cast<StartPointDecl*>(&stmt)) return;
+    if (auto* s = dynamic_cast<FuncDeclStmt*>(&stmt)) {
+        interp.fail(s->line, s->col, "function definitions are only allowed at top level");
+    }
+    if (dynamic_cast<AssignStmt*>(&stmt) || dynamic_cast<TypedDeclStmt*>(&stmt) ||
+        dynamic_cast<ReturnStmt*>(&stmt) || dynamic_cast<ExprStmt*>(&stmt)) {
+        Instruction instr;
+        instr.op = Instruction::Op::ExecStmt;
+        instr.stmt = &stmt;
+        instr.line = stmt.line;
+        instr.col = stmt.col;
+        emit(instr);
+        return;
+    }
+    interp.fail(stmt.line, stmt.col, "unknown statement during function compilation");
+}
+
+void Interpreter::Compiler::finish() {
+    for (const auto& pending : pendingGotos) {
+        auto it = cf.labels.find(pending.label);
+        if (it == cf.labels.end()) {
+            interp.fail(pending.line, pending.col,
+                        "goto target label '" + pending.label + "' is not defined");
+        }
+        cf.code[static_cast<size_t>(pending.index)].target = it->second.first;
+        cf.code[static_cast<size_t>(pending.index)].pathId = it->second.second;
+    }
+}
+
+Interpreter::CallResult Interpreter::executeCompiledFunction(
+    const FunctionDef& def, const std::shared_ptr<Environment>& callEnv) {
+    auto cf = getCompiledFunction(def);
+
+    struct Frame {
+        std::vector<std::shared_ptr<Environment>> envs;
+        std::vector<int> path;
+        std::vector<LoopState> loops;
+    };
+    Frame frame;
+    frame.envs.push_back(callEnv);
+    frame.path.push_back(0);
+    frame.loops.resize(static_cast<size_t>(cf->loopCount));
+
+    struct Cleanup {
+        Interpreter* self;
+        Frame* frame;
+        ~Cleanup() {
+            for (auto it = frame->envs.rbegin(); it != frame->envs.rend(); ++it) {
+                self->releaseEnvironmentCells(**it);
+            }
+        }
+    } cleanup{this, &frame};
+
+    auto currentEnv = [&]() -> const std::shared_ptr<Environment>& {
+        return frame.envs.back();
+    };
+
+    int pc = 0;
+    while (pc < static_cast<int>(cf->code.size())) {
+        Instruction& instr = cf->code[static_cast<size_t>(pc)];
+        switch (instr.op) {
+            case Instruction::Op::ExecStmt: {
+                Flow flow = executeStmt(*instr.stmt, currentEnv());
+                if (flow.kind == Flow::Kind::Return) {
+                    CallResult result;
+                    result.hasValue = flow.hasValue;
+                    if (flow.hasValue) result.value = std::move(flow.value);
+                    return result;
+                }
+                ++pc;
+                break;
+            }
+            case Instruction::Op::Jump:
+                pc = instr.target;
+                break;
+            case Instruction::Op::JumpIfFalse: {
+                Value cond = eval(*instr.expr, currentEnv());
+                if (!truthy(cond, instr.expr->line, instr.expr->col)) {
+                    pc = instr.target;
+                } else {
+                    ++pc;
+                }
+                break;
+            }
+            case Instruction::Op::EnterScope: {
+                auto env = std::make_shared<Environment>(ScopeKind::Block, currentEnv());
+                frame.envs.push_back(env);
+                frame.path.push_back(instr.scopeId);
+                ++pc;
+                break;
+            }
+            case Instruction::Op::ExitScope: {
+                if (frame.envs.size() > 1) {
+                    releaseEnvironmentCells(*frame.envs.back());
+                    frame.envs.pop_back();
+                    frame.path.pop_back();
+                }
+                ++pc;
+                break;
+            }
+            case Instruction::Op::EnterLoopScope: {
+                Value initValue(0LL);
+                if (instr.expr != nullptr) initValue = eval(*instr.expr, currentEnv());
+                auto env = std::make_shared<Environment>(ScopeKind::Block, currentEnv());
+                frame.envs.push_back(env);
+                frame.path.push_back(instr.scopeId);
+                declareVariable(env, instr.name, initValue);
+                ++pc;
+                break;
+            }
+            case Instruction::Op::ForCUpdate: {
+                Value value = eval(*instr.expr, currentEnv());
+                assignPlain(currentEnv(), instr.name, value, instr.expr->line, instr.expr->col);
+                ++pc;
+                break;
+            }
+            case Instruction::Op::ForInit: {
+                LoopState state;
+                state.mode = instr.loopMode;
+                state.active = true;
+                if (instr.loopMode == LoopState::Mode::Range) {
+                    Value startValue = eval(*instr.expr, currentEnv());
+                    Value endValue = eval(*instr.expr2, currentEnv());
+                    state.current = rangeBound(startValue, instr.expr->line, instr.expr->col,
+                                               "start");
+                    state.end = rangeBound(endValue, instr.expr2->line, instr.expr2->col, "end");
+                } else if (instr.loopMode == LoopState::Mode::Index) {
+                    Value collection = eval(*instr.expr, currentEnv());
+                    if (!collection.isArray()) {
+                        fail(instr.expr->line, instr.expr->col,
+                             "for-in is only allowed on arrays or ranges (got: " +
+                                 std::string(valueTypeName(collection)) + ")");
+                    }
+                    state.collection = collection;
+                    state.index = 0;
+                } else {
+                    Value collection = eval(*instr.expr, currentEnv());
+                    if (!collection.isArray()) {
+                        std::string op = instr.viaForeach ? "foreach (for-of)" : "for-of";
+                        fail(instr.expr->line, instr.expr->col,
+                             op + " is only allowed on arrays (got: " +
+                                 std::string(valueTypeName(collection)) + ")");
+                    }
+                    state.collection = collection;
+                    state.index = 0;
+                }
+                frame.loops[static_cast<size_t>(instr.loopId)] = std::move(state);
+                ++pc;
+                break;
+            }
+            case Instruction::Op::ForCheck: {
+                LoopState& state = frame.loops[static_cast<size_t>(instr.loopId)];
+                if (!state.active) {
+                    pc = instr.target;
+                    break;
+                }
+                Value value(0LL);
+                if (state.mode == LoopState::Mode::Range) {
+                    if (state.current >= state.end) {
+                        pc = instr.target;
+                        break;
+                    }
+                    value = Value(state.current);
+                } else {
+                    auto arr = state.collection.asArray();
+                    if (state.index >= arr->elements.size()) {
+                        pc = instr.target;
+                        break;
+                    }
+                    if (state.mode == LoopState::Mode::Index) {
+                        value = Value(static_cast<long long>(state.index));
+                    } else {
+                        value = arr->elements[state.index];
+                    }
+                }
+                auto loopEnv = currentEnv();
+                auto it = loopEnv->symbols.find(instr.name);
+                if (it == loopEnv->symbols.end()) {
+                    declareVariable(loopEnv, instr.name, value);
+                } else if (it->second.kind == Symbol::Kind::Function) {
+                    fail(instr.line, instr.col, "cannot use function '" + instr.name +
+                                                   "' as loop variable");
+                } else {
+                    assignCell(cellForSymbol(it->second, instr.line, instr.col), value,
+                               instr.line, instr.col);
+                }
+                ++pc;
+                break;
+            }
+            case Instruction::Op::ForAdvance: {
+                LoopState& state = frame.loops[static_cast<size_t>(instr.loopId)];
+                if (state.active) {
+                    if (state.mode == LoopState::Mode::Range) {
+                        if (state.current != LLONG_MAX) ++state.current;
+                    } else {
+                        ++state.index;
+                    }
+                }
+                ++pc;
+                break;
+            }
+            case Instruction::Op::Goto: {
+                const std::vector<int>& targetPath = cf->paths[static_cast<size_t>(instr.pathId)];
+                size_t common = 0;
+                while (common < frame.path.size() && common < targetPath.size() &&
+                       frame.path[common] == targetPath[common]) {
+                    ++common;
+                }
+                while (frame.path.size() > common) {
+                    releaseEnvironmentCells(*frame.envs.back());
+                    frame.envs.pop_back();
+                    frame.path.pop_back();
+                }
+                for (size_t i = common; i < targetPath.size(); ++i) {
+                    auto env = std::make_shared<Environment>(ScopeKind::Block, currentEnv());
+                    frame.envs.push_back(env);
+                    frame.path.push_back(targetPath[i]);
+                }
+                pc = instr.target;
+                break;
+            }
+        }
+    }
+    return {};
+}
+
+Interpreter::CallResult Interpreter::callUserFunction(const FunctionDef& def,
+                                                      const std::vector<Value>& args,
+                                                      int line, int col) {
+    if (callDepth_ >= kMaxCallDepth) {
+        fail(line, col, "maximum function call depth (" + std::to_string(kMaxCallDepth) +
+                            ") exceeded (infinite recursion?)");
+    }
+    if (args.size() != def.params.size()) {
+        fail(line, col, "function '" + def.name + "' expects " +
+                            std::to_string(def.params.size()) +
+                            (def.params.size() == 1 ? " argument, but got "
+                                                    : " arguments, but got ") +
+                            std::to_string(args.size()));
+    }
+    struct DepthGuard {
+        int& depth;
+        ~DepthGuard() { --depth; }
+    } guard{callDepth_};
+    ++callDepth_;
+
+    auto callEnv = std::make_shared<Environment>(ScopeKind::Function, def.closure);
+    for (size_t i = 0; i < def.params.size(); ++i) {
+        declareVariable(callEnv, def.params[i], args[i]);
+    }
+    return executeCompiledFunction(def, callEnv);
+}
+
+Interpreter::Flow Interpreter::executeBlock(const Block& block,
+                                            const std::shared_ptr<Environment>& parent) {
+    auto env = std::make_shared<Environment>(ScopeKind::Block, parent);
+    for (const auto& stmt : block.statements) {
+        Flow f = executeStmt(*stmt, env);
+        if (f.kind == Flow::Kind::Return) {
+            releaseEnvironmentCells(*env);
+            return f;
+        }
+    }
+    releaseEnvironmentCells(*env);
+    return Flow{};
+}
+
+Interpreter::Flow Interpreter::executeStmt(Stmt& stmt,
+                                           const std::shared_ptr<Environment>& env) {
+    if (auto* block = dynamic_cast<Block*>(&stmt)) {
+        return executeBlock(*block, env);
+    }
+
+    if (auto* s = dynamic_cast<AssignStmt*>(&stmt)) {
+        Value rhs = eval(*s->value, env);
+        if (s->kind == AssignKind::SharedAssign || s->kind == AssignKind::SharedDeclare) {
+            auto* targetVar = dynamic_cast<VarExpr*>(s->target.get());
+            if (!targetVar) {
+                fail(s->line, s->col, "shared assignment target must be a variable");
+            }
+            const std::string& name = targetVar->name;
+            Environment* target = env->sharedTarget();
+            auto it = target->symbols.find(name);
+            if (s->kind == AssignKind::SharedDeclare) {
+                if (it != target->symbols.end()) {
+                    if (it->second.kind == Symbol::Kind::Function) {
+                        fail(s->line, s->col, "name '" + name + "' is already defined as a function");
+                    }
+                    fail(s->line, s->col, "redefinition of variable '" + name +
+                                              "' with shared := is not allowed in the target scope");
+                }
+                std::uint64_t id = createCell(name, rhs, false, DeclaredTypeKind::Int);
+                target->cells.push_back(id);
+                target->symbols[name] = Symbol::makeVariable(id);
+            } else {
+                if (it == target->symbols.end()) {
+                    std::uint64_t id = createCell(name, rhs, false, DeclaredTypeKind::Int);
+                    target->cells.push_back(id);
+                    target->symbols[name] = Symbol::makeVariable(id);
+                } else if (it->second.kind == Symbol::Kind::Function) {
+                    fail(s->line, s->col, "cannot assign to function '" + name + "'");
+                } else {
+                    assignCell(cellForSymbol(it->second, s->line, s->col), rhs, s->line, s->col);
+                }
+            }
+            return Flow{};
+        }
+        if (s->kind == AssignKind::Declare) {
+            auto* targetVar = dynamic_cast<VarExpr*>(s->target.get());
+            if (!targetVar) fail(s->line, s->col, "declaration target must be a variable");
+            const std::string& name = targetVar->name;
+            if (env->symbols.find(name) != env->symbols.end()) {
+                fail(s->line, s->col, "redefinition of variable '" + name +
+                                          "' in the same scope is not allowed");
+            }
+            declareVariable(env, name, rhs);
+            return Flow{};
+        }
+        if (auto* targetVar = dynamic_cast<VarExpr*>(s->target.get())) {
+            assignPlain(env, targetVar->name, rhs, s->line, s->col);
+            return Flow{};
+        }
+        if (auto* deref = dynamic_cast<DerefExpr*>(s->target.get())) {
+            Value pointer = eval(*deref->operand, env);
+            Cell& cell = derefCell(pointer, deref->line, deref->col);
+            if (rhs.isPtr()) {
+                fail(s->line, s->col,
+                     "type mismatch: cannot assign a pointer through dereference (pointer-to-pointer is not supported)");
+            }
+            if (rhs.isArray()) {
+                fail(s->line, s->col,
+                     "type mismatch: cannot assign an array through pointer dereference (pointers refer to scalar variables)");
+            }
+            assignCell(cell, rhs, s->line, s->col);
+            return Flow{};
+        }
+        fail(s->line, s->col, "invalid assignment target");
+    }
+
+    if (auto* s = dynamic_cast<TypedDeclStmt*>(&stmt)) {
+        if (s->type == DeclaredTypeKind::Ptr && s->pointerDepth > 1) {
+            fail(s->line, s->col, "pointer-to-pointer is not supported in this stage");
+        }
+        Value init = eval(*s->init, env);
+        if (env->symbols.find(s->name) != env->symbols.end()) {
+            fail(s->line, s->col, "redefinition of variable '" + s->name +
+                                      "' in the same scope is not allowed");
+        }
+        Value converted = convertToDeclared(s->type, init, s->name, s->line, s->col);
+        declareVariable(env, s->name, converted, s->fixed, s->type);
+        return Flow{};
+    }
+
+    if (auto* s = dynamic_cast<IfStmt*>(&stmt)) {
+        Value c = eval(*s->cond, env);
+        if (truthy(c, s->cond->line, s->cond->col)) {
+            return executeBlock(*s->thenBlock, env);
+        }
+        if (s->elseBranch) {
+            if (auto* blk = dynamic_cast<Block*>(s->elseBranch.get())) {
+                return executeBlock(*blk, env);
+            }
+            return executeStmt(*s->elseBranch, env);
+        }
+        return Flow{};
+    }
+
+    if (auto* s = dynamic_cast<WhileStmt*>(&stmt)) {
+        while (true) {
+            Value c = eval(*s->cond, env);
+            if (!truthy(c, s->cond->line, s->cond->col)) break;
+            Flow f = executeBlock(*s->body, env);
+            if (f.kind == Flow::Kind::Return) return f;
+        }
+        return Flow{};
+    }
+
+    if (auto* s = dynamic_cast<ForCStmt*>(&stmt)) {
+        Value initVal = eval(*s->init, env);
+        auto loopEnv = std::make_shared<Environment>(ScopeKind::Block, env);
+        declareVariable(loopEnv, s->var, initVal);
+        while (true) {
+            Value c = eval(*s->cond, loopEnv);
+            if (!truthy(c, s->cond->line, s->cond->col)) break;
+            Flow f = executeBlock(*s->body, loopEnv);
+            if (f.kind == Flow::Kind::Return) {
+                releaseEnvironmentCells(*loopEnv);
+                return f;
+            }
+            Value upd = eval(*s->update, loopEnv);
+            assignPlain(loopEnv, s->updateVar, upd, s->update->line, s->update->col);
+        }
+        releaseEnvironmentCells(*loopEnv);
+        return Flow{};
+    }
+
+    if (auto* s = dynamic_cast<ForInStmt*>(&stmt)) {
+        if (s->isRange()) {
+            Value startVal = eval(*s->collection, env);
+            Value endVal = eval(*s->rangeEnd, env);
+            long long start = rangeBound(startVal, s->collection->line, s->collection->col, "start");
+            long long end = rangeBound(endVal, s->rangeEnd->line, s->rangeEnd->col, "end");
+            auto loopEnv = std::make_shared<Environment>(ScopeKind::Block, env);
+            declareVariable(loopEnv, s->var, Value(0LL));
+            Symbol& loopSym = loopEnv->symbols[s->var];
+            for (long long i = start; i < end;) {
+                cellForSymbol(loopSym, s->line, s->col).value = Value(i);
+                Flow f = executeBlock(*s->body, loopEnv);
+                if (f.kind == Flow::Kind::Return) {
+                    releaseEnvironmentCells(*loopEnv);
+                    return f;
+                }
+                if (i == LLONG_MAX) break;
+                ++i;
+            }
+            releaseEnvironmentCells(*loopEnv);
+            return Flow{};
+        }
+        Value coll = eval(*s->collection, env);
+        if (!coll.isArray()) {
+            fail(s->collection->line, s->collection->col,
+                 "for-in is only allowed on arrays or ranges (got: " +
+                     std::string(valueTypeName(coll)) + ")");
+        }
+        auto arr = coll.asArray();
+        auto loopEnv = std::make_shared<Environment>(ScopeKind::Block, env);
+        declareVariable(loopEnv, s->var, Value(0LL));
+        Symbol& loopSym = loopEnv->symbols[s->var];
+        for (size_t i = 0; i < arr->elements.size(); ++i) {
+            cellForSymbol(loopSym, s->line, s->col).value = Value(static_cast<long long>(i));
+            Flow f = executeBlock(*s->body, loopEnv);
+            if (f.kind == Flow::Kind::Return) {
+                releaseEnvironmentCells(*loopEnv);
+                return f;
+            }
+        }
+        releaseEnvironmentCells(*loopEnv);
+        return Flow{};
+    }
+
+    if (auto* s = dynamic_cast<ForOfStmt*>(&stmt)) {
+        Value coll = eval(*s->collection, env);
+        if (!coll.isArray()) {
+            std::string op = s->viaForeach ? "foreach (for-of)" : "for-of";
+            fail(s->collection->line, s->collection->col,
+                 op + " is only allowed on arrays (got: " +
+                     std::string(valueTypeName(coll)) + ")");
+        }
+        auto arr = coll.asArray();
+        auto loopEnv = std::make_shared<Environment>(ScopeKind::Block, env);
+        declareVariable(loopEnv, s->var, Value(0LL));
+        Symbol& loopSym = loopEnv->symbols[s->var];
+        for (size_t i = 0; i < arr->elements.size(); ++i) {
+            Value elem = arr->elements[i];
+            cellForSymbol(loopSym, s->line, s->col).value = elem;
+            Flow f = executeBlock(*s->body, loopEnv);
+            if (f.kind == Flow::Kind::Return) {
+                releaseEnvironmentCells(*loopEnv);
+                return f;
+            }
+        }
+        releaseEnvironmentCells(*loopEnv);
+        return Flow{};
+    }
+
+    if (auto* s = dynamic_cast<ReturnStmt*>(&stmt)) {
+        Flow f;
+        f.kind = Flow::Kind::Return;
+        if (s->value) {
+            f.hasValue = true;
+            f.value = eval(*s->value, env);
+        }
+        return f;
+    }
+
+    if (auto* s = dynamic_cast<FuncDeclStmt*>(&stmt)) {
+        registerFunction(*s, env);
+        return Flow{};
+    }
+
+    if (auto* s = dynamic_cast<ExprStmt*>(&stmt)) {
+        if (auto* call = dynamic_cast<CallExpr*>(s->expr.get())) {
+            invokeCall(*call, env);
+        } else {
+            eval(*s->expr, env);
+        }
+        return Flow{};
+    }
+
+    if (dynamic_cast<StartPointDecl*>(&stmt)) return Flow{};
+
+    if (auto* s = dynamic_cast<LabelStmt*>(&stmt)) {
+        fail(s->line, s->col, "label is only allowed inside a function");
+    }
+    if (auto* s = dynamic_cast<GotoStmt*>(&stmt)) {
+        fail(s->line, s->col, "goto is only allowed inside a function");
+    }
+
+    fail(stmt.line, stmt.col, "unknown statement node during execution");
+}
+
 bool Interpreter::truthy(const Value& value, int line, int col) const {
     if (value.isBool()) return value.asBool();
     if (value.isInt()) return value.asInt() != 0;
     if (value.isUInt()) return value.asUInt() != 0;
     if (value.isFloat()) return value.asFloat() != 0.0;
+    if (value.isPtr()) {
+        fail(line, col, "pointer value cannot be used in a condition/logical context (got: ptr)");
+    }
     fail(line, col, "array in condition/logical context is not allowed (got: array)");
 }
 
@@ -204,32 +1146,13 @@ Value Interpreter::convertToDeclared(DeclaredTypeKind type, const Value& value,
         case DeclaredTypeKind::Array:
             if (value.isArray()) return value;
             break;
+        case DeclaredTypeKind::Ptr:
+            if (value.isPtr()) return value;
+            break;
     }
     fail(line, col, "type mismatch: variable '" + name + "' has type " +
                         std::string(declaredTypeName(type)) + ", but value has type " +
                         valueTypeName(value));
-}
-
-void Interpreter::assignSlot(VarSlot& slot, const std::string& name, const Value& value,
-                             int line, int col) {
-    if (slot.fixed) {
-        slot.value = convertToDeclared(slot.lock, value, name, line, col);
-    } else {
-        slot.value = value;
-    }
-}
-
-void Interpreter::assignPlain(const std::shared_ptr<Environment>& env, const std::string& name,
-                              const Value& value, int line, int col) {
-    Symbol* sym = env->find(name);
-    if (!sym) {
-        env->symbols[name] = Symbol::makeVariable(value);
-        return;
-    }
-    if (sym->kind == Symbol::Kind::Function) {
-        fail(line, col, "cannot assign to function '" + name + "'");
-    }
-    assignSlot(sym->var, name, value, line, col);
 }
 
 std::string Interpreter::formatValue(const Value& value) const {
@@ -254,43 +1177,24 @@ std::string Interpreter::formatValue(const Value& value) const {
         s += "]";
         return s;
     }
+    if (value.isPtr()) {
+        const PointerValue& p = value.asPtr();
+        return "ptr(" + std::to_string(p.id) + ":" + std::to_string(p.generation) + ")";
+    }
     return "?";
 }
 
-Interpreter::Flow Interpreter::executeBlock(const Block& block,
-                                            const std::shared_ptr<Environment>& parent) {
-    auto env = std::make_shared<Environment>(ScopeKind::Block, parent);
-    for (const auto& stmt : block.statements) {
-        Flow f = executeStmt(*stmt, env);
-        if (f.kind == Flow::Kind::Return) return f;
+void Interpreter::assignPlain(const std::shared_ptr<Environment>& env, const std::string& name,
+                              const Value& value, int line, int col) {
+    Symbol* sym = env->find(name);
+    if (!sym) {
+        declareVariable(env, name, value);
+        return;
     }
-    return Flow{};
-}
-
-Interpreter::CallResult Interpreter::callUserFunction(const FunctionDef& def,
-                                                      const std::vector<Value>& args,
-                                                      int line, int col) {
-    if (callDepth_ >= kMaxCallDepth) {
-        fail(line, col, "maximum function call depth (" + std::to_string(kMaxCallDepth) +
-                            ") exceeded (infinite recursion?)");
+    if (sym->kind == Symbol::Kind::Function) {
+        fail(line, col, "cannot assign to function '" + name + "'");
     }
-    struct DepthGuard {
-        int& depth;
-        ~DepthGuard() { --depth; }
-    } guard{callDepth_};
-    ++callDepth_;
-
-    auto callEnv = std::make_shared<Environment>(ScopeKind::Function, def.closure);
-    for (size_t i = 0; i < def.params.size(); ++i) {
-        callEnv->symbols[def.params[i]] = Symbol::makeVariable(args[i]);
-    }
-    Flow f = executeBlock(*def.body, callEnv);
-    CallResult result;
-    if (f.kind == Flow::Kind::Return) {
-        result.hasValue = f.hasValue;
-        if (f.hasValue) result.value = std::move(f.value);
-    }
-    return result;
+    assignCell(cellForSymbol(*sym, line, col), value, line, col);
 }
 
 Interpreter::CallResult Interpreter::invokeCall(CallExpr& expr,
@@ -338,188 +1242,6 @@ Interpreter::CallResult Interpreter::invokeCall(CallExpr& expr,
     return callUserFunction(*fn, args, expr.line, expr.col);
 }
 
-Interpreter::Flow Interpreter::executeStmt(Stmt& stmt,
-                                           const std::shared_ptr<Environment>& env) {
-    if (auto* block = dynamic_cast<Block*>(&stmt)) {
-        return executeBlock(*block, env);
-    }
-
-    if (auto* s = dynamic_cast<AssignStmt*>(&stmt)) {
-        Value rhs = eval(*s->value, env);
-        if (s->kind == AssignKind::SharedAssign || s->kind == AssignKind::SharedDeclare) {
-            Environment* target = env->sharedTarget();
-            auto it = target->symbols.find(s->name);
-            if (s->kind == AssignKind::SharedDeclare) {
-                if (it != target->symbols.end()) {
-                    if (it->second.kind == Symbol::Kind::Function) {
-                        fail(s->line, s->col, "name '" + s->name + "' is already defined as a function");
-                    }
-                    fail(s->line, s->col, "redefinition of variable '" + s->name +
-                                              "' with shared := is not allowed in the target scope");
-                }
-                target->symbols[s->name] = Symbol::makeVariable(rhs);
-            } else {
-                if (it == target->symbols.end()) {
-                    target->symbols[s->name] = Symbol::makeVariable(rhs);
-                } else if (it->second.kind == Symbol::Kind::Function) {
-                    fail(s->line, s->col, "cannot assign to function '" + s->name + "'");
-                } else {
-                    assignSlot(it->second.var, s->name, rhs, s->line, s->col);
-                }
-            }
-            return Flow{};
-        }
-        if (s->kind == AssignKind::Declare) {
-            if (env->symbols.find(s->name) != env->symbols.end()) {
-                fail(s->line, s->col, "redefinition of variable '" + s->name +
-                                           "' in the same scope is not allowed");
-            }
-            env->symbols[s->name] = Symbol::makeVariable(rhs);
-            return Flow{};
-        }
-        assignPlain(env, s->name, rhs, s->line, s->col);
-        return Flow{};
-    }
-
-    if (auto* s = dynamic_cast<TypedDeclStmt*>(&stmt)) {
-        Value init = eval(*s->init, env);
-        if (env->symbols.find(s->name) != env->symbols.end()) {
-            fail(s->line, s->col, "redefinition of variable '" + s->name +
-                                       "' in the same scope is not allowed");
-        }
-        Value converted = convertToDeclared(s->type, init, s->name, s->line, s->col);
-        env->symbols[s->name] = Symbol::makeVariable(converted, s->fixed, s->type);
-        return Flow{};
-    }
-
-    if (auto* s = dynamic_cast<IfStmt*>(&stmt)) {
-        Value c = eval(*s->cond, env);
-        if (truthy(c, s->cond->line, s->cond->col)) {
-            return executeBlock(*s->thenBlock, env);
-        }
-        if (s->elseBranch) {
-            if (auto* blk = dynamic_cast<Block*>(s->elseBranch.get())) {
-                return executeBlock(*blk, env);
-            }
-            return executeStmt(*s->elseBranch, env);
-        }
-        return Flow{};
-    }
-
-    if (auto* s = dynamic_cast<WhileStmt*>(&stmt)) {
-        while (true) {
-            Value c = eval(*s->cond, env);
-            if (!truthy(c, s->cond->line, s->cond->col)) break;
-            Flow f = executeBlock(*s->body, env);
-            if (f.kind == Flow::Kind::Return) return f;
-        }
-        return Flow{};
-    }
-
-    if (auto* s = dynamic_cast<ForCStmt*>(&stmt)) {
-        Value initVal = eval(*s->init, env);
-        auto loopEnv = std::make_shared<Environment>(ScopeKind::Block, env);
-        loopEnv->symbols[s->var] = Symbol::makeVariable(initVal);
-        while (true) {
-            Value c = eval(*s->cond, loopEnv);
-            if (!truthy(c, s->cond->line, s->cond->col)) break;
-            Flow f = executeBlock(*s->body, loopEnv);
-            if (f.kind == Flow::Kind::Return) return f;
-            Value upd = eval(*s->update, loopEnv);
-            assignPlain(loopEnv, s->updateVar, upd, s->update->line, s->update->col);
-        }
-        return Flow{};
-    }
-
-    if (auto* s = dynamic_cast<ForInStmt*>(&stmt)) {
-        if (s->isRange()) {
-            Value startVal = eval(*s->collection, env);
-            Value endVal = eval(*s->rangeEnd, env);
-            long long start = rangeBound(startVal, s->collection->line, s->collection->col, "start");
-            long long end = rangeBound(endVal, s->rangeEnd->line, s->rangeEnd->col, "end");
-            auto loopEnv = std::make_shared<Environment>(ScopeKind::Block, env);
-            loopEnv->symbols[s->var] = Symbol::makeVariable(Value(0LL));
-            for (long long i = start; i < end;) {
-                loopEnv->symbols[s->var].var.value = Value(i);
-                Flow f = executeBlock(*s->body, loopEnv);
-                if (f.kind == Flow::Kind::Return) return f;
-                if (i == LLONG_MAX) break;
-                ++i;
-            }
-            return Flow{};
-        }
-        Value coll = eval(*s->collection, env);
-        if (!coll.isArray()) {
-            fail(s->collection->line, s->collection->col,
-                 "for-in is only allowed on arrays or ranges (got: " +
-                     std::string(valueTypeName(coll)) + ")");
-        }
-        auto arr = coll.asArray();
-        auto loopEnv = std::make_shared<Environment>(ScopeKind::Block, env);
-        loopEnv->symbols[s->var] = Symbol::makeVariable(Value(0LL));
-        for (size_t i = 0; i < arr->elements.size(); ++i) {
-            loopEnv->symbols[s->var].var.value = Value(static_cast<long long>(i));
-            Flow f = executeBlock(*s->body, loopEnv);
-            if (f.kind == Flow::Kind::Return) return f;
-        }
-        return Flow{};
-    }
-
-    if (auto* s = dynamic_cast<ForOfStmt*>(&stmt)) {
-        Value coll = eval(*s->collection, env);
-        if (!coll.isArray()) {
-            std::string op = s->viaForeach ? "foreach (for-of)" : "for-of";
-            fail(s->collection->line, s->collection->col,
-                 op + " is only allowed on arrays (got: " +
-                     std::string(valueTypeName(coll)) + ")");
-        }
-        auto arr = coll.asArray();
-        auto loopEnv = std::make_shared<Environment>(ScopeKind::Block, env);
-        loopEnv->symbols[s->var] = Symbol::makeVariable(Value(0LL));
-        for (size_t i = 0; i < arr->elements.size(); ++i) {
-            Value elem = arr->elements[i];
-            loopEnv->symbols[s->var].var.value = elem;
-            Flow f = executeBlock(*s->body, loopEnv);
-            if (f.kind == Flow::Kind::Return) return f;
-        }
-        return Flow{};
-    }
-
-    if (auto* s = dynamic_cast<ReturnStmt*>(&stmt)) {
-        Flow f;
-        f.kind = Flow::Kind::Return;
-        if (s->value) {
-            f.hasValue = true;
-            f.value = eval(*s->value, env);
-        }
-        return f;
-    }
-
-    if (auto* s = dynamic_cast<FuncDeclStmt*>(&stmt)) {
-        if (env->symbols.find(s->name) != env->symbols.end()) {
-            fail(s->line, s->col, "name '" + s->name + "' is already defined in this scope");
-        }
-        auto def = std::make_shared<FunctionDef>();
-        def->name = s->name;
-        def->params = s->params;
-        def->body = s->body.get();
-        def->closure = env;
-        env->symbols[s->name] = Symbol::makeFunction(def);
-        return Flow{};
-    }
-
-    if (auto* s = dynamic_cast<ExprStmt*>(&stmt)) {
-        if (auto* call = dynamic_cast<CallExpr*>(s->expr.get())) {
-            invokeCall(*call, env);
-        } else {
-            eval(*s->expr, env);
-        }
-        return Flow{};
-    }
-
-    fail(stmt.line, stmt.col, "unknown statement node during execution");
-}
-
 Value Interpreter::eval(Expr& expr, const std::shared_ptr<Environment>& env) {
     if (auto* e = dynamic_cast<IntLitExpr*>(&expr)) return Value(e->value);
     if (auto* e = dynamic_cast<FloatLitExpr*>(&expr)) return Value(e->value);
@@ -531,7 +1253,7 @@ Value Interpreter::eval(Expr& expr, const std::shared_ptr<Environment>& env) {
             fail(e->line, e->col, "function '" + e->name +
                                       "' is not a first-class value and cannot be used as a value");
         }
-        return sym->var.value;
+        return cellForSymbol(*sym, e->line, e->col).value;
     }
     if (auto* e = dynamic_cast<ArrayLitExpr*>(&expr)) {
         std::vector<Value> elems;
@@ -540,6 +1262,8 @@ Value Interpreter::eval(Expr& expr, const std::shared_ptr<Environment>& env) {
         return Value(std::make_shared<ArrayValue>(std::move(elems)));
     }
     if (auto* e = dynamic_cast<UnaryExpr*>(&expr)) return evalUnary(*e, env);
+    if (auto* e = dynamic_cast<AddressOfExpr*>(&expr)) return evalAddressOf(*e, env);
+    if (auto* e = dynamic_cast<DerefExpr*>(&expr)) return evalDeref(*e, env);
     if (auto* e = dynamic_cast<BinaryExpr*>(&expr)) return evalBinary(*e, env);
     if (auto* e = dynamic_cast<IndexExpr*>(&expr)) return evalIndex(*e, env);
     if (auto* e = dynamic_cast<CallExpr*>(&expr)) {
@@ -553,9 +1277,50 @@ Value Interpreter::eval(Expr& expr, const std::shared_ptr<Environment>& env) {
     fail(expr.line, expr.col, "unknown expression node during execution");
 }
 
+Value Interpreter::evalAddressOf(AddressOfExpr& expr,
+                                 const std::shared_ptr<Environment>& env) {
+    auto* var = dynamic_cast<VarExpr*>(expr.operand.get());
+    if (!var) {
+        fail(expr.line, expr.col, "address-of (&) is only allowed on a local variable");
+    }
+    Symbol* sym = env->find(var->name);
+    if (!sym) {
+        fail(var->line, var->col, "variable '" + var->name + "' is not defined");
+    }
+    if (sym->kind != Symbol::Kind::Variable) {
+        fail(expr.line, expr.col, "cannot take address of function '" + var->name + "'");
+    }
+    Cell& cell = cellForSymbol(*sym, expr.line, expr.col);
+    if (cell.value.isArray()) {
+        fail(expr.line, expr.col,
+             "cannot take address of array variable '" + var->name +
+                 "' (only non-array scalar variables are supported)");
+    }
+    if (cell.value.isPtr()) {
+        fail(expr.line, expr.col,
+             "pointer-to-pointer is not supported: cannot take address of pointer variable '" +
+                 var->name + "'");
+    }
+    return Value(PointerValue{sym->var.cell, cell.generation});
+}
+
+Value Interpreter::evalDeref(DerefExpr& expr, const std::shared_ptr<Environment>& env) {
+    Value pointer = eval(*expr.operand, env);
+    Cell& cell = derefCell(pointer, expr.line, expr.col);
+    return cell.value;
+}
+
 Value Interpreter::evalUnary(UnaryExpr& expr, const std::shared_ptr<Environment>& env) {
     Value v = eval(*expr.operand, env);
-    if (expr.op == UnaryOp::Not) return Value(!truthy(v, expr.line, expr.col));
+    if (expr.op == UnaryOp::Not) {
+        if (v.isPtr()) {
+            fail(expr.line, expr.col, "operator 'not' is not allowed on pointer values");
+        }
+        return Value(!truthy(v, expr.line, expr.col));
+    }
+    if (v.isPtr()) {
+        fail(expr.line, expr.col, "operator '-' is not allowed on pointer values");
+    }
     if (v.isInt()) {
         if (v.asInt() == LLONG_MIN) fail(expr.line, expr.col, "overflow negating int");
         return Value(-v.asInt());
@@ -580,6 +1345,10 @@ Value Interpreter::evalBinary(BinaryExpr& expr, const std::shared_ptr<Environmen
     Value b = eval(*expr.right, env);
 
     const char* opName = binaryOpName(expr.op);
+    if (a.isPtr() || b.isPtr()) {
+        fail(expr.line, expr.col, "operator '" + std::string(opName) +
+                                      "' is not allowed on pointer values");
+    }
 
     auto requireNumeric = [&](const Value& v) {
         if (!isNumeric(v)) {
@@ -697,6 +1466,9 @@ Value Interpreter::evalBinary(BinaryExpr& expr, const std::shared_ptr<Environmen
 
 Value Interpreter::evalIndex(IndexExpr& expr, const std::shared_ptr<Environment>& env) {
     Value target = eval(*expr.target, env);
+    if (target.isPtr()) {
+        fail(expr.target->line, expr.target->col, "index access on pointer values is not supported");
+    }
     if (!target.isArray()) {
         fail(expr.target->line, expr.target->col,
              "index access is only allowed on arrays (got: " +

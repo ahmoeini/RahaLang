@@ -4,9 +4,13 @@
 #include "environment.hpp"
 #include "types.hpp"
 
+#include <cstdint>
 #include <iosfwd>
+#include <map>
 #include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace raha {
 
@@ -14,9 +18,100 @@ class Interpreter {
 public:
     explicit Interpreter(std::ostream& out);
 
-    void run(const Program& program);
+    void run(const Program& program, const std::string& cliStart = "");
+
+    static std::string effectiveStartName(const Program& program,
+                                          const std::string& cliStart);
+
+    const std::string& activeStartName() const { return activeStartName_; }
 
 private:
+    struct Cell {
+        Value value;
+        bool alive = false;
+        bool fixed = false;
+        DeclaredTypeKind lock = DeclaredTypeKind::Int;
+        std::uint64_t generation = 1;
+        std::string name;
+    };
+
+    struct LoopState {
+        enum class Mode { Range, Index, Of };
+        Mode mode = Mode::Range;
+        bool active = false;
+        long long current = 0;
+        long long end = 0;
+        Value collection;
+        std::size_t index = 0;
+    };
+
+    struct Instruction {
+        enum class Op {
+            ExecStmt,
+            Jump,
+            JumpIfFalse,
+            EnterScope,
+            ExitScope,
+            EnterLoopScope,
+            ForCUpdate,
+            ForInit,
+            ForCheck,
+            ForAdvance,
+            Goto
+        };
+
+        Op op = Op::ExecStmt;
+        Stmt* stmt = nullptr;
+        Expr* expr = nullptr;
+        Expr* expr2 = nullptr;
+        int target = -1;
+        int scopeId = -1;
+        int loopId = -1;
+        int pathId = -1;
+        std::string name;
+        int line = 0;
+        int col = 0;
+        LoopState::Mode loopMode = LoopState::Mode::Range;
+        bool viaForeach = false;
+    };
+
+    struct CompiledFunction {
+        std::vector<Instruction> code;
+        std::vector<std::vector<int>> paths;
+        int loopCount = 0;
+        std::map<std::string, std::pair<int, int>> labels;
+    };
+
+    struct Compiler {
+        explicit Compiler(Interpreter& interpreter);
+
+        Interpreter& interp;
+        CompiledFunction cf;
+        std::vector<int> path;
+        int nextScopeId = 1;
+
+        struct PendingGoto {
+            int index = -1;
+            std::string label;
+            int line = 0;
+            int col = 0;
+        };
+        std::vector<PendingGoto> pendingGotos;
+
+        int newScope();
+        int currentPathId();
+        int emit(Instruction instr);
+        void compileBlockContents(const Block& block);
+        void compileScopedBlock(const Block& block);
+        void compileStmt(Stmt& stmt);
+        void compileIf(IfStmt& stmt);
+        void compileWhile(WhileStmt& stmt);
+        void compileForC(ForCStmt& stmt);
+        void compileForIn(ForInStmt& stmt);
+        void compileForOf(ForOfStmt& stmt);
+        void finish();
+    };
+
     struct Flow {
         enum class Kind { Normal, Return } kind = Kind::Normal;
         bool hasValue = false;
@@ -32,19 +127,43 @@ private:
 
     std::ostream& out_;
     int callDepth_ = 0;
+    std::vector<Cell> cells_;
+    std::vector<std::size_t> freeCells_;
+    std::map<const Block*, std::shared_ptr<CompiledFunction>> compiled_;
+    std::string activeStartName_;
 
     [[noreturn]] void fail(int line, int col, const std::string& message) const;
 
+    std::uint64_t createCell(const std::string& name, const Value& value, bool fixed,
+                             DeclaredTypeKind lock);
+    Cell& cellForSymbol(const Symbol& sym, int line, int col);
+    void declareVariable(const std::shared_ptr<Environment>& env, const std::string& name,
+                         const Value& value, bool fixed = false,
+                         DeclaredTypeKind lock = DeclaredTypeKind::Int);
+    void releaseEnvironmentCells(Environment& env);
+    void assignCell(Cell& cell, const Value& value, int line, int col);
+    Cell& derefCell(const Value& pointerValue, int line, int col);
+
     Flow executeStmt(Stmt& stmt, const std::shared_ptr<Environment>& env);
     Flow executeBlock(const Block& block, const std::shared_ptr<Environment>& parent);
+    void runTopLevel(const Program& program);
+    void runWithEntryPoint(const Program& program, const std::string& startName);
+    void registerFunction(FuncDeclStmt& stmt, const std::shared_ptr<Environment>& env);
+
+    std::shared_ptr<CompiledFunction> compileFunction(const Block& body);
+    std::shared_ptr<CompiledFunction> getCompiledFunction(const FunctionDef& def);
+    CallResult executeCompiledFunction(const FunctionDef& def,
+                                       const std::shared_ptr<Environment>& callEnv);
+    CallResult callUserFunction(const FunctionDef& def, const std::vector<Value>& args,
+                                int line, int col);
 
     Value eval(Expr& expr, const std::shared_ptr<Environment>& env);
     Value evalBinary(BinaryExpr& expr, const std::shared_ptr<Environment>& env);
     Value evalUnary(UnaryExpr& expr, const std::shared_ptr<Environment>& env);
     Value evalIndex(IndexExpr& expr, const std::shared_ptr<Environment>& env);
+    Value evalAddressOf(AddressOfExpr& expr, const std::shared_ptr<Environment>& env);
+    Value evalDeref(DerefExpr& expr, const std::shared_ptr<Environment>& env);
     CallResult invokeCall(CallExpr& expr, const std::shared_ptr<Environment>& env);
-    CallResult callUserFunction(const FunctionDef& def, const std::vector<Value>& args,
-                                int line, int col);
 
     bool truthy(const Value& value, int line, int col) const;
     unsigned long long arrayIndex(const Value& value, size_t length, int line, int col) const;
@@ -52,8 +171,6 @@ private:
 
     Value convertToDeclared(DeclaredTypeKind type, const Value& value,
                             const std::string& name, int line, int col) const;
-    void assignSlot(VarSlot& slot, const std::string& name, const Value& value,
-                    int line, int col);
     void assignPlain(const std::shared_ptr<Environment>& env, const std::string& name,
                      const Value& value, int line, int col);
     bool validateArrayOperand(const Value& value, int line, int col, const std::string& op) const;
