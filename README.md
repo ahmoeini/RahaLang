@@ -17,15 +17,15 @@ On Windows the resulting binaries are `build/raha.exe` and `build/raha_tests.exe
 ## Running Programs
 
 ```
-raha <file.rh>
-raha <file.rh> --start <function>
+raha <file.rh> [--start <function>]
+raha <file.rh> --analyze
 ```
 
-The optional `--start <function>` argument selects the program entry point from the command line. It must follow the source path as shown above; any other argument shape prints the usage line and exits with code 2. An unreadable source file also exits with code 2.
+The optional `--start <function>` argument selects the program entry point from the command line. The `--analyze` option runs the static precondition analysis and prints its report without executing the program. `--analyze` cannot be combined with `--start`. These options must follow the source path as shown above; any other argument shape prints the usage line and exits with code 2. An unreadable source file also exits with code 2.
 
 Exit codes:
 
-- `0`: program finished successfully
+- `0`: program finished successfully, including a successful `--analyze` operation
 - `1`: a Raha syntax, analysis, or runtime error occurred
 - `2`: invalid command-line usage or unreadable input file
 
@@ -35,7 +35,7 @@ Raha diagnostics use the format:
 <path>: [phase] line N, col C: message
 ```
 
-The phase is `syntax`, `analysis`, or `runtime`. All language errors stop execution and exit with code 1.
+The phase is `syntax`, `analysis`, or `runtime`. Language errors stop execution and exit with code 1.
 
 ## Language Summary
 
@@ -89,7 +89,7 @@ else:
     print(0)
 ```
 
-Control flow includes `if`/`else`, `while`, C-style `for`, `for i in start..end`, `for i in array`, `for v of array`, and `foreach v in array`. Functions accept untyped parameters and may return values with `return`. Function definitions are allowed only at top level.
+Control flow includes `if`/`else`, `while`, C-style `for`, `for i in start..end`, `for i in array`, `for v of array`, and `foreach v in array`. Functions accept typed or untyped parameters (`int`, `unsigned int`, `float`, `bool`, `array`, `ptr`, optionally with `fixed`) and may return values with `return`. Function definitions are allowed only at top level.
 
 ### Comments
 
@@ -173,6 +173,48 @@ Both the CLI target and any in-code `startPoint` are always validated. Even when
 
 When an entry point is active, top-level function definitions are registered and top-level global variable declarations and initializers are executed. All other top-level executable statements, including standalone calls and `print` statements, loops, conditionals, and pointer write statements, are skipped. After top-level setup, the selected parameterless function is called. Without an entry point, top-level statements execute normally in source order.
 
+## Stage 3 Features
+
+### Static Precondition Analysis
+
+The command `raha <file.rh> --analyze` runs the analyzer and then a deterministic precondition analysis over each function in the file. It does not execute the program, insert guards, or change runtime behavior. The report is printed in function definition order:
+
+```
+function get(arr, i):
+  requires 0 <= i < len(arr)
+function divide(x, y):
+  requires y != 0
+function read(p):
+  requires p != null
+function advance(i, n):
+  requires i >= 0
+function noPre(x):
+  (no preconditions)
+```
+
+The analysis detects four kinds of parameter preconditions:
+
+- **Array index bounds:** when an array access `arr[index]` uses a parameter in the index expression, the analyzer emits `0 <= index`. If the array base is a known array variable (a typed array parameter, an untyped parameter used as an index base, or a local variable known to hold an array), the upper bound ` < len(arr)` is added. For a literal array base, the literal length is used. When the length cannot be determined, the analyzer prints the lower bound followed by ` (upper bound unknown)`.
+- **Non-zero divisors:** when a parameter occurs in the right operand of `/` or `%`, the analyzer emits a condition of the form `p != 0`. For a compound right operand the whole expression is printed, for example `y - 1 != 0`.
+- **Pointer dereference:** when `*p` is used and `p` is a parameter, the analyzer emits `p != null`. Pointer validity is not analyzed more deeply at this stage.
+- **Parameter-dependent loops:** when a `while` or C-style `for` condition compares a parameter in a loop-bound position (such as `i < n`, `i <= n`, `n > i`, `n >= i`, or a comparison against a non-negative bound), the analyzer emits the minimal lower bound `i >= 0`. Comparisons combined with `and` are traversed; no claim is extracted from `or`.
+
+Type information from typed parameters guides the analysis. For untyped parameters, the analysis infers array or pointer usage from the operations applied to the parameter. The precondition report contains only parameter names, not their declared types. Local variables shadowing a parameter name are not treated as that parameter. Preconditions are deduplicated and sorted deterministically by category and text, so repeated analysis of the same source produces identical output.
+
+When a reported precondition cannot be evaluated at function entry, for example because it contains a function call, a nested index or dereference, or a local variable or local array base that does not exist before the body runs, the analyzer adds a note immediately after that `requires` line:
+
+```
+function localArray(i):
+  requires 0 <= i < len(arr)
+  note: entry check deferred to operation guard for '0 <= i < len(arr)'
+```
+
+A deferred precondition is still enforced when its operation executes; it is checked by the operation guard rather than at function entry. Entry-checkable preconditions print only their `requires` line, so the analyze output for simple cases is preserved.
+
+The analysis is function-local and conservative. It does not perform interprocedural analysis, flow-sensitive value tracking, or deep pointer liveness analysis, and the printed preconditions are advisory information rather than a proof of safety.
+
+Syntax and analysis errors are reported in the same phase format and with a nonzero exit code as in earlier stages. Programs that fail only at runtime can still be analyzed successfully because `--analyze` never executes them. Intentionally invalid syntax or analysis examples continue to fail in analyze mode.
+
 ## Examples
 
 The `examples` directory contains language examples and acceptance checks:
@@ -194,12 +236,17 @@ The `examples` directory contains language examples and acceptance checks:
 - `15_startpoint_cli_override.rh`: CLI `--start` overriding in-code `startPoint`
 - `16_missing_start_target.rh`: missing `startPoint` target analysis error
 - `17_parameterized_start_target.rh`: parameterized `startPoint` target analysis error
+- `18_precondition_array_index.rh`: array-index precondition
+- `19_precondition_division.rh`: non-zero divisor precondition
+- `20_precondition_pointer.rh`: non-null pointer precondition
+- `21_precondition_loop.rh`: parameter-dependent loop precondition
+- `22_precondition_none.rh`: function with no preconditions
 
-Some examples intentionally fail with analysis or runtime errors and are checked for the expected phase, line, and diagnostic message by the test suite.
+Some examples intentionally fail with analysis or runtime errors and are checked for the expected phase, line, and diagnostic message by the test suite. The precondition examples are also checked through `--analyze` for deterministic report output.
 
 ## Tests
 
-The `raha_tests` executable contains unit tests for the lexer, parser, analyzer, and interpreter, plus acceptance tests for all examples. Run everything through CTest with:
+The `raha_tests` executable contains unit tests for the lexer, parser, analyzer, precondition analysis, and interpreter, plus acceptance tests for all examples. Run everything through CTest with:
 
 ```
 ctest --test-dir build --output-on-failure
