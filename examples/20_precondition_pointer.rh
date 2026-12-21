@@ -1,0 +1,6 @@
+function read(ptr p) {
+    return *p
+}
+
+x = 7
+print(read(&x))

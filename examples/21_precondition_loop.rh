@@ -1,0 +1,8 @@
+function advance(i, n) {
+    while i < n {
+        i = i + 1
+    }
+    return i
+}
+
+print(advance(0, 3))
