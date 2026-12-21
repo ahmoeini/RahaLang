@@ -809,9 +809,25 @@ Interpreter::CallResult Interpreter::callUserFunction(const FunctionDef& def,
     } guard{callDepth_};
     ++callDepth_;
 
+    std::vector<Value> boundValues;
+    boundValues.reserve(def.params.size());
+    for (size_t i = 0; i < def.params.size(); ++i) {
+        const Param& param = def.params[i];
+        Value bound = param.hasType
+                          ? convertToDeclared(param.type, args[i], param.name, line, col,
+                                              "parameter")
+                          : args[i];
+        boundValues.push_back(bound);
+    }
+
     auto callEnv = std::make_shared<Environment>(ScopeKind::Function, def.closure);
     for (size_t i = 0; i < def.params.size(); ++i) {
-        declareVariable(callEnv, def.params[i], args[i]);
+        const Param& param = def.params[i];
+        if (param.hasType) {
+            declareVariable(callEnv, param.name, boundValues[i], param.fixed, param.type);
+        } else {
+            declareVariable(callEnv, param.name, boundValues[i]);
+        }
     }
     return executeCompiledFunction(def, callEnv);
 }
@@ -1117,13 +1133,15 @@ long long Interpreter::rangeBound(const Value& value, int line, int col,
 }
 
 Value Interpreter::convertToDeclared(DeclaredTypeKind type, const Value& value,
-                                     const std::string& name, int line, int col) const {
+                                     const std::string& name, int line, int col,
+                                     const char* entity) const {
     switch (type) {
         case DeclaredTypeKind::Int:
             if (value.isInt()) return value;
             if (value.isUInt()) {
                 if (value.asUInt() > static_cast<unsigned long long>(LLONG_MAX)) {
-                    fail(line, col, "unsigned int value is outside the int range (variable '" + name + "')");
+                    fail(line, col, "unsigned int value is outside the int range (" +
+                                        std::string(entity) + " '" + name + "')");
                 }
                 return Value(static_cast<long long>(value.asUInt()));
             }
@@ -1132,7 +1150,8 @@ Value Interpreter::convertToDeclared(DeclaredTypeKind type, const Value& value,
             if (value.isUInt()) return value;
             if (value.isInt()) {
                 if (value.asInt() < 0) {
-                    fail(line, col, "negative value is not allowed for unsigned int (variable '" + name + "')");
+                    fail(line, col, "negative value is not allowed for unsigned int (" +
+                                        std::string(entity) + " '" + name + "')");
                 }
                 return Value(static_cast<unsigned long long>(value.asInt()));
             }
@@ -1150,7 +1169,7 @@ Value Interpreter::convertToDeclared(DeclaredTypeKind type, const Value& value,
             if (value.isPtr()) return value;
             break;
     }
-    fail(line, col, "type mismatch: variable '" + name + "' has type " +
+    fail(line, col, "type mismatch: " + std::string(entity) + " '" + name + "' has type " +
                         std::string(declaredTypeName(type)) + ", but value has type " +
                         valueTypeName(value));
 }

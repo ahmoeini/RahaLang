@@ -3,6 +3,7 @@
 #include "interpreter.hpp"
 #include "lexer.hpp"
 #include "parser.hpp"
+#include "precondition.hpp"
 
 #include <fstream>
 #include <iostream>
@@ -35,14 +36,20 @@ int main(int argc, char** argv) {
 #endif
     std::string path;
     std::string cliStart;
+    bool analyzeOnly = false;
     if (argc == 2) {
         path = argv[1];
+    } else if (argc == 3 && std::string(argv[1]) != "--analyze" &&
+               std::string(argv[2]) == "--analyze") {
+        path = argv[1];
+        analyzeOnly = true;
     } else if (argc == 4 && std::string(argv[1]) != "--start" &&
-               std::string(argv[2]) == "--start" && argv[3][0] != '\0') {
+               std::string(argv[2]) == "--start" && argv[3][0] != '\0' &&
+               argv[3][0] != '-') {
         path = argv[1];
         cliStart = argv[3];
     } else {
-        std::cerr << "Usage: raha <file.rh> [--start <name>]\n";
+        std::cerr << "Usage: raha <file.rh> [--start <name>] [--analyze]\n";
         return 2;
     }
     bool ok = false;
@@ -58,6 +65,11 @@ int main(int argc, char** argv) {
         raha::Program program = parser.parseProgram();
         raha::Analyzer analyzer;
         analyzer.analyze(program);
+        if (analyzeOnly) {
+            raha::PreconditionAnalyzer preconditionAnalyzer;
+            std::cout << preconditionAnalyzer.analyze(program);
+            return 0;
+        }
         if (!cliStart.empty()) {
             analyzer.validateCliStartTarget(cliStart);
         }

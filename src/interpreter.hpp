@@ -170,7 +170,8 @@ private:
     long long rangeBound(const Value& value, int line, int col, const char* which) const;
 
     Value convertToDeclared(DeclaredTypeKind type, const Value& value,
-                            const std::string& name, int line, int col) const;
+                            const std::string& name, int line, int col,
+                            const char* entity = "variable") const;
     void assignPlain(const std::shared_ptr<Environment>& env, const std::string& name,
                      const Value& value, int line, int col);
     bool validateArrayOperand(const Value& value, int line, int col, const std::string& op) const;
