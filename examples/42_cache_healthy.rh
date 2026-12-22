@@ -1,0 +1,11 @@
+function get(array arr, int i) {
+    return arr[i]
+}
+
+function divide(x, y) {
+    return x / y
+}
+
+values = [10, 20, 30]
+print(get(values, 1))
+print(divide(20, 4))
