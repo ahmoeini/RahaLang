@@ -45,8 +45,10 @@ int main(int argc, char** argv) {
     bool hasStart = false;
     bool noCache = false;
     bool clearCache = false;
+    bool riskDebugSet = false;
+    raha::RiskDebugMode riskDebugMode = raha::RiskDebugMode::None;
     const std::string usage =
-        "Usage: raha <file.rh> [--start <name>] [--no-guards] [--strict] [--no-cache] | raha <file.rh> --clear-cache | raha <file.rh> --analyze | raha <file.rh> --risk\n";
+        "Usage: raha <file.rh> [--start <name>] [--no-guards] [--strict] [--no-cache] | raha <file.rh> --clear-cache | raha <file.rh> --analyze | raha <file.rh> --risk [--risk-debug=nn|heuristic|both]\n";
     if (argc < 2) {
         std::cerr << usage;
         return 2;
@@ -98,6 +100,23 @@ int main(int argc, char** argv) {
             }
             cliStart = argv[++i];
             hasStart = true;
+        } else if (arg.rfind("--risk-debug", 0) == 0) {
+            if (riskDebugSet || arg.rfind("--risk-debug=", 0) != 0) {
+                std::cerr << usage;
+                return 2;
+            }
+            const std::string value = arg.substr(std::string("--risk-debug=").size());
+            if (value == "nn") {
+                riskDebugMode = raha::RiskDebugMode::Nn;
+            } else if (value == "heuristic") {
+                riskDebugMode = raha::RiskDebugMode::Heuristic;
+            } else if (value == "both") {
+                riskDebugMode = raha::RiskDebugMode::Both;
+            } else {
+                std::cerr << usage;
+                return 2;
+            }
+            riskDebugSet = true;
         } else {
             std::cerr << usage;
             return 2;
@@ -114,6 +133,10 @@ int main(int argc, char** argv) {
     }
     if (clearCache && (noGuards || hasStart || strictMode || noCache || analyzeOnly ||
                        riskOnly)) {
+        std::cerr << usage;
+        return 2;
+    }
+    if (riskDebugSet && !riskOnly) {
         std::cerr << usage;
         return 2;
     }
@@ -144,14 +167,21 @@ int main(int argc, char** argv) {
             raha::PreconditionAnalyzer preconditionAnalyzer;
             const std::vector<raha::FunctionPreconditions> preconditions =
                 preconditionAnalyzer.collect(program);
+            raha::RiskAnalysisOptions riskOptions;
+            riskOptions.debug = riskDebugMode;
+            riskOptions.warnings = &std::cerr;
             raha::RiskAnalyzer riskAnalyzer;
-            std::cout << riskAnalyzer.analyze(program, preconditions);
+            const raha::RiskAnalysisResult risk =
+                riskAnalyzer.analyzeDetailed(program, preconditions, riskOptions);
+            std::cout << risk.report;
             return 0;
         }
         raha::CacheConfig cacheConfig;
         cacheConfig.guardsEnabled = !noGuards;
         cacheConfig.strict = strictMode;
         cacheConfig.startName = cliStart;
+        raha::RiskAnalysisOptions riskOptions;
+        riskOptions.warnings = &std::cerr;
         raha::RiskAnalyzer riskAnalyzer;
         raha::RiskAnalysisResult risk;
         bool cacheHit = false;
@@ -162,7 +192,7 @@ int main(int argc, char** argv) {
             if (loaded.status == raha::CacheStatus::Hit) {
                 preconditions = loaded.analysis.preconditions;
                 risk = riskAnalyzer.analyzeWithCached(
-                    program, preconditions, loaded.analysis.riskPoints);
+                    program, preconditions, loaded.analysis.riskPoints, riskOptions);
                 if (risk.cacheConsistent) {
                     cacheHit = true;
                 } else {
@@ -178,8 +208,8 @@ int main(int argc, char** argv) {
             }
             raha::PreconditionAnalyzer preconditionAnalyzer;
             preconditions = preconditionAnalyzer.collect(program);
-            risk = riskAnalyzer.analyzeDetailed(program, preconditions);
-            if (!noCache) {
+            risk = riskAnalyzer.analyzeDetailed(program, preconditions, riskOptions);
+            if (!noCache && risk.fallbackCount == 0) {
                 raha::CachedAnalysis analysis =
                     raha::buildCachedAnalysis(program, preconditions, risk, !noGuards);
                 raha::writeCache(path, source, cacheConfig, analysis);
