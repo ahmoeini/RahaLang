@@ -61,10 +61,15 @@ void RecoveryPolicy::strictFailure(int line, int col, const std::string& message
     throw RahaError(ErrorPhase::Strict, line, col, message);
 }
 
+void RecoveryPolicy::notifyRecovered(const std::string& reason) {
+    if (recoverObserver_) recoverObserver_(reason);
+}
+
 Value RecoveryPolicy::undefinedVariable(const std::string& name, int line, int col) {
     std::string reason = "undefined variable '" + name + "'";
     if (strict_) strictFailure(line, col, reason);
     warning(line, col, reason + "; using default 0");
+    notifyRecovered(reason);
     return Value(0LL);
 }
 
@@ -72,6 +77,7 @@ Value RecoveryPolicy::missingReturnValue(const std::string& functionName, int li
     std::string reason = "function '" + functionName + "' returned no value";
     if (strict_) strictFailure(line, col, reason);
     warning(line, col, reason + "; using default 0");
+    notifyRecovered(reason);
     return Value(0LL);
 }
 
@@ -79,6 +85,7 @@ Value RecoveryPolicy::uninitializedShared(const std::string& name, int line, int
     std::string reason = "shared variable '" + name + "' has no value";
     if (strict_) strictFailure(line, col, reason);
     warning(line, col, reason + "; using default 0");
+    notifyRecovered(reason);
     return Value(0LL);
 }
 
@@ -111,6 +118,7 @@ bool RecoveryPolicy::recoverNumericConversion(DeclaredTypeKind target, const Val
     if (strict_) strictFailure(line, col, reason + " is not allowed");
     warning(line, col, reason + " (" + formatRecoveryValue(value) + " -> " +
                             formatRecoveryValue(result) + ")");
+    notifyRecovered(reason);
     converted = result;
     return true;
 }

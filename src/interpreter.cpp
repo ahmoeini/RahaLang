@@ -9,6 +9,7 @@
 #include <iostream>
 #include <ostream>
 #include <sstream>
+#include <type_traits>
 
 namespace raha {
 
@@ -118,7 +119,39 @@ Interpreter::Interpreter(std::ostream& out, InterpreterOptions options)
     : out_(out), guardsEnabled_(options.guardsEnabled), guardChecker_(options.guardsEnabled),
       recovery_(options.strict, options.warnings, std::move(options.sourcePath)),
       cachedPreconditions_(options.preconditions), gcEnabled_(options.gcEnabled),
-      gcWarnOnly_(options.gcWarnOnly), warnings_(options.warnings) {}
+      gcWarnOnly_(options.gcWarnOnly), warnings_(options.warnings),
+      dataCollector_(options.dataCollector) {
+    recovery_.setRecoverObserver([this](const std::string& reason) {
+        if (dataCollector_ != nullptr) dataCollector_->noteRecovery(reason);
+    });
+}
+
+template <typename Fn>
+auto Interpreter::withDataPoint(RiskPointKind kind, int line, int col, Fn&& fn)
+    -> decltype(fn()) {
+    if (dataCollector_ == nullptr) return fn();
+    dataCollector_->pushPoint(currentFunctionName(), kind, line, col);
+    try {
+        using Result = decltype(fn());
+        if constexpr (std::is_void_v<Result>) {
+            fn();
+            dataCollector_->completePoint();
+        } else {
+            Result result = fn();
+            dataCollector_->completePoint();
+            return result;
+        }
+    } catch (const RahaError& error) {
+        dataCollector_->failPoint(error);
+        throw;
+    } catch (const std::exception& error) {
+        dataCollector_->failPointInternal(error.what());
+        throw;
+    } catch (...) {
+        dataCollector_->failPointInternal("unknown internal error");
+        throw;
+    }
+}
 
 void Interpreter::fail(int line, int col, const std::string& message) const {
     throw RahaError(ErrorPhase::Runtime, line, col, message);
@@ -145,11 +178,14 @@ Interpreter::MemoryReservation* Interpreter::findReservation(const Value& handle
     return &it->second;
 }
 
-void Interpreter::bindAllocation(const Value& value, const std::string& variable, bool autofree) {
+void Interpreter::bindAllocation(const Value& value, const std::string& variable, bool autofree,
+                                 int line, int col) {
     MemoryReservation* reservation = findReservation(value);
     if (reservation == nullptr) return;
     if (autofree) {
         reservation->autofree = true;
+        reservation->autofreeLine = line;
+        reservation->autofreeCol = col;
         reservation->variable = variable;
         return;
     }
@@ -181,6 +217,7 @@ Value Interpreter::allocateHandle(const Value& sizeValue, int line, int col) {
     reservation.size = size;
     reservation.line = line;
     reservation.col = col;
+    reservation.functionName = currentFunctionName();
     const std::uint64_t id = reservation.id;
     reservations_[id] = std::move(reservation);
     return Value(HandleValue{id});
@@ -206,6 +243,23 @@ void Interpreter::freeHandle(const Value& handleValue, int line, int col) {
 }
 
 void Interpreter::cleanupLeaks() {
+    if (dataCollector_ != nullptr) {
+        for (const auto& entry : reservations_) {
+            const MemoryReservation& reservation = entry.second;
+            if (reservation.freed) continue;
+            if (reservation.autofree) {
+                const int line = reservation.autofreeLine != 0 ? reservation.autofreeLine
+                                                               : reservation.line;
+                const int col = reservation.autofreeCol != 0 ? reservation.autofreeCol
+                                                             : reservation.col;
+                dataCollector_->recordLeak(reservation.functionName, RiskPointKind::Autofree,
+                                           line, col, reservation.size);
+            } else {
+                dataCollector_->recordLeak(reservation.functionName, RiskPointKind::Alloc,
+                                           reservation.line, reservation.col, reservation.size);
+            }
+        }
+    }
     if (!gcEnabled_) return;
     std::ostream& warn = warnings_ != nullptr ? *warnings_ : std::cerr;
     for (auto& entry : reservations_) {
@@ -355,6 +409,7 @@ void Interpreter::run(const Program& program, const std::string& cliStart) {
     preconditions_.clear();
     functionStack_.clear();
     callDepth_ = 0;
+    if (dataCollector_ != nullptr) dataCollector_->beginRun();
     if (cachedPreconditions_ != nullptr) {
         for (const auto& report : *cachedPreconditions_) {
             preconditions_[report.functionName] = report;
@@ -924,23 +979,26 @@ Interpreter::CallResult Interpreter::executeCompiledFunction(
                 break;
             }
             case Instruction::Op::Goto: {
-                const std::vector<int>& targetPath = cf->paths[static_cast<size_t>(instr.pathId)];
-                size_t common = 0;
-                while (common < frame.path.size() && common < targetPath.size() &&
-                       frame.path[common] == targetPath[common]) {
-                    ++common;
-                }
-                while (frame.path.size() > common) {
-                    releaseEnvironmentCells(*frame.envs.back());
-                    frame.envs.pop_back();
-                    frame.path.pop_back();
-                }
-                for (size_t i = common; i < targetPath.size(); ++i) {
-                    auto env = std::make_shared<Environment>(ScopeKind::Block, currentEnv());
-                    frame.envs.push_back(env);
-                    frame.path.push_back(targetPath[i]);
-                }
-                pc = instr.target;
+                withDataPoint(RiskPointKind::Goto, instr.line, instr.col, [&]() {
+                    const std::vector<int>& targetPath =
+                        cf->paths[static_cast<size_t>(instr.pathId)];
+                    size_t common = 0;
+                    while (common < frame.path.size() && common < targetPath.size() &&
+                           frame.path[common] == targetPath[common]) {
+                        ++common;
+                    }
+                    while (frame.path.size() > common) {
+                        releaseEnvironmentCells(*frame.envs.back());
+                        frame.envs.pop_back();
+                        frame.path.pop_back();
+                    }
+                    for (size_t i = common; i < targetPath.size(); ++i) {
+                        auto env = std::make_shared<Environment>(ScopeKind::Block, currentEnv());
+                        frame.envs.push_back(env);
+                        frame.path.push_back(targetPath[i]);
+                    }
+                    pc = instr.target;
+                });
                 break;
             }
         }
@@ -1107,22 +1165,25 @@ Interpreter::Flow Interpreter::executeStmt(Stmt& stmt,
             return Flow{};
         }
         if (auto* deref = dynamic_cast<DerefExpr*>(s->target.get())) {
-            Value pointer = eval(*deref->operand, env);
-            Cell& cell = derefCell(pointer, deref->line, deref->col);
-            if (rhs.isPtr()) {
-                fail(s->line, s->col,
-                     "type mismatch: cannot assign a pointer through dereference (pointer-to-pointer is not supported)");
-            }
-            if (rhs.isArray()) {
-                fail(s->line, s->col,
-                     "type mismatch: cannot assign an array through pointer dereference (pointers refer to scalar variables)");
-            }
-            if (rhs.isHandle()) {
-                fail(s->line, s->col,
-                     "type mismatch: cannot assign a Handle through pointer dereference (Handle is not a pointer target)");
-            }
-            assignCell(cell, rhs, s->line, s->col);
-            return Flow{};
+            return withDataPoint(RiskPointKind::Dereference, deref->line, deref->col,
+                                 [&]() -> Flow {
+                Value pointer = eval(*deref->operand, env);
+                Cell& cell = derefCell(pointer, deref->line, deref->col);
+                if (rhs.isPtr()) {
+                    fail(s->line, s->col,
+                         "type mismatch: cannot assign a pointer through dereference (pointer-to-pointer is not supported)");
+                }
+                if (rhs.isArray()) {
+                    fail(s->line, s->col,
+                         "type mismatch: cannot assign an array through pointer dereference (pointers refer to scalar variables)");
+                }
+                if (rhs.isHandle()) {
+                    fail(s->line, s->col,
+                         "type mismatch: cannot assign a Handle through pointer dereference (Handle is not a pointer target)");
+                }
+                assignCell(cell, rhs, s->line, s->col);
+                return Flow{};
+            });
         }
         fail(s->line, s->col, "invalid assignment target");
     }
@@ -1143,19 +1204,36 @@ Interpreter::Flow Interpreter::executeStmt(Stmt& stmt,
     }
 
     if (auto* s = dynamic_cast<AutofreeDeclStmt*>(&stmt)) {
+        auto finishDecl = [&](const Value& init) -> Flow {
+            if (env->symbols.find(s->name) != env->symbols.end()) {
+                fail(s->line, s->col, "redefinition of variable '" + s->name +
+                                          "' in the same scope is not allowed");
+            }
+            if (!init.isHandle()) {
+                fail(s->line, s->col,
+                     "type mismatch: autofree variable '" + s->name +
+                         "' requires a Handle from alloc");
+            }
+            bindAllocation(init, s->name, true, s->line, s->col);
+            declareVariable(env, s->name, init, false, DeclaredTypeKind::Handle);
+            return Flow{};
+        };
+        if (auto* call = dynamic_cast<CallExpr*>(s->init.get());
+            call != nullptr && call->callee == "alloc") {
+            return withDataPoint(RiskPointKind::Autofree, s->line, s->col,
+                                 [&]() -> Flow {
+                if (call->args.size() != 1) {
+                    fail(call->line, call->col,
+                         "built-in alloc expects 1 argument, but got " +
+                             std::to_string(call->args.size()));
+                }
+                Value sizeValue = eval(*call->args[0], env);
+                Value init = allocateHandle(sizeValue, call->line, call->col);
+                return finishDecl(init);
+            });
+        }
         Value init = eval(*s->init, env);
-        if (env->symbols.find(s->name) != env->symbols.end()) {
-            fail(s->line, s->col, "redefinition of variable '" + s->name +
-                                      "' in the same scope is not allowed");
-        }
-        if (!init.isHandle()) {
-            fail(s->line, s->col,
-                 "type mismatch: autofree variable '" + s->name +
-                     "' requires a Handle from alloc");
-        }
-        bindAllocation(init, s->name, true);
-        declareVariable(env, s->name, init, false, DeclaredTypeKind::Handle);
-        return Flow{};
+        return finishDecl(init);
     }
 
     if (auto* s = dynamic_cast<IfStmt*>(&stmt)) {
@@ -1287,7 +1365,8 @@ Interpreter::Flow Interpreter::executeStmt(Stmt& stmt,
 
     if (auto* s = dynamic_cast<ExprStmt*>(&stmt)) {
         if (auto* call = dynamic_cast<CallExpr*>(s->expr.get())) {
-            invokeCall(*call, env);
+            withDataPoint(RiskPointKind::Call, call->line, call->col,
+                          [&]() { invokeCall(*call, env); });
         } else {
             eval(*s->expr, env);
         }
@@ -1463,21 +1542,27 @@ void Interpreter::assignPlain(const std::shared_ptr<Environment>& env, const std
 Interpreter::CallResult Interpreter::invokeCall(CallExpr& expr,
                                                 const std::shared_ptr<Environment>& env) {
     if (expr.callee == "alloc") {
-        if (expr.args.size() != 1) {
-            fail(expr.line, expr.col, "built-in alloc expects 1 argument, but got " +
-                                          std::to_string(expr.args.size()));
-        }
-        Value sizeValue = eval(*expr.args[0], env);
-        return CallResult{true, allocateHandle(sizeValue, expr.line, expr.col)};
+        return withDataPoint(RiskPointKind::Alloc, expr.line, expr.col,
+                             [&]() -> CallResult {
+            if (expr.args.size() != 1) {
+                fail(expr.line, expr.col, "built-in alloc expects 1 argument, but got " +
+                                              std::to_string(expr.args.size()));
+            }
+            Value sizeValue = eval(*expr.args[0], env);
+            return CallResult{true, allocateHandle(sizeValue, expr.line, expr.col)};
+        });
     }
     if (expr.callee == "free") {
-        if (expr.args.size() != 1) {
-            fail(expr.line, expr.col, "built-in free expects 1 argument, but got " +
-                                          std::to_string(expr.args.size()));
-        }
-        Value handleValue = eval(*expr.args[0], env);
-        freeHandle(handleValue, expr.line, expr.col);
-        return CallResult{false, Value()};
+        return withDataPoint(RiskPointKind::Free, expr.line, expr.col,
+                             [&]() -> CallResult {
+            if (expr.args.size() != 1) {
+                fail(expr.line, expr.col, "built-in free expects 1 argument, but got " +
+                                              std::to_string(expr.args.size()));
+            }
+            Value handleValue = eval(*expr.args[0], env);
+            freeHandle(handleValue, expr.line, expr.col);
+            return CallResult{false, Value()};
+        });
     }
     if (expr.callee == "print") {
         for (size_t i = 0; i < expr.args.size(); ++i) {
@@ -1545,14 +1630,22 @@ Value Interpreter::eval(Expr& expr, const std::shared_ptr<Environment>& env) {
     if (auto* e = dynamic_cast<UnaryExpr*>(&expr)) return evalUnary(*e, env);
     if (auto* e = dynamic_cast<AddressOfExpr*>(&expr)) return evalAddressOf(*e, env);
     if (auto* e = dynamic_cast<DerefExpr*>(&expr)) return evalDeref(*e, env);
-    if (auto* e = dynamic_cast<BinaryExpr*>(&expr)) return evalBinary(*e, env);
+    if (auto* e = dynamic_cast<BinaryExpr*>(&expr)) {
+        if (e->op == BinaryOp::Div || e->op == BinaryOp::Mod) {
+            return withDataPoint(RiskPointKind::Division, e->line, e->col,
+                                 [&]() -> Value { return evalBinary(*e, env); });
+        }
+        return evalBinary(*e, env);
+    }
     if (auto* e = dynamic_cast<IndexExpr*>(&expr)) return evalIndex(*e, env);
     if (auto* e = dynamic_cast<CallExpr*>(&expr)) {
-        CallResult r = invokeCall(*e, env);
-        if (!r.hasValue) {
-            return recovery_.missingReturnValue(e->callee, e->line, e->col);
-        }
-        return r.value;
+        return withDataPoint(RiskPointKind::Call, e->line, e->col, [&]() -> Value {
+            CallResult r = invokeCall(*e, env);
+            if (!r.hasValue) {
+                return recovery_.missingReturnValue(e->callee, e->line, e->col);
+            }
+            return r.value;
+        });
     }
     fail(expr.line, expr.col, "unknown expression node during execution");
 }
@@ -1590,9 +1683,11 @@ Value Interpreter::evalAddressOf(AddressOfExpr& expr,
 }
 
 Value Interpreter::evalDeref(DerefExpr& expr, const std::shared_ptr<Environment>& env) {
-    Value pointer = eval(*expr.operand, env);
-    Cell& cell = derefCell(pointer, expr.line, expr.col);
-    return readCellValue(cell, expr.line, expr.col);
+    return withDataPoint(RiskPointKind::Dereference, expr.line, expr.col, [&]() -> Value {
+        Value pointer = eval(*expr.operand, env);
+        Cell& cell = derefCell(pointer, expr.line, expr.col);
+        return readCellValue(cell, expr.line, expr.col);
+    });
 }
 
 Value Interpreter::evalUnary(UnaryExpr& expr, const std::shared_ptr<Environment>& env) {
@@ -1773,23 +1868,26 @@ Value Interpreter::evalBinary(BinaryExpr& expr, const std::shared_ptr<Environmen
 }
 
 Value Interpreter::evalIndex(IndexExpr& expr, const std::shared_ptr<Environment>& env) {
-    Value target = eval(*expr.target, env);
-    if (target.isPtr()) {
-        fail(expr.target->line, expr.target->col, "index access on pointer values is not supported");
-    }
-    if (target.isHandle()) {
-        fail(expr.target->line, expr.target->col,
-             "index access on Handle values is not supported");
-    }
-    if (!target.isArray()) {
-        fail(expr.target->line, expr.target->col,
-             "index access is only allowed on arrays (got: " +
-                 std::string(valueTypeName(target)) + ")");
-    }
-    Value index = eval(*expr.index, env);
-    auto arr = target.asArray();
-    unsigned long long idx = arrayIndex(index, arr->elements.size(), expr.line, expr.col);
-    return arr->elements[static_cast<size_t>(idx)];
+    return withDataPoint(RiskPointKind::ArrayIndex, expr.line, expr.col, [&]() -> Value {
+        Value target = eval(*expr.target, env);
+        if (target.isPtr()) {
+            fail(expr.target->line, expr.target->col,
+                 "index access on pointer values is not supported");
+        }
+        if (target.isHandle()) {
+            fail(expr.target->line, expr.target->col,
+                 "index access on Handle values is not supported");
+        }
+        if (!target.isArray()) {
+            fail(expr.target->line, expr.target->col,
+                 "index access is only allowed on arrays (got: " +
+                     std::string(valueTypeName(target)) + ")");
+        }
+        Value index = eval(*expr.index, env);
+        auto arr = target.asArray();
+        unsigned long long idx = arrayIndex(index, arr->elements.size(), expr.line, expr.col);
+        return arr->elements[static_cast<size_t>(idx)];
+    });
 }
 
 }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ast.hpp"
+#include "data_collector.hpp"
 #include "environment.hpp"
 #include "guard.hpp"
 #include "precondition.hpp"
@@ -25,6 +26,7 @@ struct InterpreterOptions {
     const std::vector<FunctionPreconditions>* preconditions = nullptr;
     bool gcEnabled = true;
     bool gcWarnOnly = false;
+    DataCollector* dataCollector = nullptr;
 };
 
 class Interpreter {
@@ -138,6 +140,9 @@ private:
         std::uint64_t size = 0;
         int line = 0;
         int col = 0;
+        int autofreeLine = 0;
+        int autofreeCol = 0;
+        std::string functionName;
         std::string variable;
         bool autofree = false;
         bool freed = false;
@@ -159,6 +164,7 @@ private:
     bool gcEnabled_ = true;
     bool gcWarnOnly_ = false;
     std::ostream* warnings_ = nullptr;
+    DataCollector* dataCollector_ = nullptr;
     int callDepth_ = 0;
     std::vector<Cell> cells_;
     std::vector<std::size_t> freeCells_;
@@ -169,11 +175,15 @@ private:
     std::vector<std::string> functionStack_;
     std::string activeStartName_;
 
+    template <typename Fn>
+    auto withDataPoint(RiskPointKind kind, int line, int col, Fn&& fn) -> decltype(fn());
+
     [[noreturn]] void fail(int line, int col, const std::string& message) const;
     std::string currentFunctionName() const;
     PointerStatus pointerStatus(const Value& value) const;
     MemoryReservation* findReservation(const Value& handle);
-    void bindAllocation(const Value& value, const std::string& variable, bool autofree);
+    void bindAllocation(const Value& value, const std::string& variable, bool autofree,
+                        int line = 0, int col = 0);
     Value allocateHandle(const Value& sizeValue, int line, int col);
     void freeHandle(const Value& handleValue, int line, int col);
     void cleanupLeaks();
