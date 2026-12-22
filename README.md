@@ -1,6 +1,6 @@
 # Raha Lang
 
-Raha Lang is a small interpreter for the Raha programming language, written in C++17. It implements the stage 1 language core, the stage 2 control-flow and pointer extensions, the stage 3 static precondition analysis, the stage 4 runtime guards, and the stage 5 nonfatal runtime recovery policy.
+Raha Lang is a small interpreter for the Raha programming language, written in C++17. It implements the stage 1 language core, the stage 2 control-flow and pointer extensions, the stage 3 static precondition analysis, the stage 4 runtime guards, the stage 5 nonfatal runtime recovery policy, and the stage 6 deterministic risk heuristic.
 
 ## Building and Testing
 
@@ -19,13 +19,14 @@ On Windows the resulting binaries are `build/raha.exe` and `build/raha_tests.exe
 ```
 raha <file.rh> [--start <function>] [--no-guards] [--strict]
 raha <file.rh> --analyze
+raha <file.rh> --risk
 ```
 
-The optional `--start <function>` argument selects the program entry point from the command line. The optional `--no-guards` argument disables the stage 4 runtime guards and restores the stage 3 runtime checks and messages. The optional `--strict` argument disables stage 5 recovery so recoverable runtime errors fail fast with the `strict` phase. The `--analyze` option runs the static precondition analysis and prints its report without executing the program. `--analyze` cannot be combined with `--start`, `--no-guards`, or `--strict`. These options must follow the source path as shown above; any other argument shape prints the usage line and exits with code 2. An unreadable source file also exits with code 2.
+The optional `--start <function>` argument selects the program entry point from the command line. The optional `--no-guards` argument disables the stage 4 runtime guards and restores the stage 3 runtime checks and messages. The optional `--strict` argument disables stage 5 recovery so recoverable runtime errors fail fast with the `strict` phase. The `--analyze` option runs the static precondition analysis and prints its report without executing the program. The `--risk` option runs the stage 6 deterministic risk heuristic and prints its report without executing the program. `--analyze` cannot be combined with `--start`, `--no-guards`, or `--strict`. `--risk` cannot be combined with `--analyze`, `--start`, `--no-guards`, or `--strict`. These options must follow the source path as shown above; any other argument shape prints the usage line and exits with code 2. An unreadable source file also exits with code 2.
 
 Exit codes:
 
-- `0`: program finished successfully, including runs that recovered from recoverable errors, and a successful `--analyze` operation
+- `0`: program finished successfully, including runs that recovered from recoverable errors, and a successful `--analyze` or `--risk` operation
 - `1`: a Raha syntax, analysis, guard, runtime, or strict error occurred
 - `2`: invalid command-line usage or unreadable input file
 
@@ -291,6 +292,53 @@ No `[recover]` warning is printed for a strict failure. Strict failures exit wit
 
 `raha <file.rh> --analyze` keeps the stage 3 report and the strict stage 4 analysis behavior unchanged. Recoverable undefined reads and numeric type mismatches still fail analysis in `--analyze` mode, and valid programs that rely only on runtime recovery continue to be analyzed with the same report format. Combining `--analyze` with `--strict`, `--no-guards`, or `--start` is a usage error with exit code 2.
 
+## Stage 6 Features
+
+### Deterministic Risk Heuristic
+
+Stage 6 adds a read-only heuristic that assigns each sensitive point a deterministic score from `1` to `10` and marks boundary regions. It only produces information: it does not execute the program, insert or enable new guards, change recovery behavior, or alter the interpreter. The scores are heuristic risk estimates intended for risk reduction, not a proof of safety.
+
+The heuristic reports five kinds of sensitive points:
+
+- array access `arr[i]`
+- division and remainder `x / y` and `x % y`
+- dereference `*p`
+- user-defined function calls, scored using stage 3 preconditions
+- `goto` statements
+
+The built-in `print` and `len` calls are not reported as risk points. Each point is evaluated as:
+
+```
+risk = clamp(base + adjustments, 1, 10)
+```
+
+Base scores are `6` for array access, `6` for division or remainder, `8` for dereference, `4` for a call, and `3` for `goto`. Adjustments are deterministic and conservative:
+
+- `+2` when the index, divisor, or pointer is dynamically unknown, including values derived from function parameters.
+- `-2` when the index or divisor is a statically known safe constant, such as `arr[0]` with a known array length and in-bounds index, or a non-zero constant divisor. A dereference of a direct address-of expression such as `*(&x)` is also treated as a known safe point.
+- An additional `+2` for statically known hazards such as a constant out-of-bounds index or a constant zero divisor.
+- `+1` per enclosing loop level, capped at `+3` for nested loops. Loop conditions and bodies count as inside the loop.
+- `+1` when the point is inside an `if` condition expression; points in the `if` body do not receive this adjustment.
+- `+2` for a function call when the target function has at least one stage 3 precondition.
+- `-3` when a stage 4 guard directly covers the risk: statically safe points whose operation guard always passes, or calls whose target preconditions are all entry-checkable and checked by the entry guard.
+- `-1` when an operational guard exists but dynamic risk remains: array accesses, division or remainder, and dereferences with unknown or parameter-derived operands, or calls whose target preconditions are deferred.
+- Calls to functions without preconditions and `goto` statements have no guard adjustment.
+
+Scores `1` through `6` are labeled `low`, scores `7` through `8` are labeled `boundary`, and scores `9` through `10` are labeled `high`. The label is always printed. For example:
+
+```
+top level:
+  line 5: get([10, 20, 30], 1) risk=3 (low)
+function get(arr, i):
+  line 2: arr[i] risk=7 (boundary)
+function read(p):
+  line 2: *p risk=9 (high)
+```
+
+Points are grouped under `top level:` first and then under each function in definition order. Functions without risk points are omitted. Within a group, points are sorted by line and column. If the whole program has no risk points, the report is exactly `(no risk points)`. Repeating the analysis on the same source always produces the same report.
+
+The `--risk` option uses the execution-mode analyzer, so recoverable undefined reads and implicit numeric mismatches from stage 5 do not prevent a risk report. Syntax errors, missing `goto` labels, pointer-depth violations, redefinitions, invalid start targets, and other structural errors still stop the report with their normal diagnostics. `--risk` cannot be combined with `--analyze`, `--start`, `--no-guards`, or `--strict`. Those invalid combinations print the usage line and exit with code 2. `--analyze` remains strict and unchanged, and normal execution keeps identical output and guard behavior.
+
 ## Examples
 
 The `examples` directory contains language examples and acceptance checks:
@@ -330,12 +378,18 @@ The `examples` directory contains language examples and acceptance checks:
 - `33_recover_strict.rh`: recoverable failure stopped by `--strict`
 - `34_recover_fatal_guard.rh`: recoverable warning followed by a fatal guard error
 - `35_recover_healthy.rh`: healthy program unchanged by recovery
+- `36_risk_array_input.rh`: risk report for parameter-derived array indexing
+- `37_risk_array_constant.rh`: risk report for constant known-safe array indexing
+- `38_risk_division_input.rh`: risk report for parameter-derived division
+- `39_risk_deref_input.rh`: risk report for dereference of a parameter-derived pointer
+- `40_risk_goto.rh`: risk report for `goto`
+- `41_risk_none.rh`: program with no risk points
 
-Some examples intentionally fail with analysis, guard, runtime, or strict errors and are checked for the expected phase, line, and diagnostic message by the test suite. The guard examples are tested both with default guards and with `--no-guards`, recovery examples are checked for `[recover]` warnings and strict failures, and the precondition examples are also checked through `--analyze` for deterministic report output.
+Some examples intentionally fail with analysis, guard, runtime, or strict errors and are checked for the expected phase, line, and diagnostic message by the test suite. The guard examples are tested both with default guards and with `--no-guards`, recovery examples are checked for `[recover]` warnings and strict failures, risk examples are checked for deterministic `--risk` reports, and the precondition examples are also checked through `--analyze` for deterministic report output.
 
 ## Tests
 
-The `raha_tests` executable contains unit tests for the lexer, parser, analyzer, precondition analysis, guards, recovery, and interpreter, plus acceptance tests for all examples. Run everything through CTest with:
+The `raha_tests` executable contains unit tests for the lexer, parser, analyzer, precondition analysis, guards, recovery, risk heuristic, and interpreter, plus acceptance tests for all examples. Run everything through CTest with:
 
 ```
 ctest --test-dir build --output-on-failure
