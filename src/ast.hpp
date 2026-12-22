@@ -100,7 +100,7 @@ struct Block : Stmt {
 };
 using BlockPtr = std::unique_ptr<Block>;
 
-enum class AssignKind { Assign, Declare, SharedAssign, SharedDeclare };
+enum class AssignKind { Assign, Declare, SharedAssign, SharedDeclare, SharedUninitialized };
 
 struct AssignStmt : Stmt {
     AssignKind kind = AssignKind::Assign;

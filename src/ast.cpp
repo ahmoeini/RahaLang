@@ -106,6 +106,7 @@ std::string AssignStmt::dump(int indent) const {
         case AssignKind::Declare: label = "Declare \":=\""; break;
         case AssignKind::SharedAssign: label = "SharedAssign \"=\""; break;
         case AssignKind::SharedDeclare: label = "SharedDeclare \":=\""; break;
+        case AssignKind::SharedUninitialized: label = "SharedUninitialized"; break;
     }
     std::string s = pad(indent) + label;
     if (auto* var = dynamic_cast<VarExpr*>(target.get())) {

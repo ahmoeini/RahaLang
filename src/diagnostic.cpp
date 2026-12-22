@@ -10,6 +10,8 @@ const char* phaseName(ErrorPhase phase) {
         case ErrorPhase::Analyze: return "analysis";
         case ErrorPhase::Runtime: return "runtime";
         case ErrorPhase::Guard: return "guard";
+        case ErrorPhase::Recover: return "recover";
+        case ErrorPhase::Strict: return "strict";
     }
     return "?";
 }

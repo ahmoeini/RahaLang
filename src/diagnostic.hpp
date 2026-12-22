@@ -5,7 +5,7 @@
 
 namespace raha {
 
-enum class ErrorPhase { Syntax, Analyze, Runtime, Guard };
+enum class ErrorPhase { Syntax, Analyze, Runtime, Guard, Recover, Strict };
 
 const char* phaseName(ErrorPhase phase);
 
