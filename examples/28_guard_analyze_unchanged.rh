@@ -1,0 +1,21 @@
+function get(array arr, int i) {
+    return arr[i]
+}
+
+function divide(x, y) {
+    return x / y
+}
+
+function read(ptr p) {
+    return *p
+}
+
+function advance(n) {
+    while n > 0 {
+        n = n - 1
+    }
+    return n
+}
+
+values = [10, 20]
+print(get(values, 5))

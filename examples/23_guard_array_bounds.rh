@@ -1,0 +1,6 @@
+function get(array arr, int i) {
+    return arr[i]
+}
+
+values = [10, 20, 30]
+print(get(values, 5))

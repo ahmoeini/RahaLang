@@ -1,0 +1,10 @@
+function read(p) {
+    return *p
+}
+
+function identity(v) {
+    return v
+}
+
+p = identity(0)
+print(read(p))

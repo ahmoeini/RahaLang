@@ -1,0 +1,23 @@
+function sumFirst(array values, int count) {
+    total = 0
+    i = 0
+    while i < count {
+        total = total + values[i]
+        i = i + 1
+    }
+    return total
+}
+
+function divide(x, y) {
+    return x / y
+}
+
+function read(ptr p) {
+    return *p
+}
+
+data = [2, 4, 6]
+print(sumFirst(data, 3))
+print(divide(12, 3))
+x = 9
+print(read(&x))
