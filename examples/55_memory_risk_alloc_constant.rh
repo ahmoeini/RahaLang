@@ -1,0 +1,4 @@
+accessibleMemory = true
+h = alloc(64)
+free(h)
+print(1)

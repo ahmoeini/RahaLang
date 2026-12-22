@@ -1,0 +1,16 @@
+accessibleMemory = true
+function one(int n) {
+    i = 0
+    while i < 2 {
+        alloc(n)
+        i = i + 1
+    }
+}
+
+function two(int n) {
+    while true {
+        while true {
+            alloc(n)
+        }
+    }
+}

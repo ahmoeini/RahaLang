@@ -1,0 +1,4 @@
+accessibleMemory = true
+function release(Handle h) {
+    free(h)
+}

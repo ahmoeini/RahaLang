@@ -1,0 +1,4 @@
+accessibleMemory = true
+function make(int n) {
+    return alloc(n)
+}

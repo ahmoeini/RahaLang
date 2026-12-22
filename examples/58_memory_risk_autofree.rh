@@ -1,0 +1,4 @@
+accessibleMemory = true
+function scoped() {
+    autofree a = alloc(64)
+}
