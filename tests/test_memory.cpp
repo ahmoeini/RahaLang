@@ -957,7 +957,7 @@ TEST_CASE(memory_runtime_handle_isolation_for_dynamic_values) {
     }
 }
 
-TEST_CASE(memory_risk_excludes_alloc_free_and_accessible_flag) {
+TEST_CASE(memory_risk_reports_alloc_free_and_autofree) {
     const std::string source =
         "accessibleMemory = true\n"
         "values = [10, 20, 30]\n"
@@ -969,9 +969,14 @@ TEST_CASE(memory_risk_excludes_alloc_free_and_accessible_flag) {
     {
         raha_test::RunOutcome risk = raha_test::riskSource(source);
         CHECK(risk.ok);
-        CHECK_EQ(risk.output, "top level:\n  line 6: values[1] risk=1 (low)\n");
-        CHECK(risk.output.find("alloc") == std::string::npos);
-        CHECK(risk.output.find("free") == std::string::npos);
+        CHECK_EQ(risk.output,
+                 "top level:\n"
+                 "  line 3: alloc(64) risk=3 (low)\n"
+                 "  line 4: free(h) risk=4 (low)\n"
+                 "  line 5: autofree y = alloc(32) risk=4 (low)\n"
+                 "  line 6: values[1] risk=1 (low)\n"
+                 "  line 7: free(y) risk=4 (low)\n");
+        CHECK_EQ(risk.output, raha_test::riskSource(source).output);
     }
     {
         raha_test::RunOutcome run = runMem(source);
@@ -994,13 +999,156 @@ TEST_CASE(memory_risk_excludes_alloc_free_and_accessible_flag) {
     {
         raha_test::RunOutcome risk = raha_test::riskSource(cliSource, true);
         CHECK(risk.ok);
-        CHECK_EQ(risk.output, "(no risk points)\n");
-        CHECK(risk.output.find("alloc") == std::string::npos);
-        CHECK(risk.output.find("free") == std::string::npos);
+        CHECK_EQ(risk.output,
+                 "top level:\n"
+                 "  line 1: alloc(16) risk=3 (low)\n"
+                 "  line 2: free(h) risk=4 (low)\n"
+                 "  line 3: autofree a = alloc(8) risk=4 (low)\n"
+                 "  line 4: free(a) risk=4 (low)\n");
     }
     {
         raha_test::RunOutcome run = runMem(cliSource, true);
         raha_test::expectOutputOnly(run, "5\n", __FILE__, __LINE__);
+        CHECK_EQ(run.warnings, std::string());
+    }
+}
+
+TEST_CASE(memory_risk_alloc_constant_is_low_and_parameter_is_boundary_and_high) {
+    {
+        raha_test::RunOutcome risk = raha_test::riskSource(
+            "function make() {\n"
+            "    h = alloc(64)\n"
+            "    free(h)\n"
+            "}\n",
+            true);
+        CHECK(risk.ok);
+        CHECK_EQ(risk.output,
+                 "function make():\n"
+                 "  line 2: alloc(64) risk=3 (low)\n"
+                 "  line 3: free(h) risk=4 (low)\n");
+    }
+    {
+        raha_test::RunOutcome risk = raha_test::riskSource(
+            "function make(int n) {\n"
+            "    return alloc(n)\n"
+            "}\n",
+            true);
+        CHECK(risk.ok);
+        CHECK_EQ(risk.output,
+                 "function make(n):\n"
+                 "  line 2: alloc(n) risk=7 (boundary)\n");
+    }
+    {
+        raha_test::RunOutcome risk = raha_test::riskSource(
+            "function loop(int n) {\n"
+            "    i = 0\n"
+            "    while i < 2 {\n"
+            "        alloc(n)\n"
+            "        i = i + 1\n"
+            "    }\n"
+            "}\n"
+            "\n"
+            "function deep(int n) {\n"
+            "    while true {\n"
+            "        while true {\n"
+            "            alloc(n)\n"
+            "        }\n"
+            "    }\n"
+            "}\n",
+            true);
+        CHECK(risk.ok);
+        CHECK_EQ(risk.output,
+                 "function loop(n):\n"
+                 "  line 4: alloc(n) risk=8 (boundary)\n"
+                 "function deep(n):\n"
+                 "  line 12: alloc(n) risk=9 (high)\n");
+    }
+}
+
+TEST_CASE(memory_risk_free_and_autofree_scoring) {
+    {
+        raha_test::RunOutcome risk = raha_test::riskSource(
+            "function release(Handle h) {\n"
+            "    free(h)\n"
+            "}\n",
+            true);
+        CHECK(risk.ok);
+        CHECK_EQ(risk.output,
+                 "function release(h):\n"
+                 "  line 2: free(h) risk=4 (low)\n");
+    }
+    {
+        raha_test::RunOutcome risk = raha_test::riskSource(
+            "function scoped() {\n"
+            "    autofree a = alloc(64)\n"
+            "}\n",
+            true);
+        CHECK(risk.ok);
+        CHECK_EQ(risk.output,
+                 "function scoped():\n"
+                 "  line 2: autofree a = alloc(64) risk=4 (low)\n");
+    }
+    {
+        raha_test::RunOutcome risk = raha_test::riskSource(
+            "function scoped(int n) {\n"
+            "    autofree a = alloc(n)\n"
+            "    free(a)\n"
+            "}\n",
+            true);
+        CHECK(risk.ok);
+        CHECK_EQ(risk.output,
+                 "function scoped(n):\n"
+                 "  line 2: autofree a = alloc(n) risk=8 (boundary)\n"
+                 "  line 3: free(a) risk=4 (low)\n");
+    }
+}
+
+TEST_CASE(memory_risk_nn_preserves_healthy_output_and_fatal_guards) {
+    {
+        const std::string healthy =
+            "accessibleMemory = true\n"
+            "h = alloc(8)\n"
+            "autofree y = alloc(16)\n"
+            "free(h)\n"
+            "free(y)\n"
+            "print(7)\n";
+        raha_test::RunOutcome first = runMem(healthy);
+        raha_test::expectOutputOnly(first, "7\n", __FILE__, __LINE__);
+        CHECK_EQ(first.warnings, std::string());
+        raha_test::RunOutcome risk = raha_test::riskSource(healthy);
+        CHECK(risk.ok);
+        CHECK_CONTAINS(risk.output, "alloc(8) risk=3 (low)");
+        CHECK_CONTAINS(risk.output, "free(h) risk=4 (low)");
+        raha_test::RunOutcome second = runMem(healthy);
+        raha_test::expectOutputOnly(second, "7\n", __FILE__, __LINE__);
+        CHECK_EQ(first.output, second.output);
+        CHECK_EQ(first.warnings, second.warnings);
+    }
+    {
+        const std::string outOfBounds =
+            "accessibleMemory = true\n"
+            "values = [1]\n"
+            "print(values[3])\n";
+        raha_test::RunOutcome risk = raha_test::riskSource(outOfBounds);
+        CHECK(risk.ok);
+        CHECK_CONTAINS(risk.output, "values[3] risk=9 (high)");
+        raha_test::RunOutcome run = runMem(outOfBounds);
+        raha_test::expectError(run, ErrorPhase::Guard, 3, "array index guard",
+                               __FILE__, __LINE__);
+    }
+    {
+        const std::string doubleFree =
+            "accessibleMemory = true\n"
+            "h = alloc(4)\n"
+            "free(h)\n"
+            "free(h)\n";
+        raha_test::RunOutcome risk = raha_test::riskSource(doubleFree);
+        CHECK(risk.ok);
+        CHECK_CONTAINS(risk.output, "alloc(4) risk=3 (low)");
+        CHECK_CONTAINS(risk.output, "free(h) risk=4 (low)");
+        raha_test::RunOutcome run = runMem(doubleFree);
+        raha_test::expectError(run, ErrorPhase::Guard, 4, "double free of handle",
+                               __FILE__, __LINE__);
         CHECK_EQ(run.warnings, std::string());
     }
 }

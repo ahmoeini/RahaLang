@@ -556,7 +556,10 @@ TEST_CASE(examples_stage6_risk_runs_over_all_prior_examples) {
         "34_recover_fatal_guard.rh", "35_recover_healthy.rh",
         "36_risk_array_input.rh", "37_risk_array_constant.rh",
         "38_risk_division_input.rh", "39_risk_deref_input.rh", "40_risk_goto.rh",
-        "41_risk_none.rh", "42_cache_healthy.rh", "43_cache_fatal_oob.rh"};
+        "41_risk_none.rh", "42_cache_healthy.rh", "43_cache_fatal_oob.rh",
+        "55_memory_risk_alloc_constant.rh", "56_memory_risk_alloc_parameter.rh",
+        "57_memory_risk_free.rh", "58_memory_risk_autofree.rh",
+        "59_memory_risk_loop.rh"};
     for (const char* name : validNames) {
         raha_test::RunOutcome first = runFileRisk(name);
         raha_test::RunOutcome second = runFileRisk(name);
@@ -853,12 +856,16 @@ TEST_CASE(example_52_memory_invalid_size) {
     CHECK_EQ(r.warnings, std::string());
 }
 
-TEST_CASE(example_53_memory_risk_excluded) {
+TEST_CASE(example_53_memory_risk_points) {
     raha_test::RunOutcome risk = runFileRisk("53_memory_risk_excluded.rh");
     CHECK(risk.ok);
-    CHECK_EQ(risk.output, "top level:\n  line 6: values[1] risk=1 (low)\n");
-    CHECK(risk.output.find("alloc") == std::string::npos);
-    CHECK(risk.output.find("free") == std::string::npos);
+    CHECK_EQ(risk.output,
+             "top level:\n"
+             "  line 3: alloc(64) risk=3 (low)\n"
+             "  line 4: free(h) risk=4 (low)\n"
+             "  line 5: autofree y = alloc(32) risk=4 (low)\n"
+             "  line 6: values[1] risk=1 (low)\n"
+             "  line 7: free(y) risk=4 (low)\n");
     raha_test::RunOutcome r = runFile("53_memory_risk_excluded.rh");
     raha_test::expectOutputOnly(r, "20\n", __FILE__, __LINE__);
     CHECK_EQ(r.warnings, std::string());
@@ -878,8 +885,62 @@ TEST_CASE(example_54_memory_cli_access) {
     {
         raha_test::RunOutcome risk = riskFileWithMemory("54_memory_cli_access.rh");
         CHECK(risk.ok);
-        CHECK_EQ(risk.output, "(no risk points)\n");
+        CHECK_EQ(risk.output,
+                 "top level:\n"
+                 "  line 1: alloc(16) risk=3 (low)\n"
+                 "  line 2: free(h) risk=4 (low)\n"
+                 "  line 3: autofree a = alloc(8) risk=4 (low)\n"
+                 "  line 4: free(a) risk=4 (low)\n");
     }
+}
+
+TEST_CASE(example_55_memory_risk_alloc_constant) {
+    raha_test::RunOutcome risk = runFileRisk("55_memory_risk_alloc_constant.rh");
+    CHECK(risk.ok);
+    CHECK_CONTAINS(risk.output, "line 2: alloc(64) risk=3 (low)");
+    CHECK_CONTAINS(risk.output, "line 3: free(h) risk=4 (low)");
+    CHECK_CONTAINS(risk.output, "risk=3 (low)");
+}
+
+TEST_CASE(example_56_memory_risk_alloc_parameter) {
+    raha_test::RunOutcome risk = runFileRisk("56_memory_risk_alloc_parameter.rh");
+    CHECK(risk.ok);
+    CHECK_EQ(risk.output,
+             "function make(n):\n"
+             "  line 3: alloc(n) risk=7 (boundary)\n");
+    raha_test::DetailedRiskOutcome both =
+        raha_test::runRiskDetailed(readExampleSource("56_memory_risk_alloc_parameter.rh"),
+                                   raha::RiskDebugMode::Both);
+    CHECK(both.run.ok);
+    CHECK_CONTAINS(both.run.output,
+                   "line 3: alloc(n) risk=7 (boundary) heuristic=7 (boundary) nn=7 (boundary)");
+    CHECK_EQ(both.run.output,
+             raha_test::runRiskDetailed(readExampleSource("56_memory_risk_alloc_parameter.rh"),
+                                        raha::RiskDebugMode::Both)
+                 .run.output);
+}
+
+TEST_CASE(example_57_memory_risk_free) {
+    raha_test::RunOutcome risk = runFileRisk("57_memory_risk_free.rh");
+    CHECK(risk.ok);
+    CHECK_EQ(risk.output,
+             "function release(h):\n"
+             "  line 3: free(h) risk=4 (low)\n");
+}
+
+TEST_CASE(example_58_memory_risk_autofree) {
+    raha_test::RunOutcome risk = runFileRisk("58_memory_risk_autofree.rh");
+    CHECK(risk.ok);
+    CHECK_EQ(risk.output,
+             "function scoped():\n"
+             "  line 3: autofree a = alloc(64) risk=4 (low)\n");
+}
+
+TEST_CASE(example_59_memory_risk_loop) {
+    raha_test::RunOutcome risk = runFileRisk("59_memory_risk_loop.rh");
+    CHECK(risk.ok);
+    CHECK_CONTAINS(risk.output, "line 5: alloc(n) risk=8 (boundary)");
+    CHECK_CONTAINS(risk.output, "line 13: alloc(n) risk=9 (high)");
 }
 
 TEST_CASE(examples_stage9_leak_cleanup_acceptance) {
@@ -915,7 +976,9 @@ TEST_CASE(examples_stage1_and_stage2_analyze_successfully) {
         "44_nn_cache_mix.rh", "45_nn_fatal_oob.rh",
         "46_memory_alloc_free.rh", "47_memory_leak.rh", "48_memory_block_scope.rh",
         "49_memory_invalid_free.rh", "52_memory_invalid_size.rh",
-        "53_memory_risk_excluded.rh"};
+        "53_memory_risk_excluded.rh", "55_memory_risk_alloc_constant.rh",
+        "56_memory_risk_alloc_parameter.rh", "57_memory_risk_free.rh",
+        "58_memory_risk_autofree.rh", "59_memory_risk_loop.rh"};
     for (const char* name : names) {
         raha_test::RunOutcome first = runFileAnalyze(name);
         raha_test::RunOutcome second = runFileAnalyze(name);
@@ -999,7 +1062,10 @@ TEST_CASE(examples_directory_contains_all_files) {
         "46_memory_alloc_free.rh", "47_memory_leak.rh", "48_memory_block_scope.rh",
         "49_memory_invalid_free.rh", "50_memory_handle_type_error.rh",
         "51_memory_without_access.rh", "52_memory_invalid_size.rh",
-        "53_memory_risk_excluded.rh", "54_memory_cli_access.rh"};
+        "53_memory_risk_excluded.rh", "54_memory_cli_access.rh",
+        "55_memory_risk_alloc_constant.rh", "56_memory_risk_alloc_parameter.rh",
+        "57_memory_risk_free.rh", "58_memory_risk_autofree.rh",
+        "59_memory_risk_loop.rh"};
     for (const char* name : names) {
         std::ifstream in(examplesDir() + "/" + name, std::ios::binary);
         if (!in) {

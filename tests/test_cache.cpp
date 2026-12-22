@@ -85,6 +85,27 @@ void checkSameRequirements(const raha::FunctionPreconditions& expected,
 
 void checkSameAnalysis(const PreparedAnalysis& expected, const raha::CachedAnalysis& actual) {
     CHECK_EQ(actual.riskReport, expected.riskReport);
+    CHECK_EQ(actual.riskPoints.size(), expected.analysis.riskPoints.size());
+    const std::size_t riskCount =
+        expected.analysis.riskPoints.size() < actual.riskPoints.size()
+            ? expected.analysis.riskPoints.size()
+            : actual.riskPoints.size();
+    for (std::size_t i = 0; i < riskCount; ++i) {
+        const auto& a = expected.analysis.riskPoints[i];
+        const auto& b = actual.riskPoints[i];
+        CHECK_EQ(b.section, a.section);
+        CHECK_EQ(static_cast<int>(b.kind), static_cast<int>(a.kind));
+        CHECK_EQ(b.line, a.line);
+        CHECK_EQ(b.col, a.col);
+        CHECK_EQ(b.text, a.text);
+        CHECK(b.features.values == a.features.values);
+        CHECK_EQ(b.features.line, a.features.line);
+        CHECK_EQ(b.features.col, a.features.col);
+        CHECK_EQ(b.features.text, a.features.text);
+        CHECK_EQ(b.heuristicScore, a.heuristicScore);
+        CHECK_EQ(b.nnScore, a.nnScore);
+        CHECK_EQ(b.finalScore, a.finalScore);
+    }
     CHECK_EQ(actual.preconditions.size(), expected.preconditions.size());
     const std::size_t count = expected.preconditions.size() < actual.preconditions.size()
                                   ? expected.preconditions.size()
@@ -177,7 +198,7 @@ TEST_CASE(cache_key_changes_with_content_version_thresholds_and_config) {
     inputs.heuristicVersion = 2;
     CHECK(base != raha::computeCacheKey(source, config, inputs));
     inputs = raha::CacheKeyInputs();
-    inputs.nnVersion = 2;
+    inputs.nnVersion = 3;
     CHECK(base != raha::computeCacheKey(source, config, inputs));
     inputs = raha::CacheKeyInputs();
     inputs.boundaryThreshold = 8;
@@ -186,7 +207,7 @@ TEST_CASE(cache_key_changes_with_content_version_thresholds_and_config) {
     inputs.highThreshold = 10;
     CHECK(base != raha::computeCacheKey(source, config, inputs));
     inputs = raha::CacheKeyInputs();
-    inputs.formatVersion = 4;
+    inputs.formatVersion = 5;
     CHECK(base != raha::computeCacheKey(source, config, inputs));
 }
 
@@ -375,7 +396,7 @@ TEST_CASE(cache_config_version_and_path_handling) {
               raha::CacheStatus::Miss);
     }
     inputs = raha::CacheKeyInputs();
-    inputs.nnVersion = 2;
+    inputs.nnVersion = 3;
     {
         raha::Program fresh = parseProgram(source);
         CHECK(raha::readCache(path, source, config, fresh, inputs).status ==
@@ -396,7 +417,7 @@ TEST_CASE(cache_config_version_and_path_handling) {
               raha::CacheStatus::Miss);
     }
     inputs = raha::CacheKeyInputs();
-    inputs.formatVersion = 4;
+    inputs.formatVersion = 5;
     {
         raha::Program fresh = parseProgram(source);
         CHECK(raha::readCache(path, source, config, fresh, inputs).status ==
@@ -928,8 +949,8 @@ TEST_CASE(cache_stage8_tampered_risk_records_are_rejected) {
 }
 
 TEST_CASE(cache_stage9_memory_analysis_roundtrip_and_config) {
-    CHECK_EQ(raha::kCacheFormatVersion, 3);
-    CHECK_EQ(std::string(raha::kInterpreterVersion), std::string("raha-0.9.0"));
+    CHECK_EQ(raha::kCacheFormatVersion, 4);
+    CHECK_EQ(std::string(raha::kInterpreterVersion), std::string("raha-0.10.0"));
 
     raha_test::TempDirectory directory("cache_memory_records");
     const std::string path = directory.file("memory.rh");
@@ -964,7 +985,7 @@ TEST_CASE(cache_stage9_memory_analysis_roundtrip_and_config) {
         const unsigned char f1 = static_cast<unsigned char>(bytes[9]);
         const unsigned char f2 = static_cast<unsigned char>(bytes[10]);
         const unsigned char f3 = static_cast<unsigned char>(bytes[11]);
-        CHECK_EQ(static_cast<int>(f0), 3);
+        CHECK_EQ(static_cast<int>(f0), 4);
         CHECK_EQ(static_cast<int>(f1), 0);
         CHECK_EQ(static_cast<int>(f2), 0);
         CHECK_EQ(static_cast<int>(f3), 0);
@@ -1066,6 +1087,103 @@ TEST_CASE(cache_stage9_memory_analysis_roundtrip_and_config) {
         raha::Program fresh = parseProgram(cliSource);
         CHECK(raha::readCache(path, cliSource, cliConfig, fresh).status ==
               raha::CacheStatus::Invalid);
+    }
+}
+
+TEST_CASE(cache_stage10_memory_risk_records_roundtrip_and_tamper) {
+    CHECK_EQ(raha::kCacheFormatVersion, 4);
+    CHECK_EQ(std::string(raha::kInterpreterVersion), std::string("raha-0.10.0"));
+    CHECK_EQ(raha::kRiskNnVersion, 2);
+
+    raha_test::TempDirectory directory("cache_memory_risk");
+    const std::string path = directory.file("memory_risk.rh");
+    const std::string source =
+        "accessibleMemory = true\n"
+        "h = alloc(16)\n"
+        "free(h)\n"
+        "autofree a = alloc(8)\n"
+        "free(a)\n"
+        "function make(int n) {\n"
+        "    return alloc(n)\n"
+        "}\n";
+    raha::Program program = parseProgram(source);
+    PreparedAnalysis prepared = prepareAnalysis(program, true);
+    CHECK_EQ(prepared.analysis.riskPoints.size(), static_cast<std::size_t>(5));
+    if (prepared.analysis.riskPoints.size() == 5) {
+        CHECK(prepared.analysis.riskPoints[0].kind == raha::RiskPointKind::Alloc);
+        CHECK(prepared.analysis.riskPoints[1].kind == raha::RiskPointKind::Free);
+        CHECK(prepared.analysis.riskPoints[2].kind == raha::RiskPointKind::Autofree);
+        CHECK(prepared.analysis.riskPoints[3].kind == raha::RiskPointKind::Free);
+        CHECK(prepared.analysis.riskPoints[4].kind == raha::RiskPointKind::Alloc);
+        CHECK_EQ(prepared.analysis.riskPoints[0].finalScore, 3);
+        CHECK_EQ(prepared.analysis.riskPoints[1].finalScore, 4);
+        CHECK_EQ(prepared.analysis.riskPoints[2].finalScore, 4);
+        CHECK_EQ(prepared.analysis.riskPoints[3].finalScore, 4);
+        CHECK_EQ(prepared.analysis.riskPoints[4].finalScore, 7);
+    }
+    CHECK_CONTAINS(prepared.riskReport, "alloc(16) risk=3 (low)");
+    CHECK_CONTAINS(prepared.riskReport, "free(h) risk=4 (low)");
+    CHECK_CONTAINS(prepared.riskReport, "autofree a = alloc(8) risk=4 (low)");
+    CHECK_CONTAINS(prepared.riskReport, "alloc(n) risk=7 (boundary)");
+
+    raha::CacheConfig config;
+    CHECK(raha::writeCache(path, source, config, prepared.analysis));
+    {
+        raha::Program fresh = parseProgram(source);
+        raha::CacheLoadResult loaded = raha::readCache(path, source, config, fresh);
+        CHECK(loaded.status == raha::CacheStatus::Hit);
+        checkSameAnalysis(prepared, loaded.analysis);
+        raha::RiskAnalyzer riskAnalyzer;
+        raha::RiskAnalysisResult cachedRisk = riskAnalyzer.analyzeWithCached(
+            fresh, loaded.analysis.preconditions, loaded.analysis.riskPoints);
+        CHECK(cachedRisk.cacheConsistent);
+        CHECK_EQ(cachedRisk.nnEvaluated, 1);
+        CHECK_EQ(cachedRisk.nnSkippedCached, 4);
+        CHECK_EQ(cachedRisk.fallbackCount, 0);
+        CHECK_EQ(cachedRisk.report, prepared.riskReport);
+    }
+
+    raha::CachedAnalysis tamperedFeature = prepared.analysis;
+    if (!tamperedFeature.riskPoints.empty()) {
+        tamperedFeature.riskPoints[0].features.values[raha::kRiskFeatureKnownSafe] =
+            tamperedFeature.riskPoints[0].features.values[raha::kRiskFeatureKnownSafe] == 1 ? 0 : 1;
+    }
+    CHECK(raha::writeCache(path, source, config, tamperedFeature));
+    {
+        raha::Program fresh = parseProgram(source);
+        CHECK(raha::readCache(path, source, config, fresh).status ==
+              raha::CacheStatus::Invalid);
+    }
+
+    raha::CachedAnalysis tamperedKind = prepared.analysis;
+    if (!tamperedKind.riskPoints.empty()) {
+        tamperedKind.riskPoints[0].kind = raha::RiskPointKind::Free;
+    }
+    CHECK(raha::writeCache(path, source, config, tamperedKind));
+    {
+        raha::Program fresh = parseProgram(source);
+        CHECK(raha::readCache(path, source, config, fresh).status ==
+              raha::CacheStatus::Invalid);
+    }
+
+    raha::CachedAnalysis tamperedAutofree = prepared.analysis;
+    for (auto& point : tamperedAutofree.riskPoints) {
+        if (point.kind == raha::RiskPointKind::Autofree) {
+            point.features.values[raha::kRiskFeatureFromInput] = 1;
+        }
+    }
+    CHECK(raha::writeCache(path, source, config, tamperedAutofree));
+    {
+        raha::Program fresh = parseProgram(source);
+        CHECK(raha::readCache(path, source, config, fresh).status ==
+              raha::CacheStatus::Invalid);
+    }
+
+    CHECK(raha::writeCache(path, source, config, prepared.analysis));
+    {
+        raha::Program fresh = parseProgram(source);
+        CHECK(raha::readCache(path, source, config, fresh).status ==
+              raha::CacheStatus::Hit);
     }
 }
 

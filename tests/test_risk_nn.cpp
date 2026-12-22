@@ -13,7 +13,11 @@ raha::RiskFeatures makeFeatures(raha::RiskPointKind kind, bool knownSafe = false
                                 bool directGuard = false, bool precondition = false,
                                 int line = 1) {
     raha::RiskFeatures features;
-    features.values[static_cast<std::size_t>(static_cast<int>(kind))] = 1;
+    int featureIndex = static_cast<int>(kind);
+    if (kind == raha::RiskPointKind::Alloc) featureIndex = raha::kRiskFeatureAlloc;
+    if (kind == raha::RiskPointKind::Free) featureIndex = raha::kRiskFeatureFree;
+    if (kind == raha::RiskPointKind::Autofree) featureIndex = raha::kRiskFeatureAutofree;
+    features.values[static_cast<std::size_t>(featureIndex)] = 1;
     features.values[raha::kRiskFeatureFromInput] = fromInput ? 1 : 0;
     features.values[raha::kRiskFeatureInLoop] = loopDepth > 0 ? 1 : 0;
     features.values[raha::kRiskFeatureLoopDepth] = loopDepth;
@@ -41,7 +45,7 @@ TEST_CASE(risk_nn_embedded_model_matches_heuristic_for_all_valid_features) {
     CHECK(raha::validateRiskNnWeights(raha::embeddedRiskNnWeights(), reason));
     CHECK(reason.empty());
     int checked = 0;
-    for (int kind = 0; kind < 5; ++kind) {
+    for (int kind = 0; kind < 8; ++kind) {
         for (int fromInput = 0; fromInput < 2; ++fromInput) {
             for (int loopDepth = 0; loopDepth < 4; ++loopDepth) {
                 for (int inIf = 0; inIf < 2; ++inIf) {
@@ -71,7 +75,7 @@ TEST_CASE(risk_nn_embedded_model_matches_heuristic_for_all_valid_features) {
             }
         }
     }
-    CHECK_EQ(checked, 960);
+    CHECK_EQ(checked, 1536);
 }
 
 TEST_CASE(risk_nn_feature_validation_rejects_invalid_vectors) {
@@ -83,6 +87,21 @@ TEST_CASE(risk_nn_feature_validation_rejects_invalid_vectors) {
     raha::RiskFeatures bothTypes = makeFeatures(raha::RiskPointKind::ArrayIndex);
     bothTypes.values[raha::kRiskFeatureDivision] = 1;
     CHECK(!raha::validateRiskFeatures(bothTypes, reason));
+
+    raha::RiskFeatures mixedMemoryType = makeFeatures(raha::RiskPointKind::Alloc);
+    mixedMemoryType.values[raha::kRiskFeatureGoto] = 1;
+    CHECK(!raha::validateRiskFeatures(mixedMemoryType, reason));
+    CHECK_CONTAINS(reason, "one-hot");
+
+    raha::RiskFeatures noKind = makeFeatures(raha::RiskPointKind::ArrayIndex);
+    noKind.values[raha::kRiskFeatureArray] = 0;
+    CHECK(!raha::validateRiskFeatures(noKind, reason));
+    CHECK_CONTAINS(reason, "one-hot");
+
+    raha::RiskFeatures badMemoryBit = makeFeatures(raha::RiskPointKind::Free);
+    badMemoryBit.values[raha::kRiskFeatureFree] = 2;
+    CHECK(!raha::validateRiskFeatures(badMemoryBit, reason));
+    CHECK_CONTAINS(reason, "0 or 1");
 
     raha::RiskFeatures bothHazards =
         makeFeatures(raha::RiskPointKind::ArrayIndex, true, true);
@@ -220,6 +239,76 @@ TEST_CASE(risk_nn_debug_modes_are_deterministic) {
     CHECK_CONTAINS(both.run.output, "heuristic=7 (boundary)");
     CHECK_CONTAINS(both.run.output, "nn=7 (boundary)");
     CHECK_EQ(both.run.output, raha_test::runRiskDetailed(source, raha::RiskDebugMode::Both).run.output);
+}
+
+TEST_CASE(risk_nn_memory_points_debug_and_max_combination) {
+    raha::RiskFeatures riskyAlloc =
+        makeFeatures(raha::RiskPointKind::Alloc, false, false, 0, false, true);
+    CHECK_EQ(raha::riskHeuristicScoreFromFeatures(riskyAlloc), 7);
+    CHECK_EQ(raha::evaluateRiskNn(riskyAlloc).score, 7);
+
+    raha::RiskFeatures constantAlloc =
+        makeFeatures(raha::RiskPointKind::Alloc, true, false);
+    CHECK_EQ(raha::riskHeuristicScoreFromFeatures(constantAlloc), 3);
+    CHECK_EQ(raha::evaluateRiskNn(constantAlloc).score, 3);
+
+    raha::RiskFeatures freePoint =
+        makeFeatures(raha::RiskPointKind::Free);
+    CHECK_EQ(raha::riskHeuristicScoreFromFeatures(freePoint), 4);
+    CHECK_EQ(raha::evaluateRiskNn(freePoint).score, 4);
+
+    raha::RiskFeatures autofreePoint =
+        makeFeatures(raha::RiskPointKind::Autofree, true, false);
+    CHECK_EQ(raha::riskHeuristicScoreFromFeatures(autofreePoint), 4);
+    CHECK_EQ(raha::evaluateRiskNn(autofreePoint).score, 4);
+
+    raha::RiskFeatures deepAlloc =
+        makeFeatures(raha::RiskPointKind::Alloc, false, false, 2, false, true);
+    CHECK_EQ(raha::riskHeuristicScoreFromFeatures(deepAlloc), 9);
+    CHECK_EQ(raha::evaluateRiskNn(deepAlloc).score, 9);
+
+    const raha::RiskNnWeights high = constantModel(10.0);
+    const raha::RiskNnWeights low = constantModel(0.0);
+    int nnScore = 0;
+    CHECK_EQ(raha::combineRiskScores(constantAlloc, 3, high, nullptr, &nnScore, nullptr), 10);
+    CHECK_EQ(nnScore, 10);
+    CHECK_EQ(raha::combineRiskScores(deepAlloc, 9, low, nullptr, &nnScore, nullptr), 9);
+    CHECK_EQ(nnScore, 1);
+
+    const std::string source =
+        "accessibleMemory = true\n"
+        "function f(int n) {\n"
+        "    h = alloc(n)\n"
+        "    free(h)\n"
+        "}\n"
+        "function g() {\n"
+        "    autofree a = alloc(64)\n"
+        "    free(a)\n"
+        "}\n";
+    raha_test::DetailedRiskOutcome both =
+        raha_test::runRiskDetailed(source, raha::RiskDebugMode::Both, nullptr, true);
+    CHECK(both.run.ok);
+    CHECK(both.run.warnings.empty());
+    CHECK_CONTAINS(both.run.output,
+                   "line 3: alloc(n) risk=7 (boundary) heuristic=7 (boundary) nn=7 (boundary)");
+    CHECK_CONTAINS(both.run.output,
+                   "line 4: free(h) risk=4 (low) heuristic=4 (low) nn=4 (low)");
+    CHECK_CONTAINS(both.run.output,
+                   "line 7: autofree a = alloc(64) risk=4 (low) heuristic=4 (low) nn=4 (low)");
+    CHECK_CONTAINS(both.run.output,
+                   "line 8: free(a) risk=4 (low) heuristic=4 (low) nn=4 (low)");
+    CHECK_EQ(both.run.output,
+             raha_test::runRiskDetailed(source, raha::RiskDebugMode::Both, nullptr, true)
+                 .run.output);
+
+    raha_test::DetailedRiskOutcome nn =
+        raha_test::runRiskDetailed(source, raha::RiskDebugMode::Nn, nullptr, true);
+    CHECK_CONTAINS(nn.run.output, "line 3: alloc(n) nn=7 (boundary)");
+    CHECK(nn.run.output.find("risk=") == std::string::npos);
+    raha_test::DetailedRiskOutcome heuristic = raha_test::runRiskDetailed(
+        source, raha::RiskDebugMode::Heuristic, nullptr, true);
+    CHECK_CONTAINS(heuristic.run.output, "line 3: alloc(n) heuristic=7 (boundary)");
+    CHECK(heuristic.run.output.find("risk=") == std::string::npos);
 }
 
 TEST_CASE(risk_nn_does_not_change_healthy_execution_or_guards) {
