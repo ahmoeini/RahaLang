@@ -4,6 +4,7 @@
 #include "lexer.hpp"
 #include "parser.hpp"
 #include "precondition.hpp"
+#include "risk.hpp"
 
 #include <fstream>
 #include <iostream>
@@ -37,11 +38,12 @@ int main(int argc, char** argv) {
     std::string path;
     std::string cliStart;
     bool analyzeOnly = false;
+    bool riskOnly = false;
     bool noGuards = false;
     bool strictMode = false;
     bool hasStart = false;
     const std::string usage =
-        "Usage: raha <file.rh> [--start <name>] [--no-guards] [--strict] | raha <file.rh> --analyze\n";
+        "Usage: raha <file.rh> [--start <name>] [--no-guards] [--strict] | raha <file.rh> --analyze | raha <file.rh> --risk\n";
     if (argc < 2) {
         std::cerr << usage;
         return 2;
@@ -55,6 +57,12 @@ int main(int argc, char** argv) {
                 return 2;
             }
             analyzeOnly = true;
+        } else if (arg == "--risk") {
+            if (riskOnly) {
+                std::cerr << usage;
+                return 2;
+            }
+            riskOnly = true;
         } else if (arg == "--no-guards") {
             if (noGuards) {
                 std::cerr << usage;
@@ -84,6 +92,10 @@ int main(int argc, char** argv) {
         std::cerr << usage;
         return 2;
     }
+    if (riskOnly && (analyzeOnly || noGuards || hasStart || strictMode)) {
+        std::cerr << usage;
+        return 2;
+    }
     bool ok = false;
     std::string source = readFile(path, ok);
     if (!ok) {
@@ -100,6 +112,16 @@ int main(int argc, char** argv) {
             analyzer.analyze(program);
             raha::PreconditionAnalyzer preconditionAnalyzer;
             std::cout << preconditionAnalyzer.analyze(program);
+            return 0;
+        }
+        if (riskOnly) {
+            raha::Analyzer riskProgramAnalyzer;
+            riskProgramAnalyzer.analyze(program, true);
+            raha::PreconditionAnalyzer preconditionAnalyzer;
+            const std::vector<raha::FunctionPreconditions> preconditions =
+                preconditionAnalyzer.collect(program);
+            raha::RiskAnalyzer riskAnalyzer;
+            std::cout << riskAnalyzer.analyze(program, preconditions);
             return 0;
         }
         analyzer.analyze(program, true);
