@@ -559,7 +559,9 @@ TEST_CASE(examples_stage6_risk_runs_over_all_prior_examples) {
         "41_risk_none.rh", "42_cache_healthy.rh", "43_cache_fatal_oob.rh",
         "55_memory_risk_alloc_constant.rh", "56_memory_risk_alloc_parameter.rh",
         "57_memory_risk_free.rh", "58_memory_risk_autofree.rh",
-        "59_memory_risk_loop.rh"};
+        "59_memory_risk_loop.rh", "60_collect_healthy.rh",
+        "61_collect_guard_oob.rh", "62_collect_leak.rh",
+        "63_collect_recover.rh"};
     for (const char* name : validNames) {
         raha_test::RunOutcome first = runFileRisk(name);
         raha_test::RunOutcome second = runFileRisk(name);
@@ -943,6 +945,49 @@ TEST_CASE(example_59_memory_risk_loop) {
     CHECK_CONTAINS(risk.output, "line 13: alloc(n) risk=9 (high)");
 }
 
+TEST_CASE(example_60_collect_healthy) {
+    raha_test::RunOutcome run = runFile("60_collect_healthy.rh");
+    raha_test::expectOutput(run, "20\n", __FILE__, __LINE__);
+}
+
+TEST_CASE(example_61_collect_guard_oob) {
+    raha_test::RunOutcome guarded = runFile("61_collect_guard_oob.rh");
+    raha_test::expectError(guarded, raha::ErrorPhase::Guard, 2,
+                           "array index guard failed at top level: index 5 out of bounds for array of length 3",
+                           __FILE__, __LINE__);
+    CHECK_EQ(guarded.output, std::string());
+    raha_test::RunOutcome unguarded = runFileNoGuards("61_collect_guard_oob.rh");
+    raha_test::expectError(unguarded, raha::ErrorPhase::Runtime, 2,
+                           "array index out of bounds: index 5 for length 3", __FILE__,
+                           __LINE__);
+    CHECK_EQ(unguarded.output, std::string());
+}
+
+TEST_CASE(example_62_collect_leak) {
+    const std::string source = readExampleSource("62_collect_leak.rh");
+    raha_test::RunOutcome normal = raha_test::runSource(source);
+    raha_test::expectOutputOnly(normal, "1\n", __FILE__, __LINE__);
+    CHECK_CONTAINS(normal.warnings,
+                   "[leak] line 2: allocated 1024 bytes (variable 'h'), never freed; freed by cleanup");
+    raha_test::RunOutcome noGc = raha_test::runSource(source, {}, true, false, false, false, false);
+    raha_test::expectOutputOnly(noGc, "1\n", __FILE__, __LINE__);
+    CHECK_EQ(noGc.warnings, std::string());
+    raha_test::RunOutcome warnOnly = raha_test::runSource(source, {}, true, false, false, true, true);
+    raha_test::expectOutputOnly(warnOnly, "1\n", __FILE__, __LINE__);
+    CHECK_EQ(warnOnly.warnings, normal.warnings);
+}
+
+TEST_CASE(example_63_collect_recover) {
+    raha_test::RunOutcome normal = runFile("63_collect_recover.rh");
+    raha_test::expectOutputOnly(normal, "10\n", __FILE__, __LINE__);
+    CHECK_CONTAINS(normal.warnings,
+                   "[recover] line 2, col 14: undefined variable 'missing'; using default 0");
+    raha_test::RunOutcome strict = runFileStrict("63_collect_recover.rh");
+    raha_test::expectError(strict, raha::ErrorPhase::Strict, 2,
+                           "undefined variable 'missing'", __FILE__, __LINE__);
+    CHECK_EQ(strict.output, std::string());
+}
+
 TEST_CASE(examples_stage9_leak_cleanup_acceptance) {
     const std::string source = readExampleSource("47_memory_leak.rh");
     raha_test::RunOutcome normal =
@@ -978,7 +1023,9 @@ TEST_CASE(examples_stage1_and_stage2_analyze_successfully) {
         "49_memory_invalid_free.rh", "52_memory_invalid_size.rh",
         "53_memory_risk_excluded.rh", "55_memory_risk_alloc_constant.rh",
         "56_memory_risk_alloc_parameter.rh", "57_memory_risk_free.rh",
-        "58_memory_risk_autofree.rh", "59_memory_risk_loop.rh"};
+        "58_memory_risk_autofree.rh", "59_memory_risk_loop.rh",
+        "60_collect_healthy.rh", "61_collect_guard_oob.rh",
+        "62_collect_leak.rh"};
     for (const char* name : names) {
         raha_test::RunOutcome first = runFileAnalyze(name);
         raha_test::RunOutcome second = runFileAnalyze(name);
@@ -1065,7 +1112,9 @@ TEST_CASE(examples_directory_contains_all_files) {
         "53_memory_risk_excluded.rh", "54_memory_cli_access.rh",
         "55_memory_risk_alloc_constant.rh", "56_memory_risk_alloc_parameter.rh",
         "57_memory_risk_free.rh", "58_memory_risk_autofree.rh",
-        "59_memory_risk_loop.rh"};
+        "59_memory_risk_loop.rh", "60_collect_healthy.rh",
+        "61_collect_guard_oob.rh", "62_collect_leak.rh",
+        "63_collect_recover.rh"};
     for (const char* name : names) {
         std::ifstream in(examplesDir() + "/" + name, std::ios::binary);
         if (!in) {

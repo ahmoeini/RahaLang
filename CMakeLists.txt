@@ -17,6 +17,7 @@ add_library(raha_core STATIC
     src/risk_nn.cpp
     src/risk.cpp
     src/cache.cpp
+    src/data_collector.cpp
     src/environment.cpp
     src/interpreter.cpp
 )
@@ -42,6 +43,7 @@ add_executable(raha_tests
     tests/test_risk.cpp
     tests/test_risk_nn.cpp
     tests/test_cache.cpp
+    tests/test_data_collector.cpp
     tests/test_interpreter.cpp
     tests/test_memory.cpp
     tests/test_examples.cpp
@@ -62,3 +64,23 @@ add_test(NAME raha_cache_cli
         -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/cache_cli_test
         -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cache_cli.cmake
 )
+add_test(NAME raha_data_cli
+    COMMAND ${CMAKE_COMMAND}
+        -DRAHA_BIN=$<TARGET_FILE:raha>
+        -DEXAMPLES_DIR=${CMAKE_CURRENT_SOURCE_DIR}/examples
+        -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/data_cli_test
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_data_cli.cmake
+)
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME raha_train_skeleton
+        COMMAND ${CMAKE_COMMAND}
+            -DRAHA_BIN=$<TARGET_FILE:raha>
+            -DEXAMPLES_DIR=${CMAKE_CURRENT_SOURCE_DIR}/examples
+            -DPYTHON_EXECUTABLE=${Python3_EXECUTABLE}
+            -DSCRIPT_PATH=${CMAKE_CURRENT_SOURCE_DIR}/tools/train_risk_nn_real.py
+            -DWEIGHTS_PATH=${CMAKE_CURRENT_SOURCE_DIR}/src/risk_nn_weights.hpp
+            -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/train_skeleton_test
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_train_script.cmake
+    )
+endif()
