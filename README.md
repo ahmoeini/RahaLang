@@ -1,6 +1,6 @@
 # Raha Lang
 
-Raha Lang is a small interpreter for the Raha programming language, written in C++17. It implements the stage 1 language core, the stage 2 control-flow and pointer extensions, the stage 3 static precondition analysis, the stage 4 runtime guards, the stage 5 nonfatal runtime recovery policy, the stage 6 deterministic risk heuristic, the stage 7 deterministic analysis cache, and the stage 8 deterministic neural-network risk model integrated with the heuristic and cache.
+Raha Lang is a small interpreter for the Raha programming language, written in C++17. It implements the stage 1 language core, the stage 2 control-flow and pointer extensions, the stage 3 static precondition analysis, the stage 4 runtime guards, the stage 5 nonfatal runtime recovery policy, the stage 6 deterministic risk heuristic, the stage 7 deterministic analysis cache, the stage 8 deterministic neural-network risk model integrated with the heuristic and cache, and the stage 9 manual memory management API with `Handle` values, `accessibleMemory`, `autofree`, and leak cleanup.
 
 ## Building and Testing
 
@@ -17,20 +17,22 @@ On Windows the resulting binaries are `build/raha.exe` and `build/raha_tests.exe
 ## Running Programs
 
 ```
-raha <file.rh> [--start <function>] [--no-guards] [--strict] [--no-cache]
+raha <file.rh> [--start <function>] [--no-guards] [--strict] [--no-cache] [--accessibleMemory] [--no-gc | --gc-warn-only]
 raha <file.rh> --clear-cache
-raha <file.rh> --analyze
-raha <file.rh> --risk [--risk-debug=nn|heuristic|both]
+raha <file.rh> --analyze [--accessibleMemory]
+raha <file.rh> --risk [--accessibleMemory] [--risk-debug=nn|heuristic|both]
 ```
 
-The optional `--start <function>` argument selects the program entry point from the command line. The optional `--no-guards` argument disables the stage 4 runtime guards and restores the stage 3 runtime checks and messages. The optional `--strict` argument disables stage 5 recovery so recoverable runtime errors fail fast with the `strict` phase. The optional `--no-cache` argument disables the stage 7 analysis cache for that run. The `--clear-cache` option removes the analysis cache directory for the source location without parsing or executing the program. The `--analyze` option runs the static precondition analysis and prints its report without executing the program or using the cache. The `--risk` option runs the mandatory stage 6 and stage 8 risk analysis and prints its report without executing the program or using the cache. `--risk-debug=nn`, `--risk-debug=heuristic`, and `--risk-debug=both` select the stage 8 risk report view and are accepted only together with `--risk`. Normal execution uses the stage 7 analysis cache and always includes the stage 8 neural-network risk model. `--no-cache` disables cache reading and writing so execution always performs full analysis, while `--clear-cache` removes the `.raha_cache` directory next to the source file and exits without parsing or executing the program.
+The optional `--start <function>` argument selects the program entry point from the command line. The optional `--no-guards` argument disables the stage 4 runtime guards and restores the stage 3 runtime checks and messages, except that stage 9 invalid-free guards are always enforced. The optional `--strict` argument disables stage 5 recovery so recoverable runtime errors fail fast with the `strict` phase. The `--analyze` option runs the static precondition analysis and prints its report without executing the program or using the cache. The `--risk` option runs the mandatory stage 6 and stage 8 risk analysis and prints its report without executing the program or using the cache. `--risk-debug=nn`, `--risk-debug=heuristic`, and `--risk-debug=both` select the stage 8 risk report view and are accepted only together with `--risk`. Normal execution uses the stage 7 analysis cache and always includes the stage 8 neural-network risk model. `--no-cache` disables cache reading and writing so execution always performs full analysis, while `--clear-cache` removes the `.raha_cache` directory next to the source file and exits without parsing or executing the program.
 
-`--analyze` cannot be combined with `--start`, `--no-guards`, `--strict`, `--no-cache`, or `--clear-cache`. `--risk` cannot be combined with `--analyze`, `--start`, `--no-guards`, `--strict`, `--no-cache`, or `--clear-cache`. `--risk-debug` cannot be used without `--risk`. `--clear-cache` cannot be combined with any other option. These options must follow the source path as shown above, and each option may not be repeated; any other argument shape, invalid debug value, conflicting combination, or duplicate option prints the usage line and exits with code 2. An unreadable source file also exits with code 2.
+The stage 9 `--accessibleMemory` option enables the manual memory API for normal execution, `--analyze`, and `--risk`; it overrides an in-code `accessibleMemory` declaration (see Stage 9). `--no-gc` completely disables leak cleanup and leak warnings for normal execution, while `--gc-warn-only` emits leak warnings without releasing reservations. `--no-gc` and `--gc-warn-only` are distinct options and may not be combined with each other.
+
+These options must follow the source path as shown above, and each option may not be repeated. `--start`, `--no-guards`, `--strict`, `--no-cache`, `--accessibleMemory`, and one of `--no-gc` or `--gc-warn-only` may be combined in any order for normal execution. `--analyze` may be combined only with `--accessibleMemory`; it cannot be combined with `--start`, `--no-guards`, `--strict`, `--no-cache`, `--no-gc`, `--gc-warn-only`, or `--clear-cache`. `--risk` may be combined with `--accessibleMemory` and `--risk-debug`; it cannot be combined with `--analyze`, `--start`, `--no-guards`, `--strict`, `--no-cache`, `--no-gc`, `--gc-warn-only`, or `--clear-cache`. `--risk-debug` cannot be used without `--risk`. `--clear-cache` cannot be combined with any other option, including `--accessibleMemory`, `--no-gc`, and `--gc-warn-only`. Any other argument shape, invalid debug value, conflicting combination, or duplicate option prints the usage line and exits with code 2. An unreadable source file also exits with code 2.
 
 Exit codes:
 
-- `0`: program finished successfully, including runs that recovered from recoverable errors, a successful `--analyze` or `--risk` operation, and a successful `--clear-cache` operation
-- `1`: a Raha syntax, analysis, guard, runtime, or strict error occurred
+- `0`: program finished successfully, including runs that recovered from recoverable errors, runs that completed leak cleanup with or without `[leak]` warnings, and a successful `--analyze`, `--risk`, or `--clear-cache` operation
+- `1`: a Raha syntax, analysis, guard, runtime, or strict error occurred, including invalid-free guard errors reported even with `--no-guards`
 - `2`: invalid command-line usage or unreadable input file
 
 Raha diagnostics use the format:
@@ -45,7 +47,7 @@ The phase is `syntax`, `analysis`, `runtime`, `guard`, or `strict`. Default reco
 <path>: [recover] line N, col C: reason
 ```
 
-Recovery warnings are written to standard error while execution continues. Language errors and strict failures stop execution and exit with code 1.
+Recovery warnings are written to standard error while execution continues. Stage 9 leak cleanup warnings also use standard error and the `[leak]` prefix described in Stage 9; they do not change a successful exit code. Language errors and strict failures stop execution and exit with code 1.
 
 ## Language Summary
 
@@ -58,7 +60,7 @@ x = 10
 y := 20
 ```
 
-Typed declarations require an initializer and support `int`, `unsigned int`, `float`, `bool`, `array`, and `ptr`:
+Typed declarations require an initializer and support `int`, `unsigned int`, `float`, `bool`, `array`, `ptr`, and `Handle` (stage 9 memory handles):
 
 ```
 int n = 5
@@ -76,13 +78,13 @@ fixed int counter = 0
 counter = 1
 ```
 
-Untyped assignments may change the dynamic type of a variable unless it is `fixed`. Typed assignments, initializers, comparisons, arithmetic, and condition checks follow the static and runtime rules of the language. Integer overflow, unsigned underflow, negative unsigned values, division by zero, modulo by zero, and out-of-bounds array indexing are runtime errors.
+Untyped assignments may change the dynamic type of a variable unless it is `fixed`. Typed assignments, initializers, comparisons, arithmetic, and condition checks follow the static and runtime rules of the language. Integer overflow, unsigned underflow, and negative unsigned values remain runtime errors. Out-of-bounds array indexing, division or modulo by zero, and invalid pointer dereference are reported as guard errors by default; with `--no-guards` they are reported as runtime errors. `Handle` declarations and parameters are part of the stage 9 memory API and require `accessibleMemory` to be enabled; `Handle` values are distinct from `ptr` values and from all numeric and boolean types. Invalid `free` calls are always reported as guard errors even with `--no-guards` (see Stage 9).
 
 ### Expressions and Statements
 
-Supported expressions include numeric and boolean literals, array literals, variables, parentheses, unary `-` and `not`, binary arithmetic, comparisons, `and`/`or`, array indexing, function calls, the built-in `print`, and the built-in `len`.
+Supported expressions include numeric and boolean literals, array literals, variables, parentheses, unary `-` and `not`, binary arithmetic, comparisons, `and`/`or`, array indexing, function calls, the built-in `print`, the built-in `len`, and, when accessible memory is enabled, the built-in `alloc` and `free`.
 
-`print` accepts any number of arguments and writes them space-separated on one line. `len` returns the length of an array.
+`print` accepts any number of arguments and writes them space-separated on one line. `len` returns the length of an array. `alloc` and `free` are described in Stage 9 and are reserved built-in names in every scope.
 
 Blocks can use braces or colon indentation. Both styles cannot be mixed inside the same block.
 
@@ -99,7 +101,25 @@ else:
     print(0)
 ```
 
-Control flow includes `if`/`else`, `while`, C-style `for`, `for i in start..end`, `for i in array`, `for v of array`, and `foreach v in array`. Functions accept typed or untyped parameters (`int`, `unsigned int`, `float`, `bool`, `array`, `ptr`, optionally with `fixed`) and may return values with `return`. Function definitions are allowed only at top level.
+Control flow includes `if`/`else`, `while`, C-style `for`, `for i in start..end`, `for i in array`, `for v of array`, and `foreach v in array`. Functions accept untyped parameters and may return values with `return`. Function definitions are allowed only at top level.
+
+Function parameters may also declare a type using the same type names as typed variable declarations, with an optional `fixed` modifier:
+
+```
+function get(array arr, int i) {
+    return arr[i]
+}
+
+function deref(ptr p) {
+    return *p
+}
+
+function keep(fixed int n) {
+    return n
+}
+```
+
+Typed parameters are checked at the call site when the argument has a statically known type, and again at runtime when the argument comes from a dynamically typed expression. A `fixed` parameter cannot later be assigned a value of another type. Untyped parameters remain dynamically typed as before.
 
 ### Comments
 
@@ -151,13 +171,13 @@ ptr q = &x
 - `*p` reads the value stored in the pointed-to variable.
 - `*p = expr` writes a scalar value through the pointer.
 
-The address operator is restricted to local non-array scalar variables. Taking the address of an array, an array element, a function, or a pointer is not allowed. Pointer-to-pointer declarations such as `ptr ptr p` and repeated dereference such as `**p` are analysis errors.
+The address operator is restricted to local non-array scalar variables. Taking the address of an array, an array element, a function, a pointer, or a `Handle` variable is not allowed. Pointer-to-pointer declarations such as `ptr ptr p` and repeated dereference such as `**p` are analysis errors.
 
-Statically known pointer values cannot be used with arithmetic, ordered or equality comparisons, logical operators, indexing, or condition contexts; these are analysis type errors. If a pointer value reaches an operation only through dynamically typed parameters or unknown return types, the interpreter reports the corresponding runtime error instead.
+Statically known pointer values cannot be used with arithmetic, ordered or equality comparisons, logical operators, indexing, or condition contexts; these are analysis type errors. If a pointer value reaches an operation only through dynamically typed parameters or unknown return types, the interpreter reports a guard error by default or the corresponding runtime error with `--no-guards`. `Handle` values are also not pointers: they cannot be mixed with `ptr` values, dereferenced, indexed, addressed, or used in unary, binary, or condition contexts (see Stage 9).
 
-Pointer cells carry an identity and generation counter. Local storage is invalidated when its scope exits, so a pointer that outlives its target becomes dangling. Dereferencing a non-pointer value or a dangling pointer is a runtime error. There is no null literal and no `ptr p = 0` special case; invalid pointer values are detected dynamically on dereference.
+Pointer cells carry an identity and generation counter. Local storage is invalidated when its scope exits, so a pointer that outlives its target becomes dangling. Dereferencing a non-pointer value or a dangling pointer is reported as a pointer guard error by default and as a runtime error with `--no-guards`. There is no `null` literal and no `ptr p = 0` special case; invalid pointer values are detected dynamically on dereference. See the stage 4 section for the complete null-equivalent semantics.
 
-Assigning through a dereferenced pointer respects `fixed` type locks on the target variable. Assigning a pointer or an array through `*p` is rejected because pointers refer only to scalar variables.
+Assigning through a dereferenced pointer respects `fixed` type locks on the target variable. Assigning a pointer, an array, or a `Handle` through `*p` is rejected because pointers refer only to scalar variables.
 
 ### Program Entry Point
 
@@ -187,7 +207,7 @@ When an entry point is active, top-level function definitions are registered and
 
 ### Static Precondition Analysis
 
-The command `raha <file.rh> --analyze` runs the analyzer and then a deterministic precondition analysis over each function in the file. It does not execute the program, insert guards, or change runtime behavior. The report is printed in function definition order:
+The command `raha <file.rh> --analyze` runs the analyzer and then a deterministic precondition analysis over each function in the file. It does not execute the program, insert guards, or change runtime behavior. Beginning with stage 4, the same analysis supplies the function-entry guard preconditions, but `--analyze` itself remains report-only and its output for simple preconditions is unchanged from stage 3. The report is printed in function definition order:
 
 ```
 function get(arr, i):
@@ -219,7 +239,7 @@ function localArray(i):
   note: entry check deferred to operation guard for '0 <= i < len(arr)'
 ```
 
-A deferred precondition is still enforced when its operation executes; it is checked by the operation guard rather than at function entry. Entry-checkable preconditions print only their `requires` line, so the analyze output for simple cases is preserved.
+A deferred precondition is still enforced when its operation executes; it is checked by the operation guard rather than at function entry. Entry-checkable preconditions print only their `requires` line, so the stage 3 analyze output for existing simple cases is preserved.
 
 The analysis is function-local and conservative. It does not perform interprocedural analysis, flow-sensitive value tracking, or deep pointer liveness analysis, and the printed preconditions are advisory information rather than a proof of safety.
 
@@ -246,6 +266,8 @@ Guards operate at four points:
 
 `goto` targets and labels are already checked by static analysis, so no separate `goto` guard is needed.
 
+Stage 9 adds one exception to the guard model: invalid `free` calls always report a `[guard]` error, even when `--no-guards` is passed. The free guard checks the dynamic argument type, whether the handle was ever allocated, and whether it was already freed. It is not one of the four stage 4 guard categories and is not disabled by `--no-guards` (see Stage 9).
+
 ### Null-Equivalent Invalid Pointers and Deferred Checks
 
 Raha has no `null` literal, no pointer casts, and no `ptr p = 0` special case. The stage 3 precondition text `p != null` therefore represents pointer validity rather than a comparison with a literal value. In stage 4, the null-equivalent invalid pointer cases are:
@@ -260,7 +282,7 @@ A precondition marked as deferred in the `--analyze` report is not ignored. For 
 
 ### Disabling Guards
 
-Passing `--no-guards` disables the four stage 4 guard categories and restores the stage 3 runtime checks and diagnostics exactly. `--no-guards` may be combined with `--start` for normal execution, but it cannot be combined with `--analyze`; that combination is a usage error that prints the usage line and exits with code 2.
+Passing `--no-guards` disables the four stage 4 guard categories and restores the stage 3 runtime checks and diagnostics exactly, except that stage 9 invalid-free guards are always enforced. `--no-guards` may be combined with `--start`, `--no-gc`, `--gc-warn-only`, and `--accessibleMemory` for normal execution, but it cannot be combined with `--analyze`, `--risk`, or `--clear-cache`; these combinations are usage errors that print the usage line and exit with code 2.
 
 With default guards, an out-of-bounds access in `07_out_of_bounds.rh` reports a `[guard]` error at line 3, while `--no-guards` reports the stage 3 `[runtime]` out-of-bounds error. The same comparison applies to division or modulo by zero, invalid pointer dereference, dangling pointer dereference, and function-entry preconditions; the guard forms fail at entry or at the operation, while the stage 3 forms fail later at the original runtime check.
 
@@ -277,7 +299,7 @@ Stage 5 enables deterministic nonfatal recovery by default. Only four runtime er
 
 Each recovery writes a `[recover]` warning to standard error with the source path, line, column, and reason, and execution continues. A program that finishes with only recoveries exits with code 0. Healthy programs produce exactly the same output as stage 4 and no `[recover]` warnings.
 
-Fatal errors are never recovered or hidden. Out-of-bounds array indexing, division or modulo by zero, invalid or dangling pointer dereference, missing `goto` labels, redefinitions, pointer-to-pointer violations, invalid targets, and nonnumeric type mismatches remain fatal. With guards enabled these keep their `[guard]` diagnostics; with `--no-guards` they keep their `[runtime]` diagnostics. If a recoverable warning occurs before a fatal failure, the fatal error still stops execution and determines the exit code.
+Fatal errors are never recovered or hidden. Out-of-bounds array indexing, division or modulo by zero, invalid or dangling pointer dereference, missing `goto` labels, redefinitions, pointer-to-pointer violations, invalid targets, nonnumeric type mismatches, and stage 9 invalid-free guards remain fatal. With guards enabled these keep their `[guard]` diagnostics; with `--no-guards` they keep their `[runtime]` diagnostics, except invalid-free guards which remain `[guard]` errors. If a recoverable warning occurs before a fatal failure, the fatal error still stops execution and determines the exit code, and stage 9 leak cleanup does not run after a fatal failure.
 
 Syntax, label, structural, and non-deferrable analysis errors are still reported during analysis before execution starts. Only undefined variable value reads and implicit incompatible numeric typing are deferred from the execution-mode analyzer to runtime recovery. The `--no-guards` option changes only guard diagnostics and does not change recovery behavior, so guards and recovery are orthogonal and either can be combined with `--start`.
 
@@ -309,7 +331,7 @@ The heuristic reports five kinds of sensitive points:
 - user-defined function calls, scored using stage 3 preconditions
 - `goto` statements
 
-The built-in `print` and `len` calls are not reported as risk points. Each point is evaluated as:
+The built-in `print`, `len`, `alloc`, and `free` calls are not reported as risk points; stage 9 `autofree` declarations and memory operations do not appear in `--risk` output. Each point is evaluated as:
 
 ```
 risk = clamp(base + adjustments, 1, 10)
@@ -340,27 +362,27 @@ function read(p):
 
 Points are grouped under `top level:` first and then under each function in definition order. Functions without risk points are omitted. Within a group, points are sorted by line and column. If the whole program has no risk points, the report is exactly `(no risk points)`. Repeating the analysis on the same source always produces the same report.
 
-The `--risk` option uses the execution-mode analyzer, so recoverable undefined reads and implicit numeric mismatches from stage 5 do not prevent a risk report. Syntax errors, missing `goto` labels, pointer-depth violations, redefinitions, invalid start targets, and other structural errors still stop the report with their normal diagnostics. `--risk` cannot be combined with `--analyze`, `--start`, `--no-guards`, `--strict`, `--no-cache`, or `--clear-cache`. Those invalid combinations print the usage line and exit with code 2. `--analyze` remains strict and unchanged, and normal execution keeps identical output and guard behavior.
+The `--risk` option uses the execution-mode analyzer, so recoverable undefined reads and implicit numeric mismatches from stage 5 do not prevent a risk report. Syntax errors, missing `goto` labels, pointer-depth violations, redefinitions, invalid start targets, memory access errors, and other structural errors still stop the report with their normal diagnostics. `--risk` cannot be combined with `--analyze`, `--start`, `--no-guards`, `--strict`, `--no-cache`, `--no-gc`, `--gc-warn-only`, or `--clear-cache`; it may be combined with `--accessibleMemory` and `--risk-debug`. Those invalid combinations print the usage line and exit with code 2. `--analyze` remains strict and unchanged apart from stage 9 memory access rules, and normal execution with or without `--risk` keeps identical output and guard behavior.
 
 ## Stage 7 Features
 
 ### Deterministic Analysis Cache
 
-Stage 7 adds a deterministic on-disk analysis cache that avoids repeating stage 3 precondition collection, stage 6 risk heuristic scoring, stage 8 neural-network risk work, and stage 4 guard decision planning when the same source is run again with the same configuration. The cache only stores analysis data. It never stores program output, variable values, runtime recovery results such as the default recovery value `0`, or runtime errors. It is a performance and analysis-reuse mechanism for risk reduction, not a proof of safety and not a security boundary.
+Stage 7 adds a deterministic on-disk analysis cache that avoids repeating stage 3 precondition collection, stage 6 risk heuristic scoring, stage 8 neural-network risk work, stage 4 guard decision planning, and stage 9 memory analysis when the same source is run again with the same configuration. The cache only stores analysis data. It never stores program output, variable values, runtime recovery results such as the default recovery value `0`, or runtime errors. It is a performance and analysis-reuse mechanism for risk reduction, not a proof of safety and not a security boundary.
 
 The cache lives in a `.raha_cache` directory next to the source file. Each cache entry is named `<key-hex>.cache` inside that directory. The directory can be deleted manually at any time without harming the program, and `raha <file.rh> --clear-cache` removes the whole `.raha_cache` directory for that source location without parsing or executing the program. Because the directory is shared by all source files in the same folder, clearing it removes all cached entries for that folder.
 
 The composite cache key is a SHA-256 hash computed from a canonical serialization of:
 
 - the complete source text of the `.rh` file
-- the interpreter version identifier `raha-0.8.0`
+- the interpreter version identifier `raha-0.9.0`
 - the risk heuristic version identifier, currently `1`
 - the neural-network risk model version identifier, currently `1`
 - the risk thresholds `7` for `boundary` and `9` for `high`
-- the cache format version, currently `2`
-- the execution configuration that affects analysis: whether guards are enabled, whether strict mode is enabled, and the CLI `--start` function name if any
+- the cache format version, currently `3`
+- the execution configuration that affects analysis: whether guards are enabled, whether strict mode is enabled, whether `--accessibleMemory` is enabled, and the CLI `--start` function name if any
 
-The file path is not part of the key and is not stored in the cache content, so moving the same source and configuration to another directory reuses the same key. Changing the source, interpreter version, heuristic version, neural-network version, risk thresholds, format version, `--no-guards`, `--strict`, or `--start` changes the key and causes a full analysis instead of a cache hit. The SHA-256 implementation is self-contained and uses only the C++17 standard library; no external hashing library is required.
+The file path is not part of the key and is not stored in the cache content, so moving the same source and configuration to another directory reuses the same key. Changing the source, interpreter version, heuristic version, neural-network version, risk thresholds, format version, `--no-guards`, `--strict`, `--accessibleMemory`, or `--start` changes the key and causes a full analysis instead of a cache hit. The SHA-256 implementation is self-contained and uses only the C++17 standard library; no external hashing library is required.
 
 The cache file uses a binary format with an eight-byte magic header, a format version, the 32-byte key, the payload length, a SHA-256 hash of the payload, and a length-prefixed payload. The payload stores:
 
@@ -369,10 +391,11 @@ The cache file uses a binary format with an eight-byte magic header, a format ve
 - the stage 6 and stage 8 risk report string with all scores and labels
 - structured risk point records for every reported point, including group header, kind, line, column, rendered text, the 13 model input features, heuristic score, neural-network score, and final score
 - stage 4 guard decision records for array index, division, modulo, dereference, and entry guard points
+- stage 9 memory analysis records for every `alloc`, `free`, and `autofree` in the source, including kind, enclosing function name if any, line, column, variable name for `autofree`, and detail text
 
-Stage 5 recovery behavior is runtime policy and is not cached as separate analysis data; only the strict/guard configuration that influences analysis is part of the key. Analysis errors are never cached. A cache entry with a mismatched source hash, malformed risk record, inconsistent features, invalid score combination, or report that does not match its risk records is rejected as invalid.
+Stage 5 recovery behavior is runtime policy and is not cached as separate analysis data; only the strict/guard configuration that influences analysis is part of the key. Stage 9 leak cleanup and `--no-gc`/`--gc-warn-only` execution policy are also runtime-only and not part of the cache key or cached analysis. Analysis errors are never cached. A cache entry with a mismatched source hash, malformed risk record, inconsistent features, invalid score combination, report that does not match its risk records, malformed memory analysis record, or memory analysis that does not match the current source is rejected as invalid.
 
-On a cache miss or after a corrupt or stale entry, execution parses and analyzes the program as in earlier stages. After a successful analysis it writes the cache entry atomically through a temporary file, ignoring any write failure silently, and then runs the program. On a cache hit, the interpreter parses the source to build the current AST, rebinds cached precondition expressions to that AST, skips precondition collection and guard decision planning, and validates the cached risk records against the current AST with a fresh scan. For cached points whose final score is below `7`, the neural network is not run again. For cached points whose final score is at least `7`, the neural network is evaluated again and must reproduce the cached neural-network and final scores; any mismatch rejects the cache entry and triggers a full analysis. If the cache entry is missing, has a different key, has invalid magic or format version, fails its payload hash or length checks, contains truncated or malformed fields, has invalid risk records, has a mismatched source hash, or its preconditions cannot be rebound to the parsed program, the interpreter silently falls back to full analysis without crashing or printing a cache error. A later successful analysis replaces the invalid entry. A neural-network fallback result is never written to the cache, and an existing valid cache entry is not rewritten when a cache hit encounters a neural-network fallback.
+On a cache miss or after a corrupt or stale entry, execution parses and analyzes the program as in earlier stages. After a successful analysis it writes the cache entry atomically through a temporary file, ignoring any write failure silently, and then runs the program. On a cache hit, the interpreter parses the source to build the current AST, rebinds cached precondition expressions to that AST, skips precondition collection and guard decision planning, and validates the cached risk records and memory analysis records against the current AST with fresh scans. For cached points whose final score is below `7`, the neural network is not run again. For cached points whose final score is at least `7`, the neural network is evaluated again and must reproduce the cached neural-network and final scores; any mismatch rejects the cache entry and triggers a full analysis. If the cache entry is missing, has a different key, has invalid magic or format version, fails its payload hash or length checks, contains truncated or malformed fields, has invalid risk records or memory analysis records, has a mismatched source hash, or its preconditions cannot be rebound to the parsed program, the interpreter silently falls back to full analysis without crashing or printing a cache error. A later successful analysis replaces the invalid entry. A neural-network fallback result is never written to the cache, and an existing valid cache entry is not rewritten when a cache hit encounters a neural-network fallback.
 
 The cache never hides fatal errors. A program with a syntax, analysis, guard, or runtime error still reports that error on every run; an out-of-bounds program for example fails with the guard error on the first run and again on a cache hit. Healthy programs produce identical output, warnings, and exit codes with or without the cache, and repeated runs with the same source and configuration produce byte-identical cache entries. `--no-cache` always performs full analysis, including the neural network on every risk point, and neither reads nor writes cache entries. `--analyze` and `--risk` always produce fresh uncached reports and neither read nor write cache entries. The cache format uses a checksum to detect accidental corruption and simple manual edits; it is not encrypted or authenticated against deliberate recomputation.
 
@@ -414,6 +437,92 @@ When a cache hit evaluates a risk report, the neural network runs only for cache
 
 By default `--risk` renders the heuristic risk report using the final combined score. `--risk-debug=nn` renders only the neural-network score, `--risk-debug=heuristic` renders only the heuristic score, and `--risk-debug=both` renders the final score together with both component scores. The debug view for a point keeps the same section grouping, ordering, and zone labels as stage 6. `--risk-debug` is valid only with `--risk`; malformed, duplicate, or conflicting combinations exit with code 2.
 
+## Stage 9 Features
+
+### Accessible Memory and Allocation API
+
+Stage 9 adds an explicit manual memory API. `alloc(size)` returns a `Handle` value and records a reservation of the requested positive integer size. `free(handle)` releases that reservation. The interpreter tracks each reservation's handle identity, size, allocation line and column, associated variable name, `autofree` flag, and freed/released state. Handles are opaque bookkeeping values; the language does not expose raw addresses or readable or writable memory contents through a handle.
+
+Memory operations require accessible memory. It can be enabled by a top-level source declaration:
+
+```
+accessibleMemory = true
+```
+
+or by the CLI option `--accessibleMemory`. The precedence order is:
+
+1. CLI `--accessibleMemory` (enables accessible memory)
+2. in-code `accessibleMemory = true` or `accessibleMemory = false`
+3. default `false`
+
+An `accessibleMemory` declaration is valid only as a top-level global declaration with the literal `true` or `false`. Inside a function or nested block it is an analysis error (`accessibleMemory is only allowed at top level`), and more than one top-level declaration is an analysis error (`duplicate accessibleMemory declaration`). `accessibleMemory = false` is valid when no memory operations are used, `accessibleMemory = true` is valid even when the program never uses `alloc`, `free`, or `autofree`, and the CLI flag can enable memory operations when the source declaration is absent or `false`. Without accessible memory, any `alloc` or `free` call is an analysis error with message `alloc/free require accessibleMemory = true`.
+
+`alloc(size)` requires exactly one argument of integer type `int` or `unsigned int` and a value greater than zero. Negative, zero, or non-integer sizes are runtime errors: a non-positive integer reports `alloc size must be greater than 0 (got: N)`, and a non-integer argument reports `alloc size must be an integer (got: type)`. `alloc` returns a `Handle`. `free(handle)` requires exactly one argument and returns no value. The built-in names `alloc` and `free` are reserved: variables, functions, and parameters cannot reuse them. Wrong built-in arity and using `free(...)` as a value in an assignment, `print` argument, `return`, function argument, `alloc` size, nested `free` argument, or loop expression are analysis errors.
+
+### Handle Type
+
+A handle can be stored with an explicit typed declaration, inferred with an ordinary assignment, passed to functions, and declared as a typed parameter:
+
+```
+accessibleMemory = true
+
+Handle explicitHandle = alloc(64)
+inferred = alloc(128)
+
+function release(Handle h) {
+    free(h)
+}
+
+release(explicitHandle)
+free(inferred)
+```
+
+Explicit `Handle` declarations require an initializer like other typed declarations. `Handle` is distinct from `ptr` and from all scalar types. It cannot be mixed with `ptr` in typed declarations, typed parameters, call arguments, or assignments in either direction, including untyped assignments that would change an existing `ptr` cell into a `Handle` or a `Handle` cell into a `ptr`. Handles cannot be dereferenced with `*h` or assigned through `*h = ...`, a `Handle` cannot be assigned through a pointer dereference `*p = h`, and `&h` cannot take the address of a `Handle` variable. Indexing a handle `h[i]`, using unary `-` or `not` on a handle, using a handle in binary operations or comparisons, and using a handle as an `if`/loop condition are rejected. When the operand type is statically known, these are analysis type errors; when a handle reaches an operation through an untyped function parameter or return value, the interpreter reports the corresponding runtime type error or handle guard behavior. In particular, `*h` on a dynamically obtained handle reports `dereference (*) is not allowed on Handle values (Handle is not a pointer; got: handle)`.
+
+### Autofree Declarations
+
+```
+accessibleMemory = true
+autofree buffer = alloc(512)
+```
+
+`autofree` is valid only when accessible memory is enabled; otherwise analysis reports `autofree only valid with accessibleMemory = true`. The initializer must be a direct `alloc(...)` call; otherwise analysis reports `autofree requires alloc initialization`. `autofree` is allowed at top level and inside functions and nested blocks. It declares the named variable in the current scope with `Handle` type, and the analyzer rejects a same-scope redefinition with `redefinition of variable 'name' in the same scope is not allowed`. The allocation is tracked as an `autofree` allocation associated with that variable. Calling `free(buffer)` explicitly is still allowed and suppresses the leak warning for that allocation. If the allocation is still unfreed at normal program end, leak cleanup reports it with the dedicated autofree warning format and releases it unless cleanup is disabled.
+
+### Leak Cleanup and Warnings
+
+Leak cleanup runs only when execution reaches a successful or nonfatal-normal end, including completion after stage 5 recoverable errors. It never runs after a fatal syntax, analysis, guard, runtime, or strict error. Every reservation that was not explicitly freed produces one `[leak]` warning on standard error in allocation order, including allocations still open after a function or block has returned:
+
+```
+[leak] line 12: allocated 1024 bytes (variable 'x'), never freed; freed by cleanup
+[leak] line 15: autofree variable 'y' (512 bytes) was not freed; freed by cleanup
+```
+
+Named variables use `(variable 'name')`. An allocation that is never bound to a variable uses `(unnamed handle)` instead, for example `[leak] line 8: allocated 64 bytes (unnamed handle), never freed; freed by cleanup`. An `autofree` variable uses the dedicated `autofree variable 'name' (N bytes) was not freed; freed by cleanup` form. Reassigning a variable does not hide an earlier unfreed allocation; each allocation is reported with the variable name recorded when it was bound. Explicitly freed allocations produce no warning. If there are no leaks, cleanup prints nothing.
+
+By default cleanup releases each unfreed reservation after reporting it. Successful leak cleanup does not change program output or the exit code: a normal program finishing with `[leak]` warnings still exits with code `0`. `--no-gc` completely disables leak cleanup and release and emits no `[leak]` warnings. `--gc-warn-only` emits the same `[leak]` warnings but does not release reservations. `--no-gc` and `--gc-warn-only` are distinct flags; combining them or combining either flag with `--analyze`, `--risk`, or `--clear-cache` is a usage error that prints the usage line and exits with code 2. Both flags are runtime execution policy only and are not stored in the analysis cache.
+
+### Free Guard Exception
+
+**Invalid `free` calls always report a `[guard]` error, even when `--no-guards` is passed.** This is an explicit exception to the `--no-guards` behavior of stage 4. Because a wrong value can reach `free` through dynamically typed code, the analyzer does not statically reject the argument type of `free`; the check is performed at runtime on the dynamic value. Invalid free cases are:
+
+- wrong argument type, such as `free(5)` or `free(pointer)`: `cannot free non-Handle value (got: type)`
+- a handle value that was never allocated: `handle was never allocated`
+- a handle that was already freed: `double free of handle`
+
+The diagnostic has the form:
+
+```
+<path>: [guard] line N, col C: free guard failed <at top level|in function 'name'>: <reason>
+```
+
+Invalid free failures exit with code 1, are never recovered by stage 5 recovery, and do not trigger leak cleanup or `[leak]` warnings. Valid free calls are unaffected by `--no-guards`, `--no-gc`, and `--gc-warn-only`.
+
+### Risk Analysis and Deferred Neural-Network Coverage
+
+Stage 9 does not update or retrain the stage 8 neural-network risk model or its embedded weights. `alloc` and `free` calls, `autofree` declarations, and `accessibleMemory` declarations are not risk points and never appear in `--risk` output; the built-in `alloc` and `free` calls are skipped just like `print` and `len`, and a program containing only memory operations reports `(no risk points)`. Array, division, dereference, call, and `goto` risk points in the same program are still reported normally. **Neural-network coverage for memory operations is explicitly deferred to the next stage.**
+
+As with all earlier stages, static checks, guards, and leak cleanup are risk-reduction mechanisms and do not prove memory safety or guarantee that a program cannot leak or misuse memory. Manual allocation mistakes such as forgetting to free are reported with cleanup warnings, and invalid frees are detected dynamically by the free guard, not statically.
+
 ## Examples
 
 The `examples` directory contains language examples and acceptance checks:
@@ -446,29 +555,38 @@ The `examples` directory contains language examples and acceptance checks:
 - `26_guard_loop.rh`: negative loop precondition input guard compared with `--no-guards`
 - `27_guard_healthy.rh`: healthy guarded program with unchanged output
 - `28_guard_analyze_unchanged.rh`: unchanged stage 3 `--analyze` output while execution fails under guards
-- `29_recover_undefined.rh`: undefined variable reads recover with warnings
-- `30_recover_missing_return.rh`: missing function return values recover to zero
-- `31_recover_numeric.rh`: implicit numeric conversions recover with warnings
-- `32_recover_shared.rh`: uninitialized shared variable read recovers to zero
-- `33_recover_strict.rh`: recoverable failure stopped by `--strict`
-- `34_recover_fatal_guard.rh`: recoverable warning followed by a fatal guard error
-- `35_recover_healthy.rh`: healthy program unchanged by recovery
-- `36_risk_array_input.rh`: risk report for parameter-derived array indexing
-- `37_risk_array_constant.rh`: risk report for constant known-safe array indexing
-- `38_risk_division_input.rh`: risk report for parameter-derived division
-- `39_risk_deref_input.rh`: risk report for dereference of a parameter-derived pointer
-- `40_risk_goto.rh`: risk report for `goto`
-- `41_risk_none.rh`: program with no risk points
+- `29_recover_undefined.rh`: undefined variable reads recover to `0` with warnings; `--strict` fails
+- `30_recover_missing_return.rh`: bare and missing returns recover when a value is required, while statement calls stay healthy
+- `31_recover_numeric.rh`: implicit numeric conversions recover deterministically; `--strict` fails
+- `32_recover_shared.rh`: uninitialized shared variable read recovers before assignment; `--strict` fails
+- `33_recover_strict.rh`: missing return value that recovers by default and fails under `--strict`
+- `34_recover_fatal_guard.rh`: warning from undefined read followed by fatal division guard, or fatal runtime error with `--no-guards`
+- `35_recover_healthy.rh`: healthy stage 5 program with unchanged output and no recovery warnings
+- `36_risk_array_input.rh`: array access with a parameter-derived index reports a boundary risk score
+- `37_risk_array_constant.rh`: constant in-bounds array access with a known length reports a low risk score
+- `38_risk_division_input.rh`: division with a parameter-derived divisor reports a boundary risk score
+- `39_risk_deref_input.rh`: dereference of a pointer parameter reports a high risk score
+- `40_risk_goto.rh`: `goto` reports a low risk score
+- `41_risk_none.rh`: program without sensitive points prints `(no risk points)`
 - `42_cache_healthy.rh`: healthy program used for first-run cache population, second-run cache reuse, stale-key and `--no-guards` key changes, corrupt-entry fallback, and unchanged output checks
 - `43_cache_fatal_oob.rh`: fatal array bounds guard or runtime error that must repeat even when a valid cached analysis is present
 - `44_nn_cache_mix.rh`: healthy program with one boundary risk point and two low risk points used to verify full neural-network analysis on a cache miss or `--no-cache` and high-risk-only neural-network evaluation on a cache hit
 - `45_nn_fatal_oob.rh`: fatal array bounds guard or runtime error that repeats under the mandatory stage 8 neural-network model and cache hits
+- `46_memory_alloc_free.rh`: explicit `Handle` declaration, inferred handle, typed `Handle` parameter, and explicit `free` calls with clean exit
+- `47_memory_leak.rh`: unfreed inferred allocation and unfreed `autofree` allocation reported with `[leak]` warnings by default; silent with `--no-gc`; warnings only with `--gc-warn-only`
+- `48_memory_block_scope.rh`: `autofree` and `Handle` declarations across functions and nested blocks with explicit frees
+- `49_memory_invalid_free.rh`: double-free guard error that remains a `[guard]` error even with `--no-guards` and emits no leak cleanup warnings
+- `50_memory_handle_type_error.rh`: analysis error for mixing `Handle` and `ptr` values in assignment
+- `51_memory_without_access.rh`: `alloc`/`free` require `accessibleMemory = true`; succeeds with `--accessibleMemory`
+- `52_memory_invalid_size.rh`: `alloc(0)` runtime error for a non-positive allocation size
+- `53_memory_risk_excluded.rh`: memory operations are excluded from `--risk` output while the array access remains a risk point
+- `54_memory_cli_access.rh`: program without an in-code declaration enabled by CLI `--accessibleMemory` for execution, `--analyze`, and `--risk`
 
-Some examples intentionally fail with analysis, guard, runtime, or strict errors and are checked for the expected phase, line, and diagnostic message by the test suite. The guard examples are tested both with default guards and with `--no-guards`, recovery examples are checked for `[recover]` warnings and strict failures, risk examples are checked for deterministic `--risk` reports and debug views, cache examples are checked for cache hits, stale keys, corrupt-entry fallback, `--no-cache`, `--clear-cache`, neural-network evaluation on hits, and repeated fatal errors, and the precondition examples are also checked through `--analyze` for deterministic report output.
+Some examples intentionally fail with analysis, guard, runtime, or strict errors and are checked for the expected phase, line, and diagnostic message by the test suite. The guard examples are tested both with default guards and with `--no-guards`, the recovery examples verify warnings, exit behavior, strict mode, and fatal-vs-recovery precedence, and the healthy examples verify that output is preserved. The risk examples verify the expected scores, labels, grouping, and determinism, and the test suite runs `--risk` over all stage 1 through stage 5 examples, checking that valid examples report deterministically and intentionally invalid examples still produce their normal errors. The test suite also runs `--analyze` behavior over the valid stage 1 through stage 9 examples, checks the unchanged stage 3 report for example 28, checks that `--analyze` remains strict for recoverable examples 29 and 31, and verifies deterministic output. The stage 9 tests verify `accessibleMemory` source and CLI precedence, `Handle` isolation from `ptr`, `alloc` size errors, `autofree` validation, explicit and cleanup frees, exact `[leak]` warning text, `--no-gc` and `--gc-warn-only` behavior, fatal-error cleanup suppression, the invalid-free guard exception under `--no-guards`, memory analysis caching and tamper rejection, and exclusion of memory operations from `--risk` output. The cache and neural-network tests verify SHA-256 vectors, composite-key sensitivity to source, versions, thresholds, and configuration, binary round-trip serialization, expression rebinding, corrupt, stale, and tampered-cache fallback, `--no-cache` behavior, cache clearing, deterministic cache bytes, identical healthy output with and without cache, preserved recovery and strict behavior, exhaustive deterministic neural-network output over all 960 valid feature vectors, conservative maximum combination with the heuristic, output validation, fallback warnings, unchanged execution and fatal errors, high-risk-only neural-network evaluation on cache hits, non-caching of fallback results, and debug rendering modes.
 
 ## Tests
 
-The `raha_tests` executable contains unit tests for the lexer, parser, analyzer, precondition analysis, guards, recovery, risk heuristic, neural-network risk model, analysis cache, and interpreter, plus acceptance tests for all examples. A separate `raha_cache_cli` CTest script runs the `raha` executable against temporary copies of the cache and neural-network examples and verifies cache creation, cache hits without rewriting entries, corrupt-entry fallback and repair, `--no-cache`, `--analyze` and `--risk` cache isolation, `--risk-debug` modes and invalid combinations, `--clear-cache`, stale-source and configuration key changes, stage 8 cache scenarios, repeated fatal errors, and invalid CLI combinations. Run everything through CTest with:
+The `raha_tests` executable contains unit tests for the lexer, parser, analyzer, precondition analysis, guards, recovery, risk heuristic, neural-network risk model, analysis cache, interpreter, and stage 9 memory API, plus acceptance tests for all examples. A separate `raha_cache_cli` CTest script runs the `raha` executable against temporary copies of the cache, neural-network, and memory examples and verifies cache creation, cache hits without rewriting entries, corrupt-entry fallback and repair, `--no-cache`, `--analyze` and `--risk` cache isolation, `--risk-debug` modes and invalid combinations, `--clear-cache`, stale-source and configuration key changes, stage 8 cache scenarios, stage 9 memory flags and `[leak]` diagnostics, the invalid-free guard exception under `--no-guards`, `--accessibleMemory` cache-key separation and analyze/risk support, `--no-gc` and `--gc-warn-only` behavior and invalid combinations, memory analysis cache round-trips, repeated fatal errors, and invalid CLI combinations. Run everything through CTest with:
 
 ```
 ctest --test-dir build --output-on-failure
