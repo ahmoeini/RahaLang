@@ -1,6 +1,6 @@
 # Raha Lang
 
-Raha Lang is a small interpreter for the Raha programming language, written in C++17. It implements the stage 1 language core and the stage 2 control-flow and pointer extensions.
+Raha Lang is a small interpreter for the Raha programming language, written in C++17. It implements the stage 1 language core, the stage 2 control-flow and pointer extensions, the stage 3 static precondition analysis, the stage 4 runtime guards, and the stage 5 nonfatal runtime recovery policy.
 
 ## Building and Testing
 
@@ -17,16 +17,16 @@ On Windows the resulting binaries are `build/raha.exe` and `build/raha_tests.exe
 ## Running Programs
 
 ```
-raha <file.rh> [--start <function>] [--no-guards]
+raha <file.rh> [--start <function>] [--no-guards] [--strict]
 raha <file.rh> --analyze
 ```
 
-The optional `--start <function>` argument selects the program entry point from the command line. The optional `--no-guards` argument disables the stage 4 runtime guards and restores the stage 3 runtime checks and messages. The `--analyze` option runs the static precondition analysis and prints its report without executing the program. `--analyze` cannot be combined with `--start` or `--no-guards`. These options must follow the source path as shown above; any other argument shape prints the usage line and exits with code 2. An unreadable source file also exits with code 2.
+The optional `--start <function>` argument selects the program entry point from the command line. The optional `--no-guards` argument disables the stage 4 runtime guards and restores the stage 3 runtime checks and messages. The optional `--strict` argument disables stage 5 recovery so recoverable runtime errors fail fast with the `strict` phase. The `--analyze` option runs the static precondition analysis and prints its report without executing the program. `--analyze` cannot be combined with `--start`, `--no-guards`, or `--strict`. These options must follow the source path as shown above; any other argument shape prints the usage line and exits with code 2. An unreadable source file also exits with code 2.
 
 Exit codes:
 
-- `0`: program finished successfully, including a successful `--analyze` operation
-- `1`: a Raha syntax, analysis, guard, or runtime error occurred
+- `0`: program finished successfully, including runs that recovered from recoverable errors, and a successful `--analyze` operation
+- `1`: a Raha syntax, analysis, guard, runtime, or strict error occurred
 - `2`: invalid command-line usage or unreadable input file
 
 Raha diagnostics use the format:
@@ -35,7 +35,13 @@ Raha diagnostics use the format:
 <path>: [phase] line N, col C: message
 ```
 
-The phase is `syntax`, `analysis`, `runtime`, or `guard`. Language errors stop execution and exit with code 1.
+The phase is `syntax`, `analysis`, `runtime`, `guard`, or `strict`. Default recovery warnings use the format:
+
+```
+<path>: [recover] line N, col C: reason
+```
+
+Recovery warnings are written to standard error while execution continues. Language errors and strict failures stop execution and exit with code 1.
 
 ## Language Summary
 
@@ -254,6 +260,37 @@ Passing `--no-guards` disables the four stage 4 guard categories and restores th
 
 With default guards, an out-of-bounds access in `07_out_of_bounds.rh` reports a `[guard]` error at line 3, while `--no-guards` reports the stage 3 `[runtime]` out-of-bounds error. The same comparison applies to division or modulo by zero, invalid pointer dereference, dangling pointer dereference, and function-entry preconditions; the guard forms fail at entry or at the operation, while the stage 3 forms fail later at the original runtime check.
 
+## Stage 5 Features
+
+### Nonfatal Runtime Error Recovery
+
+Stage 5 enables deterministic nonfatal recovery by default. Only four runtime error categories are recoverable:
+
+- **Undefined variable reads:** reading a variable that is not defined recovers to the default value `0`. Assigning to an undefined variable still introduces a variable as before, taking its address (`&x`) and calling an undefined function are still analysis errors, and each undefined read produces its own warning.
+- **Missing function return values:** using the result of a function that ends through a bare `return` or without a `return` recovers to `0`. The warning is reported at the call site. Calling such a function as a standalone expression statement is still valid and does not warn.
+- **Implicit incompatible numeric typing:** assigning, initializing, passing, or returning a numeric value into an incompatible numeric declared type recovers with a deterministic conversion and warning. Float-to-integer conversions truncate toward zero and saturate at the integer bounds; negative floats converted to `unsigned int` saturate to `0`; integer and unsigned values convert to `float` by ordinary conversion.
+- **Uninitialized shared variables:** `shared name` without an initializer declares a shared variable in the target scope with no value. Reading it before assignment recovers to `0` and warns; assignment initializes the variable for later reads.
+
+Each recovery writes a `[recover]` warning to standard error with the source path, line, column, and reason, and execution continues. A program that finishes with only recoveries exits with code 0. Healthy programs produce exactly the same output as stage 4 and no `[recover]` warnings.
+
+Fatal errors are never recovered or hidden. Out-of-bounds array indexing, division or modulo by zero, invalid or dangling pointer dereference, missing `goto` labels, redefinitions, pointer-to-pointer violations, invalid targets, and nonnumeric type mismatches remain fatal. With guards enabled these keep their `[guard]` diagnostics; with `--no-guards` they keep their `[runtime]` diagnostics. If a recoverable warning occurs before a fatal failure, the fatal error still stops execution and determines the exit code.
+
+Syntax, label, structural, and non-deferrable analysis errors are still reported during analysis before execution starts. Only undefined variable value reads and implicit incompatible numeric typing are deferred from the execution-mode analyzer to runtime recovery. The `--no-guards` option changes only guard diagnostics and does not change recovery behavior, so guards and recovery are orthogonal and either can be combined with `--start`.
+
+### Strict Mode
+
+Passing `--strict` disables recovery. The four recoverable categories fail fast with the `strict` phase diagnostic:
+
+```
+<path>: [strict] line N, col C: reason
+```
+
+No `[recover]` warning is printed for a strict failure. Strict failures exit with code 1. Fatal errors keep their normal `[guard]`, `[runtime]`, or analysis diagnostics. The `--strict` option may be combined with `--start` and `--no-guards`, but not with `--analyze`.
+
+### Analyzer Mode Unchanged
+
+`raha <file.rh> --analyze` keeps the stage 3 report and the strict stage 4 analysis behavior unchanged. Recoverable undefined reads and numeric type mismatches still fail analysis in `--analyze` mode, and valid programs that rely only on runtime recovery continue to be analyzed with the same report format. Combining `--analyze` with `--strict`, `--no-guards`, or `--start` is a usage error with exit code 2.
+
 ## Examples
 
 The `examples` directory contains language examples and acceptance checks:
@@ -286,12 +323,19 @@ The `examples` directory contains language examples and acceptance checks:
 - `26_guard_loop.rh`: negative loop precondition input guard compared with `--no-guards`
 - `27_guard_healthy.rh`: healthy guarded program with unchanged output
 - `28_guard_analyze_unchanged.rh`: unchanged stage 3 `--analyze` output while execution fails under guards
+- `29_recover_undefined.rh`: undefined variable reads recover with warnings
+- `30_recover_missing_return.rh`: missing function return values recover to zero
+- `31_recover_numeric.rh`: implicit numeric conversions recover with warnings
+- `32_recover_shared.rh`: uninitialized shared variable read recovers to zero
+- `33_recover_strict.rh`: recoverable failure stopped by `--strict`
+- `34_recover_fatal_guard.rh`: recoverable warning followed by a fatal guard error
+- `35_recover_healthy.rh`: healthy program unchanged by recovery
 
-Some examples intentionally fail with analysis, guard, or runtime errors and are checked for the expected phase, line, and diagnostic message by the test suite. The guard examples are tested both with default guards and with `--no-guards`, and the precondition examples are also checked through `--analyze` for deterministic report output.
+Some examples intentionally fail with analysis, guard, runtime, or strict errors and are checked for the expected phase, line, and diagnostic message by the test suite. The guard examples are tested both with default guards and with `--no-guards`, recovery examples are checked for `[recover]` warnings and strict failures, and the precondition examples are also checked through `--analyze` for deterministic report output.
 
 ## Tests
 
-The `raha_tests` executable contains unit tests for the lexer, parser, analyzer, precondition analysis, guards, and interpreter, plus acceptance tests for all examples. Run everything through CTest with:
+The `raha_tests` executable contains unit tests for the lexer, parser, analyzer, precondition analysis, guards, recovery, and interpreter, plus acceptance tests for all examples. Run everything through CTest with:
 
 ```
 ctest --test-dir build --output-on-failure
