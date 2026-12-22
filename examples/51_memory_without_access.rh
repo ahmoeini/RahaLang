@@ -1,0 +1,2 @@
+h = alloc(32)
+free(h)

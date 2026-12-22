@@ -1,0 +1,5 @@
+accessibleMemory = true
+h = alloc(32)
+x = 10
+p = &x
+p = h

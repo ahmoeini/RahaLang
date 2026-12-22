@@ -1,0 +1,13 @@
+accessibleMemory = true
+function makeAndRelease() {
+    autofree temp = alloc(256)
+    if true {
+        Handle inner = alloc(32)
+        free(inner)
+    }
+    free(temp)
+}
+makeAndRelease()
+autofree outer = alloc(96)
+free(outer)
+print(2)

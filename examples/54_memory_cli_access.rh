@@ -1,0 +1,5 @@
+h = alloc(16)
+free(h)
+autofree a = alloc(8)
+free(a)
+print(5)

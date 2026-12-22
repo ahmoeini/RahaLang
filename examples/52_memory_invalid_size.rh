@@ -1,0 +1,2 @@
+accessibleMemory = true
+h = alloc(0)

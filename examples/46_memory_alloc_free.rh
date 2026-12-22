@@ -1,0 +1,9 @@
+accessibleMemory = true
+Handle explicitHandle = alloc(64)
+inferred = alloc(128)
+function release(Handle h) {
+    free(h)
+}
+release(explicitHandle)
+free(inferred)
+print(len([1, 2, 3]))

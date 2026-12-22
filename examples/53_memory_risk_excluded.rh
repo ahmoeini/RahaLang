@@ -1,0 +1,7 @@
+accessibleMemory = true
+values = [10, 20, 30]
+h = alloc(64)
+free(h)
+autofree y = alloc(32)
+print(values[1])
+free(y)

@@ -1,0 +1,4 @@
+accessibleMemory = true
+h = alloc(1024)
+print(1)
+autofree y = alloc(512)
