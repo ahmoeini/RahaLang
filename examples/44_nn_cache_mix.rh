@@ -1,0 +1,8 @@
+values = [10, 20, 30]
+
+function pick(array arr, int i) {
+    return arr[i]
+}
+
+print(pick(values, 1))
+print(6 / 2)
