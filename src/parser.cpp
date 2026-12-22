@@ -334,14 +334,19 @@ StmtPtr Parser::parseShared() {
     }
     const Token nameTok = advance();
     AssignKind kind;
+    ExprPtr value;
     if (match(TokenKind::ColonEq)) {
         kind = AssignKind::SharedDeclare;
+        value = parseExpr();
     } else if (match(TokenKind::Eq)) {
         kind = AssignKind::SharedAssign;
+        value = parseExpr();
+    } else if (check(TokenKind::Newline) || check(TokenKind::Semicolon) ||
+               check(TokenKind::RBrace) || check(TokenKind::Eof)) {
+        kind = AssignKind::SharedUninitialized;
     } else {
-        error(peek(), "expected '=' or ':=' after variable name in shared");
+        error(peek(), "expected '=', ':=', or end of statement after variable name in shared");
     }
-    ExprPtr value = parseExpr();
     auto target = std::make_unique<VarExpr>();
     target->line = nameTok.line;
     target->col = nameTok.col;

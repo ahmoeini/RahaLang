@@ -12,7 +12,7 @@ namespace raha {
 
 class Analyzer {
 public:
-    void analyze(const Program& program);
+    void analyze(const Program& program, bool deferRecoverable = false);
 
     void validateCliStartTarget(const std::string& name) const;
 
@@ -50,6 +50,7 @@ private:
     using Scopes = std::vector<Scope>;
 
     Scopes scopes_;
+    bool deferRecoverable_ = false;
     bool inFunction_ = false;
     std::vector<StaticType> returnTypes_;
     bool hasBareReturn_ = false;

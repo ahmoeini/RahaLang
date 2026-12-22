@@ -22,9 +22,24 @@ bool isDeclaredCompatible(DeclaredTypeKind declared, const StaticType& rhs) {
     }
     return false;
 }
+
+bool isRecoverableNumericMismatch(DeclaredTypeKind declared, const StaticType& rhs) {
+    if (!isNumericType(rhs)) return false;
+    switch (declared) {
+        case DeclaredTypeKind::Int:
+        case DeclaredTypeKind::UnsignedInt: return rhs.kind == StaticTypeKind::Float;
+        case DeclaredTypeKind::Float:
+            return rhs.kind == StaticTypeKind::Int || rhs.kind == StaticTypeKind::UnsignedInt;
+        case DeclaredTypeKind::Bool:
+        case DeclaredTypeKind::Array:
+        case DeclaredTypeKind::Ptr: return false;
+    }
+    return false;
+}
 }
 
-void Analyzer::analyze(const Program& program) {
+void Analyzer::analyze(const Program& program, bool deferRecoverable) {
+    deferRecoverable_ = deferRecoverable;
     scopes_.clear();
     inFunction_ = false;
     returnTypes_.clear();
@@ -131,6 +146,7 @@ void Analyzer::checkDeclaredCompatible(DeclaredTypeKind declared, const StaticTy
                                        const std::string& context) const {
     if (isUnknownType(rhs)) return;
     if (isDeclaredCompatible(declared, rhs)) return;
+    if (deferRecoverable_ && isRecoverableNumericMismatch(declared, rhs)) return;
     error(line, col, "type mismatch: " + context + " for '" + name + "' has type " +
                          declaredTypeName(declared) + ", but value has type " +
                          staticTypeName(rhs.kind));
@@ -141,6 +157,7 @@ void Analyzer::checkArgumentCompatible(const Param& param, const StaticType& rhs
                                        int line, int col) const {
     if (isUnknownType(rhs)) return;
     if (isDeclaredCompatible(param.type, rhs)) return;
+    if (deferRecoverable_ && isRecoverableNumericMismatch(param.type, rhs)) return;
     error(line, col, "type mismatch: argument " + std::to_string(index) +
                          " for parameter '" + param.name + "' of function '" + functionName +
                          "' has type " + declaredTypeName(param.type) + ", but value has type " +
@@ -159,6 +176,7 @@ void Analyzer::checkFixedCompatible(const VarInfo& info, const StaticType& rhs,
         case DeclaredTypeKind::Array: ok = (rhs.kind == StaticTypeKind::Array); break;
         case DeclaredTypeKind::Ptr: ok = (rhs.kind == StaticTypeKind::Ptr); break;
     }
+    if (!ok && deferRecoverable_ && isRecoverableNumericMismatch(info.lock, rhs)) return;
     if (!ok) {
         error(line, col, "type mismatch: variable '" + name + "' has type " +
                              declaredTypeName(info.lock) + ", is locked, and a value of type " +
@@ -571,6 +589,31 @@ bool Analyzer::analyzeReturn(ReturnStmt& stmt) {
 }
 
 bool Analyzer::analyzeAssign(AssignStmt& stmt) {
+    if (stmt.kind == AssignKind::SharedUninitialized) {
+        auto* targetVar = dynamic_cast<VarExpr*>(stmt.target.get());
+        if (!targetVar) {
+            error(stmt.line, stmt.col, "shared declaration target must be a variable");
+        }
+        const std::string& name = targetVar->name;
+        size_t targetIdx = scopes_.size() - 1;
+        while (targetIdx > 0 && scopes_[targetIdx].kind == ScopeKind::Block) --targetIdx;
+        Scope& target = scopes_[targetIdx];
+        checkBuiltinName(name, stmt.line, stmt.col);
+        auto it = target.symbols.find(name);
+        if (it != target.symbols.end()) {
+            if (it->second.isFunction) {
+                error(stmt.line, stmt.col, "name '" + name + "' is already defined as a function");
+            }
+            error(stmt.line, stmt.col, "redefinition of variable '" + name +
+                                           "' with shared declaration is not allowed in the target scope");
+        }
+        Symbol sym;
+        sym.isFunction = false;
+        sym.var.type = unknownType();
+        target.symbols[name] = std::move(sym);
+        return false;
+    }
+
     StaticType rhs = analyzeExpr(*stmt.value);
 
     if (stmt.kind == AssignKind::SharedAssign || stmt.kind == AssignKind::SharedDeclare) {
@@ -761,6 +804,7 @@ StaticType Analyzer::analyzeDeref(DerefExpr& expr) {
 StaticType Analyzer::analyzeVar(VarExpr& expr) {
     Symbol* sym = lookup(expr.name);
     if (!sym) {
+        if (deferRecoverable_) return unknownType();
         error(expr.line, expr.col, "variable '" + expr.name + "' is not defined");
     }
     if (sym->isFunction) {
