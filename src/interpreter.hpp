@@ -4,6 +4,7 @@
 #include "environment.hpp"
 #include "guard.hpp"
 #include "precondition.hpp"
+#include "recovery.hpp"
 #include "types.hpp"
 
 #include <cstdint>
@@ -18,6 +19,9 @@ namespace raha {
 
 struct InterpreterOptions {
     bool guardsEnabled = true;
+    bool strict = false;
+    std::ostream* warnings = nullptr;
+    std::string sourcePath;
     const std::vector<FunctionPreconditions>* preconditions = nullptr;
 };
 
@@ -37,6 +41,7 @@ private:
     struct Cell {
         Value value;
         bool alive = false;
+        bool initialized = true;
         bool fixed = false;
         DeclaredTypeKind lock = DeclaredTypeKind::Int;
         std::uint64_t generation = 1;
@@ -136,6 +141,7 @@ private:
     std::ostream& out_;
     bool guardsEnabled_ = true;
     GuardChecker guardChecker_;
+    RecoveryPolicy recovery_;
     const std::vector<FunctionPreconditions>* cachedPreconditions_ = nullptr;
     int callDepth_ = 0;
     std::vector<Cell> cells_;
@@ -150,8 +156,9 @@ private:
     PointerStatus pointerStatus(const Value& value) const;
 
     std::uint64_t createCell(const std::string& name, const Value& value, bool fixed,
-                             DeclaredTypeKind lock);
+                             DeclaredTypeKind lock, bool initialized = true);
     Cell& cellForSymbol(const Symbol& sym, int line, int col);
+    Value readCellValue(Cell& cell, int line, int col);
     void declareVariable(const std::shared_ptr<Environment>& env, const std::string& name,
                          const Value& value, bool fixed = false,
                          DeclaredTypeKind lock = DeclaredTypeKind::Int);
@@ -186,7 +193,7 @@ private:
 
     Value convertToDeclared(DeclaredTypeKind type, const Value& value,
                             const std::string& name, int line, int col,
-                            const char* entity = "variable") const;
+                            const char* entity = "variable");
     void assignPlain(const std::shared_ptr<Environment>& env, const std::string& name,
                      const Value& value, int line, int col);
     bool validateArrayOperand(const Value& value, int line, int col, const std::string& op) const;

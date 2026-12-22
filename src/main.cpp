@@ -38,9 +38,10 @@ int main(int argc, char** argv) {
     std::string cliStart;
     bool analyzeOnly = false;
     bool noGuards = false;
+    bool strictMode = false;
     bool hasStart = false;
     const std::string usage =
-        "Usage: raha <file.rh> [--start <name>] [--no-guards] | raha <file.rh> --analyze\n";
+        "Usage: raha <file.rh> [--start <name>] [--no-guards] [--strict] | raha <file.rh> --analyze\n";
     if (argc < 2) {
         std::cerr << usage;
         return 2;
@@ -60,6 +61,12 @@ int main(int argc, char** argv) {
                 return 2;
             }
             noGuards = true;
+        } else if (arg == "--strict") {
+            if (strictMode) {
+                std::cerr << usage;
+                return 2;
+            }
+            strictMode = true;
         } else if (arg == "--start") {
             if (hasStart || i + 1 >= argc || argv[i + 1][0] == '\0' ||
                 (argv[i + 1][0] == '-' && argv[i + 1][1] == '-')) {
@@ -73,7 +80,7 @@ int main(int argc, char** argv) {
             return 2;
         }
     }
-    if (analyzeOnly && (noGuards || hasStart)) {
+    if (analyzeOnly && (noGuards || hasStart || strictMode)) {
         std::cerr << usage;
         return 2;
     }
@@ -89,12 +96,13 @@ int main(int argc, char** argv) {
         raha::Parser parser(std::move(tokens));
         raha::Program program = parser.parseProgram();
         raha::Analyzer analyzer;
-        analyzer.analyze(program);
         if (analyzeOnly) {
+            analyzer.analyze(program);
             raha::PreconditionAnalyzer preconditionAnalyzer;
             std::cout << preconditionAnalyzer.analyze(program);
             return 0;
         }
+        analyzer.analyze(program, true);
         if (!cliStart.empty()) {
             analyzer.validateCliStartTarget(cliStart);
         }
@@ -103,6 +111,9 @@ int main(int argc, char** argv) {
             preconditionAnalyzer.collect(program);
         raha::InterpreterOptions options;
         options.guardsEnabled = !noGuards;
+        options.strict = strictMode;
+        options.warnings = &std::cerr;
+        options.sourcePath = path;
         options.preconditions = &preconditions;
         raha::Interpreter interpreter(std::cout, options);
         interpreter.run(program, cliStart);

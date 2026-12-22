@@ -110,10 +110,11 @@ bool numericLess(const Value& a, const Value& b) {
 }
 
 Interpreter::Interpreter(std::ostream& out, bool guardsEnabled)
-    : Interpreter(out, InterpreterOptions{guardsEnabled, nullptr}) {}
+    : Interpreter(out, InterpreterOptions{guardsEnabled, false, nullptr, {}, nullptr}) {}
 
 Interpreter::Interpreter(std::ostream& out, InterpreterOptions options)
     : out_(out), guardsEnabled_(options.guardsEnabled), guardChecker_(options.guardsEnabled),
+      recovery_(options.strict, options.warnings, std::move(options.sourcePath)),
       cachedPreconditions_(options.preconditions) {}
 
 void Interpreter::fail(int line, int col, const std::string& message) const {
@@ -141,13 +142,14 @@ std::string Interpreter::effectiveStartName(const Program& program,
 }
 
 std::uint64_t Interpreter::createCell(const std::string& name, const Value& value,
-                                      bool fixed, DeclaredTypeKind lock) {
+                                      bool fixed, DeclaredTypeKind lock, bool initialized) {
     if (!freeCells_.empty()) {
         const std::size_t index = freeCells_.back();
         freeCells_.pop_back();
         Cell& cell = cells_[index];
         cell.value = value;
         cell.alive = true;
+        cell.initialized = initialized;
         cell.fixed = fixed;
         cell.lock = lock;
         ++cell.generation;
@@ -157,6 +159,7 @@ std::uint64_t Interpreter::createCell(const std::string& name, const Value& valu
     Cell cell;
     cell.value = value;
     cell.alive = true;
+    cell.initialized = initialized;
     cell.fixed = fixed;
     cell.lock = lock;
     cell.generation = 1;
@@ -188,12 +191,18 @@ Interpreter::Cell& Interpreter::cellForSymbol(const Symbol& sym, int line, int c
     return cell;
 }
 
+Value Interpreter::readCellValue(Cell& cell, int line, int col) {
+    if (!cell.initialized) return recovery_.uninitializedShared(cell.name, line, col);
+    return cell.value;
+}
+
 void Interpreter::releaseEnvironmentCells(Environment& env) {
     for (std::uint64_t id : env.cells) {
         if (id == 0 || id > cells_.size()) continue;
         Cell& cell = cells_[static_cast<size_t>(id - 1)];
         if (cell.alive) {
             cell.alive = false;
+            cell.initialized = true;
             ++cell.generation;
             cell.value = Value(0LL);
             freeCells_.push_back(static_cast<std::size_t>(id - 1));
@@ -208,6 +217,7 @@ void Interpreter::assignCell(Cell& cell, const Value& value, int line, int col) 
     } else {
         cell.value = value;
     }
+    cell.initialized = true;
 }
 
 Interpreter::Cell& Interpreter::derefCell(const Value& pointerValue, int line, int col) {
@@ -910,6 +920,26 @@ Interpreter::Flow Interpreter::executeStmt(Stmt& stmt,
     }
 
     if (auto* s = dynamic_cast<AssignStmt*>(&stmt)) {
+        if (s->kind == AssignKind::SharedUninitialized) {
+            auto* targetVar = dynamic_cast<VarExpr*>(s->target.get());
+            if (!targetVar) {
+                fail(s->line, s->col, "shared declaration target must be a variable");
+            }
+            const std::string& name = targetVar->name;
+            Environment* target = env->sharedTarget();
+            auto it = target->symbols.find(name);
+            if (it != target->symbols.end()) {
+                if (it->second.kind == Symbol::Kind::Function) {
+                    fail(s->line, s->col, "name '" + name + "' is already defined as a function");
+                }
+                fail(s->line, s->col, "redefinition of variable '" + name +
+                                          "' with shared declaration is not allowed in the target scope");
+            }
+            std::uint64_t id = createCell(name, Value(0LL), false, DeclaredTypeKind::Int, false);
+            target->cells.push_back(id);
+            target->symbols[name] = Symbol::makeVariable(id);
+            return Flow{};
+        }
         Value rhs = eval(*s->value, env);
         if (s->kind == AssignKind::SharedAssign || s->kind == AssignKind::SharedDeclare) {
             auto* targetVar = dynamic_cast<VarExpr*>(s->target.get());
@@ -1194,7 +1224,7 @@ long long Interpreter::rangeBound(const Value& value, int line, int col,
 
 Value Interpreter::convertToDeclared(DeclaredTypeKind type, const Value& value,
                                      const std::string& name, int line, int col,
-                                     const char* entity) const {
+                                     const char* entity) {
     switch (type) {
         case DeclaredTypeKind::Int:
             if (value.isInt()) return value;
@@ -1228,6 +1258,10 @@ Value Interpreter::convertToDeclared(DeclaredTypeKind type, const Value& value,
         case DeclaredTypeKind::Ptr:
             if (value.isPtr()) return value;
             break;
+    }
+    Value recovered;
+    if (recovery_.recoverNumericConversion(type, value, recovered, line, col)) {
+        return recovered;
     }
     fail(line, col, "type mismatch: " + std::string(entity) + " '" + name + "' has type " +
                         std::string(declaredTypeName(type)) + ", but value has type " +
@@ -1327,12 +1361,13 @@ Value Interpreter::eval(Expr& expr, const std::shared_ptr<Environment>& env) {
     if (auto* e = dynamic_cast<BoolLitExpr*>(&expr)) return Value(e->value);
     if (auto* e = dynamic_cast<VarExpr*>(&expr)) {
         Symbol* sym = env->find(e->name);
-        if (!sym) fail(e->line, e->col, "variable '" + e->name + "' is not defined");
+        if (!sym) return recovery_.undefinedVariable(e->name, e->line, e->col);
         if (sym->kind == Symbol::Kind::Function) {
             fail(e->line, e->col, "function '" + e->name +
                                       "' is not a first-class value and cannot be used as a value");
         }
-        return cellForSymbol(*sym, e->line, e->col).value;
+        Cell& cell = cellForSymbol(*sym, e->line, e->col);
+        return readCellValue(cell, e->line, e->col);
     }
     if (auto* e = dynamic_cast<ArrayLitExpr*>(&expr)) {
         std::vector<Value> elems;
@@ -1348,8 +1383,7 @@ Value Interpreter::eval(Expr& expr, const std::shared_ptr<Environment>& env) {
     if (auto* e = dynamic_cast<CallExpr*>(&expr)) {
         CallResult r = invokeCall(*e, env);
         if (!r.hasValue) {
-            fail(e->line, e->col, "function '" + e->callee +
-                                      "' does not return a value (empty return or no return)");
+            return recovery_.missingReturnValue(e->callee, e->line, e->col);
         }
         return r.value;
     }
@@ -1386,7 +1420,7 @@ Value Interpreter::evalAddressOf(AddressOfExpr& expr,
 Value Interpreter::evalDeref(DerefExpr& expr, const std::shared_ptr<Environment>& env) {
     Value pointer = eval(*expr.operand, env);
     Cell& cell = derefCell(pointer, expr.line, expr.col);
-    return cell.value;
+    return readCellValue(cell, expr.line, expr.col);
 }
 
 Value Interpreter::evalUnary(UnaryExpr& expr, const std::shared_ptr<Environment>& env) {
