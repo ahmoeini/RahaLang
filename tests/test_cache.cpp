@@ -162,6 +162,9 @@ TEST_CASE(cache_key_changes_with_content_version_thresholds_and_config) {
     inputs.heuristicVersion = 2;
     CHECK(base != raha::computeCacheKey(source, config, inputs));
     inputs = raha::CacheKeyInputs();
+    inputs.nnVersion = 2;
+    CHECK(base != raha::computeCacheKey(source, config, inputs));
+    inputs = raha::CacheKeyInputs();
     inputs.boundaryThreshold = 8;
     CHECK(base != raha::computeCacheKey(source, config, inputs));
     inputs = raha::CacheKeyInputs();
@@ -351,6 +354,13 @@ TEST_CASE(cache_config_version_and_path_handling) {
     }
     inputs = raha::CacheKeyInputs();
     inputs.heuristicVersion = 2;
+    {
+        raha::Program fresh = parseProgram(source);
+        CHECK(raha::readCache(path, source, config, fresh, inputs).status ==
+              raha::CacheStatus::Miss);
+    }
+    inputs = raha::CacheKeyInputs();
+    inputs.nnVersion = 2;
     {
         raha::Program fresh = parseProgram(source);
         CHECK(raha::readCache(path, source, config, fresh, inputs).status ==
@@ -677,4 +687,227 @@ TEST_CASE(cache_structural_errors_are_not_cached) {
     CHECK(!second.cacheHit);
     CHECK(!second.cacheWritten);
     CHECK(!std::filesystem::exists(raha::cacheDirectoryPath(path)));
+}
+
+TEST_CASE(cache_stage8_nn_evaluates_only_high_risk_points_on_hit) {
+    raha_test::TempDirectory directory("cache_nn_scope");
+    const std::string path = directory.file("mix.rh");
+    const std::string source =
+        "values = [10, 20, 30]\n"
+        "\n"
+        "function pick(array arr, int i) {\n"
+        "    return arr[i]\n"
+        "}\n"
+        "\n"
+        "print(pick(values, 1))\n"
+        "print(6 / 2)\n";
+    raha_test::RunOutcome baseline = raha_test::runSource(source);
+    raha_test::expectOutput(baseline, "20\n3\n", __FILE__, __LINE__);
+
+    raha_test::CachedRunResult first = raha_test::runSourceWithCache(path, source);
+    raha_test::expectOutput(first.run, "20\n3\n", __FILE__, __LINE__);
+    CHECK(first.cacheStatus == raha::CacheStatus::Miss);
+    CHECK(!first.cacheHit);
+    CHECK(first.cacheWritten);
+    CHECK_EQ(first.risk.nnEvaluated, 3);
+    CHECK_EQ(first.risk.nnSkippedCached, 0);
+    CHECK_EQ(first.risk.fallbackCount, 0);
+    CHECK_CONTAINS(first.risk.report, "risk=7 (boundary)");
+    CHECK_CONTAINS(first.risk.report, "risk=3 (low)");
+    CHECK_CONTAINS(first.risk.report, "risk=1 (low)");
+
+    raha_test::CachedRunResult second = raha_test::runSourceWithCache(path, source);
+    raha_test::expectOutput(second.run, "20\n3\n", __FILE__, __LINE__);
+    CHECK(second.cacheStatus == raha::CacheStatus::Hit);
+    CHECK(second.cacheHit);
+    CHECK(!second.cacheWritten);
+    CHECK_EQ(second.risk.nnEvaluated, 1);
+    CHECK_EQ(second.risk.nnSkippedCached, 2);
+    CHECK_EQ(second.risk.fallbackCount, 0);
+    CHECK_EQ(second.run.output, baseline.output);
+    CHECK_EQ(second.run.warnings, baseline.warnings);
+
+    raha_test::CachedRunResult noCache =
+        raha_test::runSourceWithCache(path, source, true, false, {}, true);
+    raha_test::expectOutput(noCache.run, "20\n3\n", __FILE__, __LINE__);
+    CHECK(!noCache.cacheHit);
+    CHECK(!noCache.cacheWritten);
+    CHECK_EQ(noCache.risk.nnEvaluated, 3);
+    CHECK_EQ(noCache.risk.nnSkippedCached, 0);
+    CHECK_EQ(noCache.risk.fallbackCount, 0);
+
+    const std::string changedSource = source + "print(1 + 1)\n";
+    raha_test::CachedRunResult changed =
+        raha_test::runSourceWithCache(path, changedSource);
+    raha_test::expectOutput(changed.run, "20\n3\n2\n", __FILE__, __LINE__);
+    CHECK(changed.cacheStatus == raha::CacheStatus::Miss);
+    CHECK(!changed.cacheHit);
+    CHECK(changed.cacheWritten);
+    CHECK_EQ(changed.risk.nnEvaluated, 3);
+    CHECK_EQ(changed.risk.nnSkippedCached, 0);
+
+    raha_test::CachedRunResult changedAgain =
+        raha_test::runSourceWithCache(path, changedSource);
+    raha_test::expectOutput(changedAgain.run, "20\n3\n2\n", __FILE__, __LINE__);
+    CHECK(changedAgain.cacheStatus == raha::CacheStatus::Hit);
+    CHECK_EQ(changedAgain.risk.nnEvaluated, 1);
+    CHECK_EQ(changedAgain.risk.nnSkippedCached, 2);
+
+    const std::string cacheFile = cacheFileFor(path, changedSource, raha::CacheConfig());
+    std::string bytes = readBytes(cacheFile);
+    CHECK(!bytes.empty());
+    if (!bytes.empty()) {
+        bytes.back() = static_cast<char>(bytes.back() ^ 0x27);
+        writeBytes(cacheFile, bytes);
+    }
+    raha_test::CachedRunResult corrupt =
+        raha_test::runSourceWithCache(path, changedSource);
+    raha_test::expectOutput(corrupt.run, "20\n3\n2\n", __FILE__, __LINE__);
+    CHECK(corrupt.cacheStatus == raha::CacheStatus::Invalid);
+    CHECK(!corrupt.cacheHit);
+    CHECK(corrupt.cacheWritten);
+    CHECK_EQ(corrupt.risk.nnEvaluated, 3);
+    CHECK_EQ(corrupt.risk.nnSkippedCached, 0);
+
+    raha_test::CachedRunResult repaired =
+        raha_test::runSourceWithCache(path, changedSource);
+    raha_test::expectOutput(repaired.run, "20\n3\n2\n", __FILE__, __LINE__);
+    CHECK(repaired.cacheStatus == raha::CacheStatus::Hit);
+    CHECK_EQ(repaired.risk.nnEvaluated, 1);
+    CHECK_EQ(repaired.risk.nnSkippedCached, 2);
+}
+
+TEST_CASE(cache_stage8_nn_fallback_is_not_cached) {
+    raha_test::TempDirectory directory("cache_nn_fallback");
+    const std::string path = directory.file("fallback.rh");
+    const std::string source =
+        "values = [10, 20, 30]\n"
+        "\n"
+        "function pick(array arr, int i) {\n"
+        "    return arr[i]\n"
+        "}\n"
+        "\n"
+        "print(pick(values, 1))\n"
+        "print(6 / 2)\n";
+    raha::RiskNnWeights invalid = raha::embeddedRiskNnWeights();
+    invalid.outputBias = std::numeric_limits<double>::infinity();
+
+    raha_test::CachedRunResult fallbackMiss =
+        raha_test::runSourceWithCache(path, source, true, false, {}, false,
+                                      raha::CacheKeyInputs(), &invalid);
+    raha_test::expectOutputOnly(fallbackMiss.run, "20\n3\n", __FILE__, __LINE__);
+    CHECK(fallbackMiss.cacheStatus == raha::CacheStatus::Miss);
+    CHECK(!fallbackMiss.cacheHit);
+    CHECK(!fallbackMiss.cacheWritten);
+    CHECK_EQ(fallbackMiss.risk.nnEvaluated, 0);
+    CHECK_EQ(fallbackMiss.risk.nnSkippedCached, 0);
+    CHECK_EQ(fallbackMiss.risk.fallbackCount, 1);
+    CHECK_CONTAINS(fallbackMiss.run.warnings, "[nn-fallback] line 0:");
+    CHECK_CONTAINS(fallbackMiss.run.warnings, "heuristic used");
+    CHECK(!std::filesystem::exists(raha::cacheDirectoryPath(path)));
+
+    raha_test::CachedRunResult validFirst = raha_test::runSourceWithCache(path, source);
+    raha_test::expectOutput(validFirst.run, "20\n3\n", __FILE__, __LINE__);
+    CHECK(validFirst.cacheStatus == raha::CacheStatus::Miss);
+    CHECK(validFirst.cacheWritten);
+    CHECK_EQ(validFirst.risk.nnEvaluated, 3);
+    const std::string cacheFile = cacheFileFor(path, source, raha::CacheConfig());
+    const std::string validBytes = readBytes(cacheFile);
+    CHECK(!validBytes.empty());
+
+    raha_test::CachedRunResult fallbackHit =
+        raha_test::runSourceWithCache(path, source, true, false, {}, false,
+                                      raha::CacheKeyInputs(), &invalid);
+    raha_test::expectOutputOnly(fallbackHit.run, "20\n3\n", __FILE__, __LINE__);
+    CHECK(fallbackHit.cacheStatus == raha::CacheStatus::Hit);
+    CHECK(fallbackHit.cacheHit);
+    CHECK(!fallbackHit.cacheWritten);
+    CHECK_EQ(fallbackHit.risk.nnEvaluated, 0);
+    CHECK_EQ(fallbackHit.risk.fallbackCount, 1);
+    CHECK_CONTAINS(fallbackHit.run.warnings, "[nn-fallback] line 0:");
+    CHECK_CONTAINS(fallbackHit.run.warnings, "heuristic used");
+    CHECK_EQ(readBytes(cacheFile), validBytes);
+
+    raha_test::CachedRunResult validAgain = raha_test::runSourceWithCache(path, source);
+    raha_test::expectOutput(validAgain.run, "20\n3\n", __FILE__, __LINE__);
+    CHECK(validAgain.cacheStatus == raha::CacheStatus::Hit);
+    CHECK_EQ(validAgain.risk.nnEvaluated, 1);
+    CHECK_EQ(validAgain.risk.nnSkippedCached, 2);
+    CHECK_EQ(readBytes(cacheFile), validBytes);
+}
+
+TEST_CASE(cache_stage8_nn_fatal_error_repeats) {
+    raha_test::TempDirectory directory("cache_nn_fatal");
+    const std::string path = directory.file("fatal.rh");
+    const std::string source =
+        "values = [1, 2]\n"
+        "index = 5\n"
+        "print(values[index])\n";
+    raha_test::CachedRunResult first = raha_test::runSourceWithCache(path, source);
+    raha_test::expectError(first.run, raha::ErrorPhase::Guard, 3,
+                           "array index guard", __FILE__, __LINE__);
+    CHECK(first.cacheStatus == raha::CacheStatus::Miss);
+    CHECK(first.cacheWritten);
+    CHECK_EQ(first.risk.nnEvaluated, 1);
+    CHECK_EQ(first.risk.fallbackCount, 0);
+    CHECK_CONTAINS(first.risk.report, "risk=7 (boundary)");
+
+    raha_test::CachedRunResult second = raha_test::runSourceWithCache(path, source);
+    raha_test::expectError(second.run, raha::ErrorPhase::Guard, 3,
+                           "array index guard", __FILE__, __LINE__);
+    CHECK(second.cacheStatus == raha::CacheStatus::Hit);
+    CHECK(second.cacheHit);
+    CHECK(!second.cacheWritten);
+    CHECK_EQ(second.risk.nnEvaluated, 1);
+    CHECK_EQ(second.run.message, first.run.message);
+    CHECK_EQ(second.run.line, first.run.line);
+    CHECK_EQ(second.run.output, first.run.output);
+}
+
+TEST_CASE(cache_stage8_tampered_risk_records_are_rejected) {
+    raha_test::TempDirectory directory("cache_risk_tamper");
+    const std::string path = directory.file("tamper.rh");
+    const std::string source =
+        "values = [10, 20, 30]\n"
+        "print(values[1])\n";
+    raha::Program program = parseProgram(source);
+    PreparedAnalysis prepared = prepareAnalysis(program, true);
+    CHECK(prepared.analysis.riskPoints.size() == 1);
+    if (prepared.analysis.riskPoints.empty()) return;
+    raha::CacheConfig config;
+
+    raha::CachedAnalysis changedFinal = prepared.analysis;
+    changedFinal.riskPoints[0].finalScore =
+        changedFinal.riskPoints[0].finalScore == 1 ? 2 : 1;
+    CHECK(raha::writeCache(path, source, config, changedFinal));
+    {
+        raha::Program fresh = parseProgram(source);
+        CHECK(raha::readCache(path, source, config, fresh).status ==
+              raha::CacheStatus::Invalid);
+    }
+
+    raha::CachedAnalysis changedFeatures = prepared.analysis;
+    changedFeatures.riskPoints[0].features.values[raha::kRiskFeatureFromInput] = 2;
+    CHECK(raha::writeCache(path, source, config, changedFeatures));
+    {
+        raha::Program fresh = parseProgram(source);
+        CHECK(raha::readCache(path, source, config, fresh).status ==
+              raha::CacheStatus::Invalid);
+    }
+
+    raha::CachedAnalysis changedReport = prepared.analysis;
+    changedReport.riskReport += "tampered\n";
+    CHECK(raha::writeCache(path, source, config, changedReport));
+    {
+        raha::Program fresh = parseProgram(source);
+        CHECK(raha::readCache(path, source, config, fresh).status ==
+              raha::CacheStatus::Invalid);
+    }
+
+    CHECK(raha::writeCache(path, source, config, prepared.analysis));
+    {
+        raha::Program fresh = parseProgram(source);
+        CHECK(raha::readCache(path, source, config, fresh).status ==
+              raha::CacheStatus::Hit);
+    }
 }

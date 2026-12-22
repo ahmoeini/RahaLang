@@ -161,6 +161,45 @@ inline RunOutcome riskSource(const std::string& source) {
     return result;
 }
 
+struct DetailedRiskOutcome {
+    RunOutcome run;
+    raha::RiskAnalysisResult analysis;
+};
+
+inline DetailedRiskOutcome runRiskDetailed(
+    const std::string& source, raha::RiskDebugMode debug = raha::RiskDebugMode::None,
+    const raha::RiskNnWeights* weights = nullptr) {
+    DetailedRiskOutcome result;
+    std::ostringstream warnings;
+    try {
+        raha::Lexer lexer(source);
+        std::vector<raha::Token> tokens = lexer.tokenize();
+        raha::Parser parser(std::move(tokens));
+        raha::Program program = parser.parseProgram();
+        raha::Analyzer analyzer;
+        analyzer.analyze(program, true);
+        raha::PreconditionAnalyzer preconditionAnalyzer;
+        const std::vector<raha::FunctionPreconditions> preconditions =
+            preconditionAnalyzer.collect(program);
+        raha::RiskAnalysisOptions options;
+        options.debug = debug;
+        options.weights = weights;
+        options.warnings = &warnings;
+        raha::RiskAnalyzer riskAnalyzer;
+        result.analysis = riskAnalyzer.analyzeDetailed(program, preconditions, options);
+        result.run.output = result.analysis.report;
+        result.run.ok = true;
+    } catch (const raha::RahaError& error) {
+        result.run.hasError = true;
+        result.run.phase = error.phase();
+        result.run.line = error.line();
+        result.run.col = error.col();
+        result.run.message = error.message();
+    }
+    result.run.warnings = warnings.str();
+    return result;
+}
+
 struct CachedRunResult {
     RunOutcome run;
     raha::CacheStatus cacheStatus = raha::CacheStatus::Miss;
@@ -195,7 +234,8 @@ struct TempDirectory {
 inline CachedRunResult runSourceWithCache(
     const std::string& sourcePath, const std::string& source, bool guardsEnabled = true,
     bool strict = false, const std::string& cliStart = {}, bool noCache = false,
-    const raha::CacheKeyInputs& keyInputs = raha::CacheKeyInputs()) {
+    const raha::CacheKeyInputs& keyInputs = raha::CacheKeyInputs(),
+    const raha::RiskNnWeights* riskWeights = nullptr) {
     CachedRunResult result;
     std::ostringstream warnings;
     try {
@@ -208,6 +248,9 @@ inline CachedRunResult runSourceWithCache(
         config.strict = strict;
         config.startName = cliStart;
         std::vector<raha::FunctionPreconditions> preconditions;
+        raha::RiskAnalysisOptions riskOptions;
+        riskOptions.warnings = &warnings;
+        riskOptions.weights = riskWeights;
         raha::RiskAnalyzer riskAnalyzer;
         if (!noCache) {
             raha::CacheLoadResult loaded =
@@ -216,7 +259,7 @@ inline CachedRunResult runSourceWithCache(
             if (loaded.status == raha::CacheStatus::Hit) {
                 preconditions = loaded.analysis.preconditions;
                 result.risk = riskAnalyzer.analyzeWithCached(
-                    program, preconditions, loaded.analysis.riskPoints);
+                    program, preconditions, loaded.analysis.riskPoints, riskOptions);
                 if (result.risk.cacheConsistent) {
                     result.cacheHit = true;
                 } else {
@@ -232,10 +275,10 @@ inline CachedRunResult runSourceWithCache(
             if (!cliStart.empty()) analyzer.validateCliStartTarget(cliStart);
             raha::PreconditionAnalyzer preconditionAnalyzer;
             preconditions = preconditionAnalyzer.collect(program);
-            result.risk = riskAnalyzer.analyzeDetailed(program, preconditions);
-            if (!noCache) {
-                raha::CachedAnalysis analysis =
-                    raha::buildCachedAnalysis(program, preconditions, result.risk, guardsEnabled);
+            result.risk = riskAnalyzer.analyzeDetailed(program, preconditions, riskOptions);
+            if (!noCache && result.risk.fallbackCount == 0) {
+                raha::CachedAnalysis analysis = raha::buildCachedAnalysis(
+                    program, preconditions, result.risk, guardsEnabled);
                 result.cacheWritten =
                     raha::writeCache(sourcePath, source, config, analysis, keyInputs);
             }

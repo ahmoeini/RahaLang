@@ -677,6 +677,96 @@ TEST_CASE(examples_stage7_cache_acceptance) {
     CHECK_EQ(fatalSecond.run.line, fatalFirst.run.line);
 }
 
+TEST_CASE(examples_stage8_nn_acceptance) {
+    const std::string source = readExampleSource("44_nn_cache_mix.rh");
+    CHECK(!source.empty());
+    raha_test::RunOutcome baseline = runFile("44_nn_cache_mix.rh");
+    raha_test::expectOutput(baseline, "20\n3\n", __FILE__, __LINE__);
+
+    raha_test::TempDirectory directory("example44_nn_cache");
+    const std::string path = directory.file("44_nn_cache_mix.rh");
+    raha_test::CachedRunResult first = raha_test::runSourceWithCache(path, source);
+    raha_test::expectOutput(first.run, "20\n3\n", __FILE__, __LINE__);
+    CHECK(first.cacheStatus == raha::CacheStatus::Miss);
+    CHECK(!first.cacheHit);
+    CHECK(first.cacheWritten);
+    CHECK_EQ(first.risk.nnEvaluated, 3);
+    CHECK_EQ(first.risk.nnSkippedCached, 0);
+    CHECK_EQ(first.risk.fallbackCount, 0);
+    CHECK_CONTAINS(first.risk.report, "risk=7 (boundary)");
+    CHECK_CONTAINS(first.risk.report, "risk=3 (low)");
+
+    raha_test::CachedRunResult second = raha_test::runSourceWithCache(path, source);
+    raha_test::expectOutput(second.run, "20\n3\n", __FILE__, __LINE__);
+    CHECK(second.cacheStatus == raha::CacheStatus::Hit);
+    CHECK(second.cacheHit);
+    CHECK(!second.cacheWritten);
+    CHECK_EQ(second.risk.nnEvaluated, 1);
+    CHECK_EQ(second.risk.nnSkippedCached, 2);
+    CHECK_EQ(second.risk.fallbackCount, 0);
+    CHECK_EQ(second.run.output, baseline.output);
+    CHECK_EQ(second.run.warnings, baseline.warnings);
+
+    raha_test::CachedRunResult noCache =
+        raha_test::runSourceWithCache(path, source, true, false, {}, true);
+    raha_test::expectOutput(noCache.run, "20\n3\n", __FILE__, __LINE__);
+    CHECK(!noCache.cacheHit);
+    CHECK(!noCache.cacheWritten);
+    CHECK_EQ(noCache.risk.nnEvaluated, 3);
+    CHECK_EQ(noCache.risk.nnSkippedCached, 0);
+
+    raha_test::DetailedRiskOutcome normal =
+        raha_test::runRiskDetailed(source, raha::RiskDebugMode::None);
+    CHECK(normal.run.ok);
+    CHECK(normal.run.warnings.empty());
+    CHECK_CONTAINS(normal.run.output, "risk=7 (boundary)");
+    raha_test::DetailedRiskOutcome nn =
+        raha_test::runRiskDetailed(source, raha::RiskDebugMode::Nn);
+    CHECK(nn.run.ok);
+    CHECK_CONTAINS(nn.run.output, "nn=7 (boundary)");
+    CHECK(nn.run.output.find("risk=") == std::string::npos);
+    raha_test::DetailedRiskOutcome heuristic =
+        raha_test::runRiskDetailed(source, raha::RiskDebugMode::Heuristic);
+    CHECK(heuristic.run.ok);
+    CHECK_CONTAINS(heuristic.run.output, "heuristic=7 (boundary)");
+    CHECK(heuristic.run.output.find("risk=") == std::string::npos);
+    raha_test::DetailedRiskOutcome both =
+        raha_test::runRiskDetailed(source, raha::RiskDebugMode::Both);
+    CHECK(both.run.ok);
+    CHECK_CONTAINS(both.run.output, "risk=7 (boundary)");
+    CHECK_CONTAINS(both.run.output, "heuristic=7 (boundary)");
+    CHECK_CONTAINS(both.run.output, "nn=7 (boundary)");
+    CHECK_EQ(both.run.output,
+             raha_test::runRiskDetailed(source, raha::RiskDebugMode::Both).run.output);
+
+    const std::string fatal = readExampleSource("45_nn_fatal_oob.rh");
+    CHECK(!fatal.empty());
+    raha_test::RunOutcome fatalBaseline = runFile("45_nn_fatal_oob.rh");
+    raha_test::expectError(fatalBaseline, raha::ErrorPhase::Guard, 3,
+                           "array index guard", __FILE__, __LINE__);
+    raha_test::TempDirectory fatalDirectory("example45_nn_fatal");
+    const std::string fatalPath = fatalDirectory.file("45_nn_fatal_oob.rh");
+    raha_test::CachedRunResult fatalFirst =
+        raha_test::runSourceWithCache(fatalPath, fatal);
+    raha_test::expectError(fatalFirst.run, raha::ErrorPhase::Guard, 3,
+                           "array index guard", __FILE__, __LINE__);
+    CHECK(fatalFirst.cacheStatus == raha::CacheStatus::Miss);
+    CHECK(fatalFirst.cacheWritten);
+    CHECK_EQ(fatalFirst.risk.nnEvaluated, 1);
+    CHECK_CONTAINS(fatalFirst.risk.report, "risk=7 (boundary)");
+    raha_test::CachedRunResult fatalSecond =
+        raha_test::runSourceWithCache(fatalPath, fatal);
+    raha_test::expectError(fatalSecond.run, raha::ErrorPhase::Guard, 3,
+                           "array index guard", __FILE__, __LINE__);
+    CHECK(fatalSecond.cacheStatus == raha::CacheStatus::Hit);
+    CHECK(fatalSecond.cacheHit);
+    CHECK(!fatalSecond.cacheWritten);
+    CHECK_EQ(fatalSecond.risk.nnEvaluated, 1);
+    CHECK_EQ(fatalSecond.run.message, fatalFirst.run.message);
+    CHECK_EQ(fatalSecond.run.line, fatalFirst.run.line);
+    CHECK_EQ(fatalSecond.run.output, fatalFirst.run.output);
+}
+
 TEST_CASE(examples_directory_contains_all_files) {
     const char* names[] = {
         "01_while.rh", "02_factorial.rh", "03_array_forof.rh", "04_if_else_braces.rh",
@@ -694,7 +784,8 @@ TEST_CASE(examples_directory_contains_all_files) {
         "32_recover_shared.rh", "33_recover_strict.rh", "34_recover_fatal_guard.rh",
         "35_recover_healthy.rh", "36_risk_array_input.rh", "37_risk_array_constant.rh",
         "38_risk_division_input.rh", "39_risk_deref_input.rh", "40_risk_goto.rh",
-        "41_risk_none.rh", "42_cache_healthy.rh", "43_cache_fatal_oob.rh"};
+        "41_risk_none.rh", "42_cache_healthy.rh", "43_cache_fatal_oob.rh",
+        "44_nn_cache_mix.rh", "45_nn_fatal_oob.rh"};
     for (const char* name : names) {
         std::ifstream in(examplesDir() + "/" + name, std::ios::binary);
         if (!in) {

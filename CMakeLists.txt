@@ -14,6 +14,7 @@ add_library(raha_core STATIC
     src/precondition.cpp
     src/guard.cpp
     src/recovery.cpp
+    src/risk_nn.cpp
     src/risk.cpp
     src/cache.cpp
     src/environment.cpp
@@ -39,6 +40,7 @@ add_executable(raha_tests
     tests/test_guard.cpp
     tests/test_recovery.cpp
     tests/test_risk.cpp
+    tests/test_risk_nn.cpp
     tests/test_cache.cpp
     tests/test_interpreter.cpp
     tests/test_examples.cpp
