@@ -9,6 +9,7 @@ const char* phaseName(ErrorPhase phase) {
         case ErrorPhase::Syntax: return "syntax";
         case ErrorPhase::Analyze: return "analysis";
         case ErrorPhase::Runtime: return "runtime";
+        case ErrorPhase::Guard: return "guard";
     }
     return "?";
 }
