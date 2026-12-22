@@ -1,6 +1,7 @@
 #pragma once
 
 #include "analyzer.hpp"
+#include "cache.hpp"
 #include "diagnostic.hpp"
 #include "interpreter.hpp"
 #include "lexer.hpp"
@@ -9,6 +10,7 @@
 #include "risk.hpp"
 
 #include <exception>
+#include <filesystem>
 #include <iostream>
 #include <sstream>
 #include <string>
@@ -156,6 +158,107 @@ inline RunOutcome riskSource(const std::string& source) {
         result.col = error.col();
         result.message = error.message();
     }
+    return result;
+}
+
+struct CachedRunResult {
+    RunOutcome run;
+    raha::CacheStatus cacheStatus = raha::CacheStatus::Miss;
+    bool cacheHit = false;
+    bool cacheWritten = false;
+    raha::RiskAnalysisResult risk;
+};
+
+struct TempDirectory {
+    std::filesystem::path path;
+
+    explicit TempDirectory(const std::string& name) {
+        path = std::filesystem::temp_directory_path() / ("raha_test_" + name);
+        std::error_code ec;
+        std::filesystem::remove_all(path, ec);
+        std::filesystem::create_directories(path, ec);
+    }
+
+    TempDirectory(const TempDirectory&) = delete;
+    TempDirectory& operator=(const TempDirectory&) = delete;
+
+    ~TempDirectory() {
+        std::error_code ec;
+        std::filesystem::remove_all(path, ec);
+    }
+
+    std::string file(const std::string& name) const {
+        return (path / name).string();
+    }
+};
+
+inline CachedRunResult runSourceWithCache(
+    const std::string& sourcePath, const std::string& source, bool guardsEnabled = true,
+    bool strict = false, const std::string& cliStart = {}, bool noCache = false,
+    const raha::CacheKeyInputs& keyInputs = raha::CacheKeyInputs()) {
+    CachedRunResult result;
+    std::ostringstream warnings;
+    try {
+        raha::Lexer lexer(source);
+        std::vector<raha::Token> tokens = lexer.tokenize();
+        raha::Parser parser(std::move(tokens));
+        raha::Program program = parser.parseProgram();
+        raha::CacheConfig config;
+        config.guardsEnabled = guardsEnabled;
+        config.strict = strict;
+        config.startName = cliStart;
+        std::vector<raha::FunctionPreconditions> preconditions;
+        raha::RiskAnalyzer riskAnalyzer;
+        if (!noCache) {
+            raha::CacheLoadResult loaded =
+                raha::readCache(sourcePath, source, config, program, keyInputs);
+            result.cacheStatus = loaded.status;
+            if (loaded.status == raha::CacheStatus::Hit) {
+                preconditions = loaded.analysis.preconditions;
+                result.risk = riskAnalyzer.analyzeWithCached(
+                    program, preconditions, loaded.analysis.riskPoints);
+                if (result.risk.cacheConsistent) {
+                    result.cacheHit = true;
+                } else {
+                    result.cacheStatus = raha::CacheStatus::Invalid;
+                    preconditions.clear();
+                    result.risk = raha::RiskAnalysisResult();
+                }
+            }
+        }
+        if (!result.cacheHit) {
+            raha::Analyzer analyzer;
+            analyzer.analyze(program, true);
+            if (!cliStart.empty()) analyzer.validateCliStartTarget(cliStart);
+            raha::PreconditionAnalyzer preconditionAnalyzer;
+            preconditions = preconditionAnalyzer.collect(program);
+            result.risk = riskAnalyzer.analyzeDetailed(program, preconditions);
+            if (!noCache) {
+                raha::CachedAnalysis analysis =
+                    raha::buildCachedAnalysis(program, preconditions, result.risk, guardsEnabled);
+                result.cacheWritten =
+                    raha::writeCache(sourcePath, source, config, analysis, keyInputs);
+            }
+        }
+        std::ostringstream out;
+        raha::InterpreterOptions options;
+        options.guardsEnabled = guardsEnabled;
+        options.strict = strict;
+        options.warnings = &warnings;
+        options.sourcePath = sourcePath;
+        options.preconditions = &preconditions;
+        raha::Interpreter interpreter(out, options);
+        interpreter.run(program, cliStart);
+        result.run.ok = true;
+        result.run.output = out.str();
+    } catch (const raha::RahaError& error) {
+        result.run.hasError = true;
+        result.run.phase = error.phase();
+        result.run.line = error.line();
+        result.run.col = error.col();
+        result.run.message = error.message();
+    }
+    result.run.warnings = warnings.str();
     return result;
 }
 

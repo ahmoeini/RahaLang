@@ -15,6 +15,7 @@ add_library(raha_core STATIC
     src/guard.cpp
     src/recovery.cpp
     src/risk.cpp
+    src/cache.cpp
     src/environment.cpp
     src/interpreter.cpp
 )
@@ -38,6 +39,7 @@ add_executable(raha_tests
     tests/test_guard.cpp
     tests/test_recovery.cpp
     tests/test_risk.cpp
+    tests/test_cache.cpp
     tests/test_interpreter.cpp
     tests/test_examples.cpp
 )
@@ -50,3 +52,10 @@ else()
     target_compile_options(raha_tests PRIVATE -Wall -Wextra)
 endif()
 add_test(NAME raha_tests COMMAND raha_tests)
+add_test(NAME raha_cache_cli
+    COMMAND ${CMAKE_COMMAND}
+        -DRAHA_BIN=$<TARGET_FILE:raha>
+        -DEXAMPLES_DIR=${CMAKE_CURRENT_SOURCE_DIR}/examples
+        -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/cache_cli_test
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cache_cli.cmake
+)

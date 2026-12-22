@@ -1,5 +1,6 @@
 #include "test_util.hpp"
 
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -72,6 +73,18 @@ raha_test::RunOutcome runFileRisk(const std::string& name) {
     std::ostringstream ss;
     ss << in.rdbuf();
     return raha_test::riskSource(ss.str());
+}
+
+std::string readExampleSource(const std::string& name) {
+    const std::string path = examplesDir() + "/" + name;
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        raha_test::reportFailure(__FILE__, __LINE__, "cannot read example file: " + path);
+        return {};
+    }
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    return ss.str();
 }
 
 void expectFileOutput(const std::string& name, const std::string& expected,
@@ -517,7 +530,7 @@ TEST_CASE(examples_stage6_risk_runs_over_all_prior_examples) {
         "34_recover_fatal_guard.rh", "35_recover_healthy.rh",
         "36_risk_array_input.rh", "37_risk_array_constant.rh",
         "38_risk_division_input.rh", "39_risk_deref_input.rh", "40_risk_goto.rh",
-        "41_risk_none.rh"};
+        "41_risk_none.rh", "42_cache_healthy.rh", "43_cache_fatal_oob.rh"};
     for (const char* name : validNames) {
         raha_test::RunOutcome first = runFileRisk(name);
         raha_test::RunOutcome second = runFileRisk(name);
@@ -567,6 +580,103 @@ TEST_CASE(examples_stage6_healthy_output_unchanged_by_risk) {
     CHECK_EQ(before.warnings, after.warnings);
 }
 
+TEST_CASE(examples_stage7_cache_acceptance) {
+    const std::string healthy = readExampleSource("42_cache_healthy.rh");
+    CHECK(!healthy.empty());
+    raha_test::RunOutcome baseline = raha_test::runSource(healthy);
+    raha_test::expectOutput(baseline, "20\n5\n", __FILE__, __LINE__);
+    raha_test::TempDirectory directory("example42_cache");
+    const std::string path = directory.file("42_cache_healthy.rh");
+    raha_test::CachedRunResult first = raha_test::runSourceWithCache(path, healthy);
+    raha_test::expectOutput(first.run, "20\n5\n", __FILE__, __LINE__);
+    CHECK(first.cacheStatus == raha::CacheStatus::Miss);
+    CHECK(first.cacheWritten);
+    CHECK(!first.cacheHit);
+    raha_test::CachedRunResult second = raha_test::runSourceWithCache(path, healthy);
+    raha_test::expectOutput(second.run, "20\n5\n", __FILE__, __LINE__);
+    CHECK(second.cacheStatus == raha::CacheStatus::Hit);
+    CHECK(second.cacheHit);
+    CHECK(!second.cacheWritten);
+    CHECK_EQ(second.run.output, baseline.output);
+
+    const std::string changedSource = healthy + "print(1 + 1)\n";
+    raha_test::CachedRunResult changed =
+        raha_test::runSourceWithCache(path, changedSource);
+    raha_test::expectOutput(changed.run, "20\n5\n2\n", __FILE__, __LINE__);
+    CHECK(changed.cacheStatus == raha::CacheStatus::Miss);
+    CHECK(changed.cacheWritten);
+    raha_test::CachedRunResult changedAgain =
+        raha_test::runSourceWithCache(path, changedSource);
+    raha_test::expectOutput(changedAgain.run, "20\n5\n2\n", __FILE__, __LINE__);
+    CHECK(changedAgain.cacheStatus == raha::CacheStatus::Hit);
+
+    raha_test::CachedRunResult noGuards =
+        raha_test::runSourceWithCache(path, changedSource, false);
+    raha_test::expectOutput(noGuards.run, "20\n5\n2\n", __FILE__, __LINE__);
+    CHECK(noGuards.cacheStatus == raha::CacheStatus::Miss);
+    CHECK(noGuards.cacheWritten);
+    raha_test::CachedRunResult noGuardsAgain =
+        raha_test::runSourceWithCache(path, changedSource, false);
+    raha_test::expectOutput(noGuardsAgain.run, "20\n5\n2\n", __FILE__, __LINE__);
+    CHECK(noGuardsAgain.cacheStatus == raha::CacheStatus::Hit);
+
+    raha::CacheConfig config;
+    const std::string cacheFile =
+        raha::cacheFilePath(path, raha::cacheKeyHex(changedSource, config));
+    std::string bytes;
+    {
+        std::ifstream in(cacheFile, std::ios::binary);
+        std::ostringstream ss;
+        ss << in.rdbuf();
+        bytes = ss.str();
+    }
+    CHECK(!bytes.empty());
+    if (!bytes.empty()) {
+        bytes[bytes.size() - 1] = static_cast<char>(bytes.back() ^ 0x41);
+        std::ofstream out(cacheFile, std::ios::binary | std::ios::trunc);
+        out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    }
+    raha_test::CachedRunResult corrupt = raha_test::runSourceWithCache(path, changedSource);
+    raha_test::expectOutput(corrupt.run, "20\n5\n2\n", __FILE__, __LINE__);
+    CHECK(corrupt.cacheStatus == raha::CacheStatus::Invalid);
+    CHECK(!corrupt.cacheHit);
+    CHECK(corrupt.cacheWritten);
+    raha_test::CachedRunResult repairedAgain =
+        raha_test::runSourceWithCache(path, changedSource);
+    CHECK(repairedAgain.cacheStatus == raha::CacheStatus::Hit);
+
+    raha_test::CachedRunResult noCache =
+        raha_test::runSourceWithCache(path, changedSource, true, false, {}, true);
+    raha_test::expectOutput(noCache.run, "20\n5\n2\n", __FILE__, __LINE__);
+    CHECK(!noCache.cacheHit);
+    CHECK(!noCache.cacheWritten);
+    CHECK(raha::clearCache(path));
+    CHECK(!std::filesystem::exists(raha::cacheDirectoryPath(path)));
+
+    const std::string fatal = readExampleSource("43_cache_fatal_oob.rh");
+    CHECK(!fatal.empty());
+    raha_test::RunOutcome fatalBaseline = raha_test::runSource(fatal);
+    raha_test::expectError(fatalBaseline, raha::ErrorPhase::Guard, 2, "array index guard",
+                           __FILE__, __LINE__);
+    raha_test::TempDirectory fatalDirectory("example43_cache");
+    const std::string fatalPath = fatalDirectory.file("43_cache_fatal_oob.rh");
+    raha_test::CachedRunResult fatalFirst =
+        raha_test::runSourceWithCache(fatalPath, fatal);
+    raha_test::expectError(fatalFirst.run, raha::ErrorPhase::Guard, 2, "array index guard",
+                           __FILE__, __LINE__);
+    CHECK(fatalFirst.cacheStatus == raha::CacheStatus::Miss);
+    CHECK(fatalFirst.cacheWritten);
+    raha_test::CachedRunResult fatalSecond =
+        raha_test::runSourceWithCache(fatalPath, fatal);
+    raha_test::expectError(fatalSecond.run, raha::ErrorPhase::Guard, 2,
+                           "array index guard", __FILE__, __LINE__);
+    CHECK(fatalSecond.cacheStatus == raha::CacheStatus::Hit);
+    CHECK(fatalSecond.cacheHit);
+    CHECK(!fatalSecond.cacheWritten);
+    CHECK_EQ(fatalSecond.run.message, fatalFirst.run.message);
+    CHECK_EQ(fatalSecond.run.line, fatalFirst.run.line);
+}
+
 TEST_CASE(examples_directory_contains_all_files) {
     const char* names[] = {
         "01_while.rh", "02_factorial.rh", "03_array_forof.rh", "04_if_else_braces.rh",
@@ -584,7 +694,7 @@ TEST_CASE(examples_directory_contains_all_files) {
         "32_recover_shared.rh", "33_recover_strict.rh", "34_recover_fatal_guard.rh",
         "35_recover_healthy.rh", "36_risk_array_input.rh", "37_risk_array_constant.rh",
         "38_risk_division_input.rh", "39_risk_deref_input.rh", "40_risk_goto.rh",
-        "41_risk_none.rh"};
+        "41_risk_none.rh", "42_cache_healthy.rh", "43_cache_fatal_oob.rh"};
     for (const char* name : names) {
         std::ifstream in(examplesDir() + "/" + name, std::ios::binary);
         if (!in) {
