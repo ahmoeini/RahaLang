@@ -3,11 +3,13 @@ import os
 import random
 import sys
 
-INPUT_COUNT = 13
+INPUT_COUNT = 16
 HIDDEN_COUNT = 16
-SEED = 8017
-EPOCHS = 4000
+SEED = 1
+EPOCHS = 20000
 LEARNING_RATE = 0.01
+
+KIND_FEATURES = [0, 1, 2, 3, 4, 13, 14, 15]
 
 
 def clamp_score(value):
@@ -20,7 +22,7 @@ def clamp_score(value):
 
 def enumerate_features():
     samples = []
-    for kind in range(5):
+    for kind in range(8):
         for from_input in range(2):
             for loop_depth in range(4):
                 in_loop = 1 if loop_depth > 0 else 0
@@ -32,7 +34,7 @@ def enumerate_features():
                             for direct_guard in range(2):
                                 for precondition in range(2):
                                     values = [0] * INPUT_COUNT
-                                    values[kind] = 1
+                                    values[KIND_FEATURES[kind]] = 1
                                     values[5] = from_input
                                     values[6] = in_loop
                                     values[7] = loop_depth
@@ -47,8 +49,8 @@ def enumerate_features():
 
 def teacher_raw(values):
     kind = -1
-    for index in range(5):
-        if values[index] == 1:
+    for index, feature in enumerate(KIND_FEATURES):
+        if values[feature] == 1:
             kind = index
             break
     context = values[7] + values[8]
@@ -64,7 +66,17 @@ def teacher_raw(values):
         else:
             call_adjustment = 0
         return 4 + call_adjustment + context
-    return 3 + context
+    if kind == 4:
+        return 3 + context
+    if kind == 5:
+        base = 4
+    elif kind == 6:
+        base = 3
+    else:
+        base = 5
+    hazard = 1 - 2 * known_safe + 2 * known_unsafe
+    input_adjustment = 2 * values[5]
+    return base + hazard + input_adjustment + context
 
 
 def teacher_score(values):
@@ -113,69 +125,97 @@ def init_zeros():
 
 
 def train():
-    samples = enumerate_features()
-    targets = [float(teacher_raw(v)) for v in samples]
+    raw_samples = enumerate_features()
+    sparse_samples = [
+        ([(i, value) for i, value in enumerate(values) if value], float(teacher_raw(values)))
+        for values in raw_samples
+    ]
     weights = init_weights()
     first_moment = init_zeros()
     second_moment = init_zeros()
     beta1 = 0.9
     beta2 = 0.999
     epsilon = 1e-8
-    count = len(samples)
-    step = 0
+    count = len(raw_samples)
+    hidden = [0.0] * HIDDEN_COUNT
+    iw = weights["iw"]
+    hb = weights["hb"]
+    ow = weights["ow"]
+    first_iw = first_moment["iw"]
+    first_hb = first_moment["hb"]
+    first_ow = first_moment["ow"]
+    second_iw = second_moment["iw"]
+    second_hb = second_moment["hb"]
+    second_ow = second_moment["ow"]
     for epoch in range(1, EPOCHS + 1):
-        grads = init_zeros()
+        grads_iw = [[0.0] * INPUT_COUNT for _ in range(HIDDEN_COUNT)]
+        grads_hb = [0.0] * HIDDEN_COUNT
+        grads_ow = [0.0] * HIDDEN_COUNT
+        grads_ob = 0.0
         loss = 0.0
-        for values, target in zip(samples, targets):
-            hidden, output = forward(values, weights)
+        inv_count_2 = 2.0 / count
+        for pairs, target in sparse_samples:
+            output = weights["ob"]
+            for h in range(HIDDEN_COUNT):
+                row = iw[h]
+                total = hb[h]
+                for i, value in pairs:
+                    total += row[i] * value
+                if total > 0.0:
+                    hidden[h] = total
+                    output += ow[h] * total
+                else:
+                    hidden[h] = 0.0
             error = output - target
             loss += error * error
-            d_output = 2.0 * error / count
-            grads["ob"] += d_output
+            d_output = inv_count_2 * error
+            grads_ob += d_output
             for h in range(HIDDEN_COUNT):
-                grads["ow"][h] += d_output * hidden[h]
-                if hidden[h] <= 0.0:
-                    continue
-                d_hidden = d_output * weights["ow"][h]
-                grads["hb"][h] += d_hidden
-                row = grads["iw"][h]
-                for i in range(INPUT_COUNT):
-                    if values[i]:
-                        row[i] += d_hidden * values[i]
+                hidden_value = hidden[h]
+                if hidden_value > 0.0:
+                    grads_ow[h] += d_output * hidden_value
+                    d_hidden = d_output * ow[h]
+                    grads_hb[h] += d_hidden
+                    row = grads_iw[h]
+                    for i, value in pairs:
+                        row[i] += d_hidden * value
         loss /= count
-        step += 1
-        correction1 = 1.0 - beta1 ** step
-        correction2 = 1.0 - beta2 ** step
+        correction1 = 1.0 - beta1 ** epoch
+        correction2 = 1.0 - beta2 ** epoch
         for h in range(HIDDEN_COUNT):
+            row = iw[h]
+            moment_row = first_iw[h]
+            velocity_row = second_iw[h]
+            grad_row = grads_iw[h]
             for i in range(INPUT_COUNT):
-                g = grads["iw"][h][i]
-                first_moment["iw"][h][i] = beta1 * first_moment["iw"][h][i] + (1.0 - beta1) * g
-                second_moment["iw"][h][i] = beta2 * second_moment["iw"][h][i] + (1.0 - beta2) * g * g
-                m_hat = first_moment["iw"][h][i] / correction1
-                v_hat = second_moment["iw"][h][i] / correction2
-                weights["iw"][h][i] -= LEARNING_RATE * m_hat / (math.sqrt(v_hat) + epsilon)
-            g = grads["hb"][h]
-            first_moment["hb"][h] = beta1 * first_moment["hb"][h] + (1.0 - beta1) * g
-            second_moment["hb"][h] = beta2 * second_moment["hb"][h] + (1.0 - beta2) * g * g
-            m_hat = first_moment["hb"][h] / correction1
-            v_hat = second_moment["hb"][h] / correction2
-            weights["hb"][h] -= LEARNING_RATE * m_hat / (math.sqrt(v_hat) + epsilon)
-            g = grads["ow"][h]
-            first_moment["ow"][h] = beta1 * first_moment["ow"][h] + (1.0 - beta1) * g
-            second_moment["ow"][h] = beta2 * second_moment["ow"][h] + (1.0 - beta2) * g * g
-            m_hat = first_moment["ow"][h] / correction1
-            v_hat = second_moment["ow"][h] / correction2
-            weights["ow"][h] -= LEARNING_RATE * m_hat / (math.sqrt(v_hat) + epsilon)
-        g = grads["ob"]
-        first_moment["ob"] = beta1 * first_moment["ob"] + (1.0 - beta1) * g
-        second_moment["ob"] = beta2 * second_moment["ob"] + (1.0 - beta2) * g * g
-        m_hat = first_moment["ob"] / correction1
-        v_hat = second_moment["ob"] / correction2
-        weights["ob"] -= LEARNING_RATE * m_hat / (math.sqrt(v_hat) + epsilon)
-        if epoch == 1 or epoch % 100 == 0:
+                g = grad_row[i]
+                moment = beta1 * moment_row[i] + 0.1 * g
+                velocity = beta2 * velocity_row[i] + 0.001 * g * g
+                moment_row[i] = moment
+                velocity_row[i] = velocity
+                row[i] -= LEARNING_RATE * (moment / correction1) / (math.sqrt(velocity / correction2) + epsilon)
+            g = grads_hb[h]
+            moment = beta1 * first_hb[h] + 0.1 * g
+            velocity = beta2 * second_hb[h] + 0.001 * g * g
+            first_hb[h] = moment
+            second_hb[h] = velocity
+            hb[h] -= LEARNING_RATE * (moment / correction1) / (math.sqrt(velocity / correction2) + epsilon)
+            g = grads_ow[h]
+            moment = beta1 * first_ow[h] + 0.1 * g
+            velocity = beta2 * second_ow[h] + 0.001 * g * g
+            first_ow[h] = moment
+            second_ow[h] = velocity
+            ow[h] -= LEARNING_RATE * (moment / correction1) / (math.sqrt(velocity / correction2) + epsilon)
+        g = grads_ob
+        moment = beta1 * first_moment["ob"] + 0.1 * g
+        velocity = beta2 * second_moment["ob"] + 0.001 * g * g
+        first_moment["ob"] = moment
+        second_moment["ob"] = velocity
+        weights["ob"] -= LEARNING_RATE * (moment / correction1) / (math.sqrt(velocity / correction2) + epsilon)
+        if epoch == 1 or epoch % 500 == 0:
             mismatches = 0
             max_error = 0.0
-            for values in samples:
+            for values in raw_samples:
                 _, output = forward(values, weights)
                 if predict_score(output) != teacher_score(values):
                     mismatches += 1
