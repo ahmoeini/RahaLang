@@ -42,6 +42,8 @@ private:
     StmtPtr parseLabel();
     StmtPtr parseGoto();
     StmtPtr parseStartPoint();
+    StmtPtr parseAccessibleMemory();
+    StmtPtr parseAutofree();
     StmtPtr parseDerefAssign();
 
     BlockPtr parseBlockAfterHeader(int headerIndent, const std::string& what);

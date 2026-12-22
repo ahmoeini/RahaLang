@@ -8,7 +8,7 @@
 
 namespace raha {
 
-enum class DeclaredTypeKind { Int, UnsignedInt, Float, Bool, Array, Ptr };
+enum class DeclaredTypeKind { Int, UnsignedInt, Float, Bool, Array, Ptr, Handle };
 
 inline const char* declaredTypeName(DeclaredTypeKind kind) {
     switch (kind) {
@@ -18,6 +18,7 @@ inline const char* declaredTypeName(DeclaredTypeKind kind) {
         case DeclaredTypeKind::Bool: return "bool";
         case DeclaredTypeKind::Array: return "array";
         case DeclaredTypeKind::Ptr: return "ptr";
+        case DeclaredTypeKind::Handle: return "Handle";
     }
     return "?";
 }
@@ -32,17 +33,20 @@ struct Param {
     int col = 0;
 };
 
-enum class StaticTypeKind { Unknown, Int, UnsignedInt, Float, Bool, Array, Ptr };
+
+enum class StaticTypeKind { Unknown, Void, Int, UnsignedInt, Float, Bool, Array, Ptr, Handle };
 
 inline const char* staticTypeName(StaticTypeKind kind) {
     switch (kind) {
         case StaticTypeKind::Unknown: return "unknown";
+        case StaticTypeKind::Void: return "void";
         case StaticTypeKind::Int: return "int";
         case StaticTypeKind::UnsignedInt: return "unsigned int";
         case StaticTypeKind::Float: return "float";
         case StaticTypeKind::Bool: return "bool";
         case StaticTypeKind::Array: return "array";
         case StaticTypeKind::Ptr: return "ptr";
+        case StaticTypeKind::Handle: return "handle";
     }
     return "?";
 }
@@ -69,9 +73,14 @@ struct PointerValue {
     std::uint64_t generation = 0;
 };
 
+struct HandleValue {
+    std::uint64_t id = 0;
+};
+
 struct Value {
     using ArrayPtr = std::shared_ptr<ArrayValue>;
-    using Storage = std::variant<long long, unsigned long long, double, bool, ArrayPtr, PointerValue>;
+    using Storage = std::variant<long long, unsigned long long, double, bool, ArrayPtr, PointerValue,
+                                 HandleValue>;
 
     Storage data;
 
@@ -82,6 +91,7 @@ struct Value {
     explicit Value(bool v) : data(v) {}
     explicit Value(ArrayPtr v) : data(std::move(v)) {}
     explicit Value(PointerValue v) : data(v) {}
+    explicit Value(HandleValue v) : data(v) {}
 
     bool isInt() const { return std::holds_alternative<long long>(data); }
     bool isUInt() const { return std::holds_alternative<unsigned long long>(data); }
@@ -89,6 +99,7 @@ struct Value {
     bool isBool() const { return std::holds_alternative<bool>(data); }
     bool isArray() const { return std::holds_alternative<ArrayPtr>(data); }
     bool isPtr() const { return std::holds_alternative<PointerValue>(data); }
+    bool isHandle() const { return std::holds_alternative<HandleValue>(data); }
     bool isInteger() const { return isInt() || isUInt(); }
 
     long long asInt() const { return std::get<long long>(data); }
@@ -97,6 +108,7 @@ struct Value {
     bool asBool() const { return std::get<bool>(data); }
     const ArrayPtr& asArray() const { return std::get<ArrayPtr>(data); }
     const PointerValue& asPtr() const { return std::get<PointerValue>(data); }
+    const HandleValue& asHandle() const { return std::get<HandleValue>(data); }
 };
 
 struct ArrayValue {
@@ -111,6 +123,7 @@ inline const char* valueTypeName(const Value& value) {
     if (value.isBool()) return "bool";
     if (value.isArray()) return "array";
     if (value.isPtr()) return "ptr";
+    if (value.isHandle()) return "handle";
     return "?";
 }
 

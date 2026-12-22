@@ -36,6 +36,9 @@ const char* tokenKindName(TokenKind kind) {
         case TokenKind::KwLabel: return "label";
         case TokenKind::KwPtr: return "ptr";
         case TokenKind::KwStartPoint: return "startPoint";
+        case TokenKind::KwHandle: return "Handle";
+        case TokenKind::KwAccessibleMemory: return "accessibleMemory";
+        case TokenKind::KwAutofree: return "autofree";
         case TokenKind::Plus: return "+";
         case TokenKind::Minus: return "-";
         case TokenKind::Star: return "*";
@@ -127,6 +130,9 @@ bool lookupWord(const std::string& word, TokenKind& kind, std::string& err) {
     if (word == "label") { kind = TokenKind::KwLabel; return true; }
     if (word == "ptr") { kind = TokenKind::KwPtr; return true; }
     if (word == "startPoint") { kind = TokenKind::KwStartPoint; return true; }
+    if (word == "Handle") { kind = TokenKind::KwHandle; return true; }
+    if (word == "accessibleMemory") { kind = TokenKind::KwAccessibleMemory; return true; }
+    if (word == "autofree") { kind = TokenKind::KwAutofree; return true; }
 
     if (word == "struct") { err = "struct is not supported in this stage"; return true; }
     if (word == "enum") {
@@ -146,7 +152,7 @@ bool lookupWord(const std::string& word, TokenKind& kind, std::string& err) {
         return true;
     }
     if (word == "new" || word == "delete" || word == "malloc" || word == "calloc" ||
-        word == "realloc" || word == "free") {
+        word == "realloc") {
         err = "dynamic memory allocation ('" + word + "') is not supported in this stage";
         return true;
     }

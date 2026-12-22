@@ -116,7 +116,7 @@ std::string AssignStmt::dump(int indent) const {
         s += "target:\n";
         s += target->dump(indent + 1);
     }
-    s += value->dump(indent + 1);
+    if (value) s += value->dump(indent + 1);
     return s;
 }
 
@@ -222,6 +222,16 @@ std::string GotoStmt::dump(int indent) const {
 
 std::string StartPointDecl::dump(int indent) const {
     return pad(indent) + "StartPoint \"" + name + "\"" + loc(line) + "\n";
+}
+
+std::string AutofreeDeclStmt::dump(int indent) const {
+    std::string s = pad(indent) + "Autofree " + name + loc(line) + "\n";
+    if (init) s += init->dump(indent + 1);
+    return s;
+}
+
+std::string AccessibleMemoryDecl::dump(int indent) const {
+    return pad(indent) + "AccessibleMemory " + boolStr(value) + loc(line) + "\n";
 }
 
 std::string Program::dump() const {

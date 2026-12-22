@@ -96,11 +96,14 @@ StmtPtr Parser::parseStmt() {
         case TokenKind::KwBool:
         case TokenKind::KwArray:
         case TokenKind::KwPtr:
+        case TokenKind::KwHandle:
             return parseTypedDecl();
         case TokenKind::Ident: return parseIdentStmt();
         case TokenKind::KwLabel: return parseLabel();
         case TokenKind::KwGoto: return parseGoto();
         case TokenKind::KwStartPoint: return parseStartPoint();
+        case TokenKind::KwAccessibleMemory: return parseAccessibleMemory();
+        case TokenKind::KwAutofree: return parseAutofree();
         case TokenKind::Star: return parseDerefAssign();
         case TokenKind::KwElse:
             error(peek(), "else without matching if");
@@ -243,7 +246,7 @@ StmtPtr Parser::parseFunction() {
     auto isTypeKeyword = [](TokenKind k) {
         return k == TokenKind::KwInt || k == TokenKind::KwFloat || k == TokenKind::KwBool ||
                k == TokenKind::KwArray || k == TokenKind::KwFixed || k == TokenKind::KwUnsigned ||
-               k == TokenKind::KwPtr;
+               k == TokenKind::KwPtr || k == TokenKind::KwHandle;
     };
     if (isTypeKeyword(peek().kind)) {
         error(peek(), "function return types are not supported in this stage");
@@ -282,8 +285,10 @@ StmtPtr Parser::parseFunction() {
                     param.type = DeclaredTypeKind::Bool;
                 } else if (match(TokenKind::KwArray)) {
                     param.type = DeclaredTypeKind::Array;
+                } else if (match(TokenKind::KwHandle)) {
+                    param.type = DeclaredTypeKind::Handle;
                 } else {
-                    error(peek(), "invalid type in typed parameter; allowed types: int, unsigned int, float, bool, array, ptr");
+                    error(peek(), "invalid type in typed parameter; allowed types: int, unsigned int, float, bool, array, ptr, Handle");
                 }
             }
             if (!check(TokenKind::Ident)) {
@@ -389,8 +394,10 @@ StmtPtr Parser::parseTypedDecl() {
         type = DeclaredTypeKind::Bool;
     } else if (match(TokenKind::KwArray)) {
         type = DeclaredTypeKind::Array;
+    } else if (match(TokenKind::KwHandle)) {
+        type = DeclaredTypeKind::Handle;
     } else {
-        error(peek(), "invalid type in typed declaration; allowed types: int, unsigned int, float, bool, array, ptr");
+        error(peek(), "invalid type in typed declaration; allowed types: int, unsigned int, float, bool, array, ptr, Handle");
     }
 
     if (!check(TokenKind::Ident)) {
@@ -479,6 +486,43 @@ StmtPtr Parser::parseStartPoint() {
     stmt->line = tok.line;
     stmt->col = tok.col;
     stmt->name = nameTok.lexeme;
+    return stmt;
+}
+
+StmtPtr Parser::parseAccessibleMemory() {
+    const Token tok = advance();
+    expect(TokenKind::Eq, "'=' after accessibleMemory");
+    auto stmt = std::make_unique<AccessibleMemoryDecl>();
+    stmt->line = tok.line;
+    stmt->col = tok.col;
+    if (match(TokenKind::KwTrue)) {
+        stmt->value = true;
+    } else if (match(TokenKind::KwFalse)) {
+        stmt->value = false;
+    } else {
+        error(peek(), "expected 'true' or 'false' after accessibleMemory =");
+    }
+    return stmt;
+}
+
+StmtPtr Parser::parseAutofree() {
+    const Token tok = advance();
+    if (!check(TokenKind::Ident)) {
+        error(peek(), "expected a variable name after autofree");
+    }
+    const Token nameTok = advance();
+    if (check(TokenKind::ColonEq)) {
+        error(peek(), "use '=' in autofree declarations, not ':='");
+    }
+    if (!match(TokenKind::Eq)) {
+        error(peek(), "autofree declarations must have an alloc initializer: autofree <name> = alloc(<size>)");
+    }
+    ExprPtr init = parseExpr();
+    auto stmt = std::make_unique<AutofreeDeclStmt>();
+    stmt->line = tok.line;
+    stmt->col = tok.col;
+    stmt->name = nameTok.lexeme;
+    stmt->init = std::move(init);
     return stmt;
 }
 

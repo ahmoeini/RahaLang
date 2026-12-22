@@ -185,6 +185,17 @@ struct GotoStmt : Stmt {
     std::string dump(int indent = 0) const override;
 };
 
+struct AutofreeDeclStmt : Stmt {
+    std::string name;
+    ExprPtr init;
+    std::string dump(int indent = 0) const override;
+};
+
+struct AccessibleMemoryDecl : Stmt {
+    bool value = true;
+    std::string dump(int indent = 0) const override;
+};
+
 struct StartPointDecl : Stmt {
     std::string name;
     std::string dump(int indent = 0) const override;
