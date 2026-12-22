@@ -424,28 +424,28 @@ print(f(0))
         ErrorPhase::Runtime, 2, "call depth");
 }
 
-TEST_CASE(interpreter_function_without_return_value_errors_in_expression) {
-    EXPECT_ERROR(
+TEST_CASE(interpreter_function_without_return_value_strict_errors_in_expression) {
+    EXPECT_STRICT_ERROR(
         R"(function f() {
     return
 }
 x = f()
 )",
-        ErrorPhase::Runtime, 4, "does not return a value");
+        4, "returned no value");
 
-    EXPECT_ERROR(
+    EXPECT_STRICT_ERROR(
         R"(function f(x) {
     x = x + 1
 }
 print(f(1))
 )",
-        ErrorPhase::Runtime, 4, "does not return a value");
+        4, "returned no value");
 
-    EXPECT_ERROR(
+    EXPECT_STRICT_ERROR(
         R"(function f() { return }
 y = 1 + f()
 )",
-        ErrorPhase::Runtime, 2, "does not return a value");
+        2, "returned no value");
 }
 
 TEST_CASE(interpreter_shared_targets_enclosing_scope) {
@@ -665,14 +665,14 @@ k = u
 )",
         ErrorPhase::Runtime, 6, "outside the int range");
 
-    EXPECT_ERROR(
+    EXPECT_STRICT_ERROR(
         R"(function id(x) {
     return x
 }
 fixed int k = 1
 k = id(2.5)
 )",
-        ErrorPhase::Runtime, 5, "type mismatch");
+        5, "implicit conversion");
 
     EXPECT_ERROR(
         R"(function neg(a) {
@@ -1026,8 +1026,7 @@ print(x)
 )",
         "9\n9\n");
 
-    EXPECT_ERROR("fixed int x = 1\np = &x\n*p = 2.5\n", ErrorPhase::Runtime, 3,
-                 "type mismatch");
+    EXPECT_STRICT_ERROR("fixed int x = 1\np = &x\n*p = 2.5\n", 3, "implicit conversion");
     EXPECT_ERROR_NO_GUARDS(
         R"(function identity(v) {
     return v
@@ -1200,7 +1199,7 @@ print(keep(1))
 }
 
 TEST_CASE(interpreter_stage3_typed_parameter_runtime_checks) {
-    EXPECT_ERROR(
+    EXPECT_STRICT_ERROR(
         R"(function id(v) {
     return v
 }
@@ -1209,7 +1208,7 @@ function need(int x) {
 }
 print(need(id(1.5)))
 )",
-        ErrorPhase::Runtime, 7, "parameter 'x'");
+        7, "implicit conversion");
 
     EXPECT_ERROR(
         R"(function id(v) {
@@ -1222,14 +1221,14 @@ print(need(id(-1)))
 )",
         ErrorPhase::Runtime, 7, "negative value");
 
-    EXPECT_ERROR(
+    EXPECT_STRICT_ERROR(
         R"(function set(fixed int x, v) {
     x = v
     return x
 }
 print(set(1, 1.5))
 )",
-        ErrorPhase::Runtime, 2, "variable 'x'");
+        2, "implicit conversion");
 
     EXPECT_ERROR(
         R"(function id(v) {

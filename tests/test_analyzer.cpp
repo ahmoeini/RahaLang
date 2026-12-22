@@ -52,15 +52,15 @@ TEST_CASE(analyzer_accepts_shared_and_typed_forms) {
 }
 
 TEST_CASE(analyzer_undefined_variable_and_use_before_declare) {
-    EXPECT_ERROR("print(x)\n", ErrorPhase::Analyze, 1, "not defined");
-    EXPECT_ERROR("print(x)\nx = 1\n", ErrorPhase::Analyze, 1, "not defined");
-    EXPECT_ERROR("if true {\n    y := 1\n}\nprint(y)\n", ErrorPhase::Analyze, 4,
-                 "not defined");
+    EXPECT_ANALYZE_ERROR("print(x)\n", ErrorPhase::Analyze, 1, "not defined");
+    EXPECT_ANALYZE_ERROR("print(x)\nx = 1\n", ErrorPhase::Analyze, 1, "not defined");
+    EXPECT_ANALYZE_ERROR("if true {\n    y := 1\n}\nprint(y)\n", ErrorPhase::Analyze, 4,
+                         "not defined");
 }
 
 TEST_CASE(analyzer_conditional_declaration_not_visible_after_if) {
-    EXPECT_ERROR("if true {\n    x := 1\n}\nprint(x)\n", ErrorPhase::Analyze, 4,
-                 "not defined");
+    EXPECT_ANALYZE_ERROR("if true {\n    x := 1\n}\nprint(x)\n", ErrorPhase::Analyze, 4,
+                         "not defined");
 }
 
 TEST_CASE(analyzer_redeclare_with_colon_eq_same_scope) {
@@ -78,14 +78,14 @@ TEST_CASE(analyzer_plain_assignment_declares_or_updates) {
 }
 
 TEST_CASE(analyzer_typed_decl_mismatch) {
-    EXPECT_ERROR("int x = 1.5\n", ErrorPhase::Analyze, 1, "type mismatch");
-    EXPECT_ERROR("float f = 1\n", ErrorPhase::Analyze, 1, "type mismatch");
+    EXPECT_ANALYZE_ERROR("int x = 1.5\n", ErrorPhase::Analyze, 1, "type mismatch");
+    EXPECT_ANALYZE_ERROR("float f = 1\n", ErrorPhase::Analyze, 1, "type mismatch");
     EXPECT_ERROR("bool b = 1\n", ErrorPhase::Analyze, 1, "type mismatch");
     EXPECT_ERROR("bool b = 0\n", ErrorPhase::Analyze, 1, "type mismatch");
     EXPECT_ERROR("array a = 1\n", ErrorPhase::Analyze, 1, "type mismatch");
     EXPECT_ERROR("int x = true\n", ErrorPhase::Analyze, 1, "type mismatch");
     EXPECT_ERROR("float f = true\n", ErrorPhase::Analyze, 1, "type mismatch");
-    EXPECT_ERROR("unsigned int u = 1.5\n", ErrorPhase::Analyze, 1, "type mismatch");
+    EXPECT_ANALYZE_ERROR("unsigned int u = 1.5\n", ErrorPhase::Analyze, 1, "type mismatch");
     EXPECT_ERROR("unsigned int u = false\n", ErrorPhase::Analyze, 1, "type mismatch");
     EXPECT_ERROR("array a = 1.5\n", ErrorPhase::Analyze, 1, "type mismatch");
     EXPECT_OK("unsigned int u = 5\nint i = u\n");
@@ -106,25 +106,25 @@ TEST_CASE(analyzer_fixed_type_lock) {
     EXPECT_OK("fixed bool b = true\nb = false\n");
     EXPECT_OK("fixed array a = [1]\na = [2, 3]\n");
 
-    EXPECT_ERROR("fixed int k = 1\nk = 2.5\n", ErrorPhase::Analyze, 2, "type mismatch");
+    EXPECT_ANALYZE_ERROR("fixed int k = 1\nk = 2.5\n", ErrorPhase::Analyze, 2, "type mismatch");
     EXPECT_ERROR("fixed int k = 1\nk = true\n", ErrorPhase::Analyze, 2, "type mismatch");
     EXPECT_ERROR("fixed int k = 1\nk = [1]\n", ErrorPhase::Analyze, 2, "type mismatch");
-    EXPECT_ERROR("fixed float f = 1.5\nf = 1\n", ErrorPhase::Analyze, 2, "type mismatch");
+    EXPECT_ANALYZE_ERROR("fixed float f = 1.5\nf = 1\n", ErrorPhase::Analyze, 2, "type mismatch");
     EXPECT_ERROR("fixed bool b = true\nb = 1\n", ErrorPhase::Analyze, 2, "type mismatch");
     EXPECT_ERROR("fixed array a = [1]\na = 5\n", ErrorPhase::Analyze, 2, "type mismatch");
 }
 
 TEST_CASE(analyzer_fixed_through_shared_assignment) {
-    EXPECT_ERROR("fixed int k = 1\nif true {\n    shared k = 2.5\n}\n",
-                 ErrorPhase::Analyze, 3, "type mismatch");
+    EXPECT_ANALYZE_ERROR("fixed int k = 1\nif true {\n    shared k = 2.5\n}\n",
+                         ErrorPhase::Analyze, 3, "type mismatch");
 }
 
 TEST_CASE(analyzer_shared_redeclare_and_function_target) {
     EXPECT_ERROR("x = 1\nif true {\n    shared x := 2\n}\n", ErrorPhase::Analyze, 3,
                  "redefinition");
     EXPECT_OK("if true {\n    shared z := 7\n    print(z)\n}\n");
-    EXPECT_ERROR("if true {\n    shared z := 7\n}\nprint(z)\n", ErrorPhase::Analyze, 4,
-                 "not defined");
+    EXPECT_ANALYZE_ERROR("if true {\n    shared z := 7\n}\nprint(z)\n", ErrorPhase::Analyze, 4,
+                         "not defined");
     EXPECT_OK("function f() {\n    shared v := 1\n    if true {\n        shared v = 2\n    }\n    print(v)\n}\nf()\n");
     EXPECT_ERROR("function f() {\n    shared v := 1\n    shared v := 2\n}\n",
                  ErrorPhase::Analyze, 3, "redefinition");
@@ -266,11 +266,11 @@ TEST_CASE(analyzer_iteration_static_checks) {
 
 TEST_CASE(analyzer_return_type_inference_for_typed_decls) {
     EXPECT_OK("float f = 4 / 2\n");
-    EXPECT_ERROR("int i = 4 / 2\n", ErrorPhase::Analyze, 1, "type mismatch");
+    EXPECT_ANALYZE_ERROR("int i = 4 / 2\n", ErrorPhase::Analyze, 1, "type mismatch");
     EXPECT_OK("int n = len([1, 2])\n");
-    EXPECT_ERROR("float f = len([1])\n", ErrorPhase::Analyze, 1, "type mismatch");
+    EXPECT_ANALYZE_ERROR("float f = len([1])\n", ErrorPhase::Analyze, 1, "type mismatch");
     EXPECT_OK("int r = print(1)\n");
-    EXPECT_ERROR("float r = print(1)\n", ErrorPhase::Analyze, 1, "type mismatch");
+    EXPECT_ANALYZE_ERROR("float r = print(1)\n", ErrorPhase::Analyze, 1, "type mismatch");
 }
 
 TEST_CASE(analyzer_function_names_and_shared_function_targets) {
@@ -282,8 +282,8 @@ TEST_CASE(analyzer_function_names_and_shared_function_targets) {
                  4, "cannot assign to function");
     EXPECT_ERROR("function f() {\n    return 1\n}\nshared f := 2\n", ErrorPhase::Analyze,
                  4, "function");
-    EXPECT_ERROR("function f() {\n    shared local := 1\n}\nf()\nprint(local)\n",
-                 ErrorPhase::Analyze, 5, "not defined");
+    EXPECT_ANALYZE_ERROR("function f() {\n    shared local := 1\n}\nf()\nprint(local)\n",
+                         ErrorPhase::Analyze, 5, "not defined");
 }
 
 TEST_CASE(analyzer_return_rules) {
@@ -301,12 +301,12 @@ TEST_CASE(analyzer_loop_var_scope) {
     EXPECT_OK("i = 5\nfor i in [1, 2] {\n    print(i)\n}\nprint(i)\n");
     EXPECT_OK("v = 5\nfor v of [1, 2] {\n    print(v)\n}\nprint(v)\n");
     EXPECT_OK("v = 5\nforeach v in [1, 2] {\n    print(v)\n}\nprint(v)\n");
-    EXPECT_ERROR("for i in 0..3 {\n    print(i)\n}\nprint(i)\n", ErrorPhase::Analyze, 4,
-                 "not defined");
-    EXPECT_ERROR("for v of [1] {\n    print(v)\n}\nprint(v)\n", ErrorPhase::Analyze, 4,
-                 "not defined");
-    EXPECT_ERROR("for j = 0; j < 1; j = j + 1 {\n    print(j)\n}\nprint(j)\n",
-                 ErrorPhase::Analyze, 4, "not defined");
+    EXPECT_ANALYZE_ERROR("for i in 0..3 {\n    print(i)\n}\nprint(i)\n", ErrorPhase::Analyze, 4,
+                         "not defined");
+    EXPECT_ANALYZE_ERROR("for v of [1] {\n    print(v)\n}\nprint(v)\n", ErrorPhase::Analyze, 4,
+                         "not defined");
+    EXPECT_ANALYZE_ERROR("for j = 0; j < 1; j = j + 1 {\n    print(j)\n}\nprint(j)\n",
+                         ErrorPhase::Analyze, 4, "not defined");
 }
 
 TEST_CASE(analyzer_loop_variable_type_checks) {
@@ -439,7 +439,28 @@ TEST_CASE(analyzer_stage3_typed_parameters) {
         "    return x\n"
         "}\n"
         "print(fixedParam(1))\n");
-    EXPECT_ANALYZE_ERROR(
+    {
+        raha_test::RunOutcome r = raha_test::analyzeSource(
+            "function id(v) {\n"
+            "    return v\n"
+            "}\n"
+            "function need(int x) {\n"
+            "    return x\n"
+            "}\n"
+            "print(need(id(1.5)))\n");
+        CHECK(r.ok);
+    }
+    {
+        raha_test::RunOutcome r = raha_test::analyzeSource(
+            "function change(int x) {\n"
+            "    x = 1.5\n"
+            "    return x\n"
+            "}\n"
+            "print(change(1))\n");
+        CHECK(r.ok);
+    }
+
+    EXPECT_ERROR(
         "function f(int x) {\n"
         "    return x\n"
         "}\n"
@@ -457,19 +478,19 @@ TEST_CASE(analyzer_stage3_typed_parameters) {
         "}\n"
         "print(f(1.5))\n",
         ErrorPhase::Analyze, 4, "argument 1 for parameter 'x'");
-    EXPECT_ANALYZE_ERROR(
+    EXPECT_ERROR(
         "function f(bool x) {\n"
         "    return x\n"
         "}\n"
         "print(f(1))\n",
         ErrorPhase::Analyze, 4, "argument 1 for parameter 'x'");
-    EXPECT_ANALYZE_ERROR(
+    EXPECT_ERROR(
         "function f(array a) {\n"
         "    return len(a)\n"
         "}\n"
         "print(f(5))\n",
         ErrorPhase::Analyze, 4, "argument 1 for parameter 'a'");
-    EXPECT_ANALYZE_ERROR(
+    EXPECT_ERROR(
         "function f(ptr p) {\n"
         "    return *p\n"
         "}\n"
@@ -481,17 +502,17 @@ TEST_CASE(analyzer_stage3_typed_parameters) {
         "    return x\n"
         "}\n",
         ErrorPhase::Analyze, 2, "type mismatch");
-    EXPECT_ANALYZE_ERROR(
+    EXPECT_ERROR(
         "function f(ptr ptr p) {\n"
         "    return 1\n"
         "}\n",
         ErrorPhase::Analyze, 1, "pointer-to-pointer");
-    EXPECT_ANALYZE_ERROR(
+    EXPECT_ERROR(
         "function f(int x, float x) {\n"
         "    return x\n"
         "}\n",
         ErrorPhase::Analyze, 1, "duplicate parameter 'x'");
-    EXPECT_ANALYZE_ERROR(
+    EXPECT_ERROR(
         "startPoint = main\n"
         "function main(int x) {\n"
         "    return x\n"

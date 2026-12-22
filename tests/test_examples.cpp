@@ -26,6 +26,30 @@ raha_test::RunOutcome runFileNoGuards(const std::string& name,
     return runFile(name, cliStart, false);
 }
 
+raha_test::RunOutcome runFileStrict(const std::string& name,
+                                    const std::string& cliStart = {},
+                                    bool guardsEnabled = true) {
+    const std::string path = examplesDir() + "/" + name;
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        raha_test::reportFailure(__FILE__, __LINE__, "cannot read example file: " + path);
+        return {};
+    }
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    return raha_test::runSource(ss.str(), cliStart, guardsEnabled, true);
+}
+
+std::size_t countOccurrences(const std::string& text, const std::string& needle) {
+    std::size_t count = 0;
+    std::size_t pos = 0;
+    while ((pos = text.find(needle, pos)) != std::string::npos) {
+        ++count;
+        pos += needle.size();
+    }
+    return count;
+}
+
 raha_test::RunOutcome runFileAnalyze(const std::string& name) {
     const std::string path = examplesDir() + "/" + name;
     std::ifstream in(path, std::ios::binary);
@@ -286,6 +310,126 @@ TEST_CASE(examples_stage4_analyze_output_unchanged) {
                            __LINE__);
 }
 
+TEST_CASE(examples_stage5_recovery_defaults) {
+    {
+        raha_test::RunOutcome r = runFile("29_recover_undefined.rh");
+        raha_test::expectOutputOnly(r, "0\n2\n", __FILE__, __LINE__);
+        CHECK_CONTAINS(r.warnings,
+                       "[recover] line 1, col 7: undefined variable 'missing'");
+        CHECK_EQ(countOccurrences(r.warnings, "[recover]"), static_cast<std::size_t>(2));
+    }
+    {
+        raha_test::RunOutcome r = runFile("30_recover_missing_return.rh");
+        raha_test::expectOutputOnly(r, "0\n0\n", __FILE__, __LINE__);
+        CHECK_CONTAINS(r.warnings,
+                       "[recover] line 9, col 7: function 'bare' returned no value");
+        CHECK_CONTAINS(r.warnings,
+                       "[recover] line 10, col 7: function 'implicit' returned no value");
+        CHECK_EQ(countOccurrences(r.warnings, "[recover]"), static_cast<std::size_t>(2));
+    }
+    {
+        raha_test::RunOutcome r = runFile("31_recover_numeric.rh");
+        raha_test::expectOutputOnly(r, "2 3 7 4\n", __FILE__, __LINE__);
+        CHECK_CONTAINS(r.warnings,
+                       "[recover] line 1, col 1: implicit conversion from float to int");
+        CHECK_EQ(countOccurrences(r.warnings, "[recover]"), static_cast<std::size_t>(4));
+    }
+    {
+        raha_test::RunOutcome r = runFile("32_recover_shared.rh");
+        raha_test::expectOutputOnly(r, "0\n5\n", __FILE__, __LINE__);
+        CHECK_CONTAINS(r.warnings,
+                       "[recover] line 2, col 7: shared variable 'total' has no value");
+        CHECK_EQ(countOccurrences(r.warnings, "[recover]"), static_cast<std::size_t>(1));
+    }
+}
+
+TEST_CASE(examples_stage5_strict_mode) {
+    {
+        raha_test::RunOutcome r = runFileStrict("29_recover_undefined.rh");
+        raha_test::expectError(r, raha::ErrorPhase::Strict, 1, "undefined variable 'missing'",
+                               __FILE__, __LINE__);
+        CHECK_EQ(r.warnings, std::string());
+    }
+    {
+        raha_test::RunOutcome r = runFileStrict("30_recover_missing_return.rh");
+        raha_test::expectError(r, raha::ErrorPhase::Strict, 9, "returned no value", __FILE__,
+                               __LINE__);
+    }
+    {
+        raha_test::RunOutcome r = runFileStrict("31_recover_numeric.rh");
+        raha_test::expectError(r, raha::ErrorPhase::Strict, 1, "implicit conversion", __FILE__,
+                               __LINE__);
+    }
+    {
+        raha_test::RunOutcome r = runFileStrict("32_recover_shared.rh");
+        raha_test::expectError(r, raha::ErrorPhase::Strict, 2, "shared variable 'total'",
+                               __FILE__, __LINE__);
+    }
+    {
+        raha_test::RunOutcome r = runFileStrict("33_recover_strict.rh");
+        raha_test::expectError(r, raha::ErrorPhase::Strict, 5, "returned no value", __FILE__,
+                               __LINE__);
+    }
+}
+
+TEST_CASE(examples_stage5_fatal_guard_precedence) {
+    raha_test::RunOutcome guarded = runFile("34_recover_fatal_guard.rh");
+    raha_test::expectError(guarded, raha::ErrorPhase::Guard, 1, "division guard failed",
+                           __FILE__, __LINE__);
+    CHECK_CONTAINS(guarded.warnings, "[recover]");
+    CHECK_EQ(guarded.output, std::string());
+
+    raha_test::RunOutcome unguarded = runFileNoGuards("34_recover_fatal_guard.rh");
+    raha_test::expectError(unguarded, raha::ErrorPhase::Runtime, 1, "division by zero",
+                           __FILE__, __LINE__);
+    CHECK_CONTAINS(unguarded.warnings, "[recover]");
+    CHECK_EQ(unguarded.output, std::string());
+
+    raha_test::RunOutcome strict = runFileStrict("34_recover_fatal_guard.rh");
+    raha_test::expectError(strict, raha::ErrorPhase::Strict, 1, "undefined variable",
+                           __FILE__, __LINE__);
+}
+
+TEST_CASE(examples_stage5_no_guards_recovery_orthogonal) {
+    raha_test::RunOutcome r = runFileNoGuards("29_recover_undefined.rh");
+    raha_test::expectOutputOnly(r, "0\n2\n", __FILE__, __LINE__);
+    CHECK_EQ(countOccurrences(r.warnings, "[recover]"), static_cast<std::size_t>(2));
+
+    raha_test::RunOutcome healthy = runFileNoGuards("35_recover_healthy.rh");
+    raha_test::expectOutput(healthy, "5\n", __FILE__, __LINE__);
+}
+
+TEST_CASE(examples_stage5_healthy_and_analyze_unchanged) {
+    {
+        raha_test::RunOutcome r = runFile("35_recover_healthy.rh");
+        raha_test::expectOutput(r, "5\n", __FILE__, __LINE__);
+    }
+    {
+        raha_test::RunOutcome r = runFileStrict("35_recover_healthy.rh");
+        raha_test::expectOutput(r, "5\n", __FILE__, __LINE__);
+    }
+    expectFileAnalyzeOutput("35_recover_healthy.rh",
+                            "function add(a, b):\n"
+                            "  (no preconditions)\n",
+                            __FILE__, __LINE__);
+    expectFileAnalyzeOutput("30_recover_missing_return.rh",
+                            "function bare():\n"
+                            "  (no preconditions)\n"
+                            "function implicit():\n"
+                            "  (no preconditions)\n",
+                            __FILE__, __LINE__);
+    {
+        raha_test::RunOutcome r = runFileAnalyze("29_recover_undefined.rh");
+        raha_test::expectError(r, raha::ErrorPhase::Analyze, 1, "not defined", __FILE__,
+                               __LINE__);
+    }
+    {
+        raha_test::RunOutcome r = runFileAnalyze("31_recover_numeric.rh");
+        raha_test::expectError(r, raha::ErrorPhase::Analyze, 1, "type mismatch", __FILE__,
+                               __LINE__);
+    }
+}
+
 TEST_CASE(examples_directory_contains_all_files) {
     const char* names[] = {
         "01_while.rh", "02_factorial.rh", "03_array_forof.rh", "04_if_else_braces.rh",
@@ -298,7 +442,10 @@ TEST_CASE(examples_directory_contains_all_files) {
         "20_precondition_pointer.rh", "21_precondition_loop.rh",
         "22_precondition_none.rh", "23_guard_array_bounds.rh", "24_guard_division.rh",
         "25_guard_pointer.rh", "26_guard_loop.rh", "27_guard_healthy.rh",
-        "28_guard_analyze_unchanged.rh"};
+        "28_guard_analyze_unchanged.rh", "29_recover_undefined.rh",
+        "30_recover_missing_return.rh", "31_recover_numeric.rh",
+        "32_recover_shared.rh", "33_recover_strict.rh", "34_recover_fatal_guard.rh",
+        "35_recover_healthy.rh"};
     for (const char* name : names) {
         std::ifstream in(examplesDir() + "/" + name, std::ios::binary);
         if (!in) {

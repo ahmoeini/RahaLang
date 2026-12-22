@@ -64,6 +64,7 @@ struct RunOutcome {
     bool ok = false;
     bool hasError = false;
     std::string output;
+    std::string warnings;
     raha::ErrorPhase phase = raha::ErrorPhase::Syntax;
     int line = 0;
     int col = 0;
@@ -71,19 +72,22 @@ struct RunOutcome {
 };
 
 inline RunOutcome runSource(const std::string& source, const std::string& cliStart = {},
-                            bool guardsEnabled = true) {
+                            bool guardsEnabled = true, bool strict = false) {
     RunOutcome result;
+    std::ostringstream warnings;
     try {
         raha::Lexer lexer(source);
         std::vector<raha::Token> tokens = lexer.tokenize();
         raha::Parser parser(std::move(tokens));
         raha::Program program = parser.parseProgram();
         raha::Analyzer analyzer;
-        analyzer.analyze(program);
+        analyzer.analyze(program, true);
         if (!cliStart.empty()) analyzer.validateCliStartTarget(cliStart);
         std::ostringstream out;
         raha::InterpreterOptions options;
         options.guardsEnabled = guardsEnabled;
+        options.strict = strict;
+        options.warnings = &warnings;
         raha::Interpreter interpreter(out, options);
         interpreter.run(program, cliStart);
         result.ok = true;
@@ -95,12 +99,19 @@ inline RunOutcome runSource(const std::string& source, const std::string& cliSta
         result.col = error.col();
         result.message = error.message();
     }
+    result.warnings = warnings.str();
     return result;
 }
 
 inline RunOutcome runSourceNoGuards(const std::string& source,
                                     const std::string& cliStart = {}) {
     return runSource(source, cliStart, false);
+}
+
+inline RunOutcome runSourceStrict(const std::string& source,
+                                  const std::string& cliStart = {},
+                                  bool guardsEnabled = true) {
+    return runSource(source, cliStart, guardsEnabled, true);
 }
 
 inline RunOutcome analyzeSource(const std::string& source) {
@@ -158,8 +169,8 @@ inline void expectError(const RunOutcome& result, raha::ErrorPhase phase, int li
     }
 }
 
-inline void expectOutput(const RunOutcome& result, const std::string& expected,
-                         const char* file, int fileLine) {
+inline void expectOutputOnly(const RunOutcome& result, const std::string& expected,
+                             const char* file, int fileLine) {
     if (!result.ok) {
         reportFailure(file, fileLine,
                       "program execution failed: [" +
@@ -171,6 +182,15 @@ inline void expectOutput(const RunOutcome& result, const std::string& expected,
         reportFailure(file, fileLine,
                       "wrong output.\n--- expected ---\n" + expected +
                           "--- got ---\n" + result.output);
+    }
+}
+
+inline void expectOutput(const RunOutcome& result, const std::string& expected,
+                         const char* file, int fileLine) {
+    expectOutputOnly(result, expected, file, fileLine);
+    if (result.ok && !result.warnings.empty()) {
+        reportFailure(file, fileLine,
+                      "unexpected recovery warnings:\n" + result.warnings);
     }
 }
 
@@ -230,6 +250,12 @@ inline void expectOutput(const RunOutcome& result, const std::string& expected,
         ::raha_test::expectError(r_, (phase), (line), (substr), __FILE__, __LINE__); \
     } while (0)
 
+#define EXPECT_OUTPUT_NO_GUARDS(src, expected)                                    \
+    do {                                                                          \
+        auto r_ = ::raha_test::runSourceNoGuards(src);                            \
+        ::raha_test::expectOutput(r_, (expected), __FILE__, __LINE__);            \
+    } while (0)
+
 #define EXPECT_ERROR_NO_GUARDS(src, phase, line, substr)                          \
     do {                                                                          \
         auto r_ = ::raha_test::runSourceNoGuards(src);                            \
@@ -240,4 +266,19 @@ inline void expectOutput(const RunOutcome& result, const std::string& expected,
     do {                                                                          \
         auto r_ = ::raha_test::analyzeSource(src);                                \
         ::raha_test::expectError(r_, (phase), (line), (substr), __FILE__, __LINE__); \
+    } while (0)
+
+#define EXPECT_STRICT_ERROR(src, line, substr)                                    \
+    do {                                                                          \
+        auto r_ = ::raha_test::runSourceStrict(src);                              \
+        ::raha_test::expectError(r_, raha::ErrorPhase::Strict, (line), (substr),  \
+                                 __FILE__, __LINE__);                             \
+    } while (0)
+
+#define EXPECT_RECOVERY_OUTPUT(src, expected, warningNeedle)                      \
+    do {                                                                          \
+        auto r_ = ::raha_test::runSource(src);                                    \
+        ::raha_test::expectOutputOnly(r_, (expected), __FILE__, __LINE__);        \
+        CHECK_CONTAINS(r_.warnings, "[recover]");                                 \
+        CHECK_CONTAINS(r_.warnings, (warningNeedle));                             \
     } while (0)
