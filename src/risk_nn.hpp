@@ -5,8 +5,8 @@
 
 namespace raha {
 
-constexpr int kRiskNnVersion = 1;
-constexpr int kRiskNnInputCount = 13;
+constexpr int kRiskNnVersion = 2;
+constexpr int kRiskNnInputCount = 16;
 constexpr int kRiskNnHiddenCount = 16;
 
 constexpr int kRiskFeatureArray = 0;
@@ -22,6 +22,9 @@ constexpr int kRiskFeatureKnownSafe = 9;
 constexpr int kRiskFeatureKnownUnsafe = 10;
 constexpr int kRiskFeatureDirectGuard = 11;
 constexpr int kRiskFeaturePrecondition = 12;
+constexpr int kRiskFeatureAlloc = 13;
+constexpr int kRiskFeatureFree = 14;
+constexpr int kRiskFeatureAutofree = 15;
 
 struct RiskFeatures {
     std::array<int, kRiskNnInputCount> values{};

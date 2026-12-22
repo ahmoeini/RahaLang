@@ -17,12 +17,16 @@ bool isBit(int value) {
 
 bool validateRiskFeatures(const RiskFeatures& features, std::string& reason) {
     int typeCount = 0;
-    for (int i = kRiskFeatureArray; i <= kRiskFeatureGoto; ++i) {
-        if (!isBit(features.values[static_cast<std::size_t>(i)])) {
+    const int typeIndexes[] = {
+        kRiskFeatureArray, kRiskFeatureDivision, kRiskFeatureDereference,
+        kRiskFeatureCall, kRiskFeatureGoto, kRiskFeatureAlloc,
+        kRiskFeatureFree, kRiskFeatureAutofree};
+    for (int index : typeIndexes) {
+        if (!isBit(features.values[static_cast<std::size_t>(index)])) {
             reason = "type features must be 0 or 1";
             return false;
         }
-        typeCount += features.values[static_cast<std::size_t>(i)];
+        typeCount += features.values[static_cast<std::size_t>(index)];
     }
     if (typeCount != 1) {
         reason = "type features must be one-hot";
