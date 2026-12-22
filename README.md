@@ -17,16 +17,16 @@ On Windows the resulting binaries are `build/raha.exe` and `build/raha_tests.exe
 ## Running Programs
 
 ```
-raha <file.rh> [--start <function>]
+raha <file.rh> [--start <function>] [--no-guards]
 raha <file.rh> --analyze
 ```
 
-The optional `--start <function>` argument selects the program entry point from the command line. The `--analyze` option runs the static precondition analysis and prints its report without executing the program. `--analyze` cannot be combined with `--start`. These options must follow the source path as shown above; any other argument shape prints the usage line and exits with code 2. An unreadable source file also exits with code 2.
+The optional `--start <function>` argument selects the program entry point from the command line. The optional `--no-guards` argument disables the stage 4 runtime guards and restores the stage 3 runtime checks and messages. The `--analyze` option runs the static precondition analysis and prints its report without executing the program. `--analyze` cannot be combined with `--start` or `--no-guards`. These options must follow the source path as shown above; any other argument shape prints the usage line and exits with code 2. An unreadable source file also exits with code 2.
 
 Exit codes:
 
 - `0`: program finished successfully, including a successful `--analyze` operation
-- `1`: a Raha syntax, analysis, or runtime error occurred
+- `1`: a Raha syntax, analysis, guard, or runtime error occurred
 - `2`: invalid command-line usage or unreadable input file
 
 Raha diagnostics use the format:
@@ -35,7 +35,7 @@ Raha diagnostics use the format:
 <path>: [phase] line N, col C: message
 ```
 
-The phase is `syntax`, `analysis`, or `runtime`. Language errors stop execution and exit with code 1.
+The phase is `syntax`, `analysis`, `runtime`, or `guard`. Language errors stop execution and exit with code 1.
 
 ## Language Summary
 
@@ -215,6 +215,45 @@ The analysis is function-local and conservative. It does not perform interproced
 
 Syntax and analysis errors are reported in the same phase format and with a nonzero exit code as in earlier stages. Programs that fail only at runtime can still be analyzed successfully because `--analyze` never executes them. Intentionally invalid syntax or analysis examples continue to fail in analyze mode.
 
+## Stage 4 Features
+
+### Runtime Guards
+
+Stage 4 adds optional runtime guards that are enabled by default. A guard violation fails fast: execution stops immediately, the diagnostic phase is `guard`, the process exits with code 1, and the message identifies the function or top level, the guard operation, and the reason. The format is:
+
+```
+<path>: [guard] line N, col C: message
+```
+
+Guards are deterministic and conservative. Running the same program with the same inputs produces the same guard result and diagnostic. When all entry preconditions hold and execution does not violate a guard, the program output is identical to stage 3. Passing the guards is not a proof of safety and does not guarantee that a program can never fail for some input; the guards only check the specific conditions described here.
+
+Guards operate at four points:
+
+- **Function entry:** after arguments are evaluated and parameters are bound and converted to their declared types, but before the function body starts. Entry guards check the entry-checkable stage 3 preconditions: array index bounds, non-zero divisors, non-null pointers, and loop lower bounds such as `n >= 0`. The reported line and column are the call site. For example, calling `get` with index 5 for an array of length 3 reports `precondition guard failed at entry to function 'get': 0 <= i < len(arr) (index expression evaluated to 5, len(arr) = 3)`. Preconditions containing function calls, nested indexing or dereference, or local variables and local array bases are deferred because those values are not available at function entry; `--analyze` marks them with a note, and the corresponding operation guard enforces them when the operation executes.
+- **Array index access:** every evaluated array access `arr[i]` checks that the integer index is in `0 <= i < len(arr)`. A violation reports `array index guard failed in function 'name': index 5 out of bounds for array of length 3` or `at top level` outside a function. A non-integer index remains a runtime type error.
+- **Division and modulo:** `/` and `%` check that their divisor is non-zero before dividing. A violation reports `division guard failed ...: divisor is zero` or `modulo guard failed ...: divisor is zero`.
+- **Pointer dereference:** every read or write through `*p` checks pointer validity. A non-pointer value, an invalid pointer target, or a dangling pointer reports `pointer guard failed ...` with the specific reason. Non-pointer values are reported as `cannot dereference non-pointer value (got int)` and dangling pointers as `dangling pointer (target is no longer alive)`.
+
+`goto` targets and labels are already checked by static analysis, so no separate `goto` guard is needed.
+
+### Null-Equivalent Invalid Pointers and Deferred Checks
+
+Raha has no `null` literal, no pointer casts, and no `ptr p = 0` special case. The stage 3 precondition text `p != null` therefore represents pointer validity rather than a comparison with a literal value. In stage 4, the null-equivalent invalid pointer cases are:
+
+- a non-pointer value reaching a dereference through dynamically typed code, such as an `int` returned by an untyped function and then stored in an untyped variable used with `*p`;
+- an invalid pointer whose target does not exist or is not alive;
+- a dangling pointer whose target cell was released when its scope exited.
+
+For example, if `p = identity(5)` produces the integer `5` and the program evaluates `*p`, the default pointer guard reports `[guard] ... pointer guard failed ...: cannot dereference non-pointer value (got int)`, while `--no-guards` reports the stage 3 runtime error `invalid pointer dereference: value is not a pointer (got: int)`.
+
+A precondition marked as deferred in the `--analyze` report is not ignored. For example, if an index expression calls a helper function, the entry guard cannot evaluate it before the body runs, so the array access itself performs the bounds guard when it executes. The `--analyze` report adds `note: entry check deferred to operation guard for '<precondition text>'` after that `requires` line. Simple entry-checkable preconditions keep the stage 3 report text unchanged, and `--analyze` still never executes the program or triggers guards.
+
+### Disabling Guards
+
+Passing `--no-guards` disables the four stage 4 guard categories and restores the stage 3 runtime checks and diagnostics exactly. `--no-guards` may be combined with `--start` for normal execution, but it cannot be combined with `--analyze`; that combination is a usage error that prints the usage line and exits with code 2.
+
+With default guards, an out-of-bounds access in `07_out_of_bounds.rh` reports a `[guard]` error at line 3, while `--no-guards` reports the stage 3 `[runtime]` out-of-bounds error. The same comparison applies to division or modulo by zero, invalid pointer dereference, dangling pointer dereference, and function-entry preconditions; the guard forms fail at entry or at the operation, while the stage 3 forms fail later at the original runtime check.
+
 ## Examples
 
 The `examples` directory contains language examples and acceptance checks:
@@ -225,13 +264,13 @@ The `examples` directory contains language examples and acceptance checks:
 - `04_if_else_braces.rh` and `04b_if_else_colon.rh`: brace and colon block styles
 - `05_for_c.rh` and `05b_for_range.rh`: C-style loops and range loops
 - `06_syntax_error.rh`: syntax error due to mixed block styles
-- `07_out_of_bounds.rh`: runtime array bounds error
+- `07_out_of_bounds.rh`: array bounds guard error by default and runtime error with `--no-guards`
 - `08_goto_loop.rh`: `label` and `goto` loop
 - `09_duplicate_label.rh`: duplicate label analysis error
 - `10_missing_label.rh`: missing `goto` target analysis error
 - `11_pointer_write.rh`: pointer reads, writes, and typed pointer declaration
-- `12_invalid_pointer_deref.rh`: runtime dereference of a non-pointer value
-- `13_dangling_pointer.rh`: runtime dereference of a dangling pointer
+- `12_invalid_pointer_deref.rh`: pointer guard error for dereferencing a non-pointer value by default and runtime error with `--no-guards`
+- `13_dangling_pointer.rh`: pointer guard error for dereferencing a dangling pointer by default and runtime error with `--no-guards`
 - `14_startpoint_main.rh`: in-code `startPoint` and skipped top-level execution
 - `15_startpoint_cli_override.rh`: CLI `--start` overriding in-code `startPoint`
 - `16_missing_start_target.rh`: missing `startPoint` target analysis error
@@ -241,12 +280,18 @@ The `examples` directory contains language examples and acceptance checks:
 - `20_precondition_pointer.rh`: non-null pointer precondition
 - `21_precondition_loop.rh`: parameter-dependent loop precondition
 - `22_precondition_none.rh`: function with no preconditions
+- `23_guard_array_bounds.rh`: array entry and operation guard compared with `--no-guards`
+- `24_guard_division.rh`: division-by-zero guard compared with `--no-guards`
+- `25_guard_pointer.rh`: non-pointer dereference guard compared with `--no-guards`
+- `26_guard_loop.rh`: negative loop precondition input guard compared with `--no-guards`
+- `27_guard_healthy.rh`: healthy guarded program with unchanged output
+- `28_guard_analyze_unchanged.rh`: unchanged stage 3 `--analyze` output while execution fails under guards
 
-Some examples intentionally fail with analysis or runtime errors and are checked for the expected phase, line, and diagnostic message by the test suite. The precondition examples are also checked through `--analyze` for deterministic report output.
+Some examples intentionally fail with analysis, guard, or runtime errors and are checked for the expected phase, line, and diagnostic message by the test suite. The guard examples are tested both with default guards and with `--no-guards`, and the precondition examples are also checked through `--analyze` for deterministic report output.
 
 ## Tests
 
-The `raha_tests` executable contains unit tests for the lexer, parser, analyzer, precondition analysis, and interpreter, plus acceptance tests for all examples. Run everything through CTest with:
+The `raha_tests` executable contains unit tests for the lexer, parser, analyzer, precondition analysis, guards, and interpreter, plus acceptance tests for all examples. Run everything through CTest with:
 
 ```
 ctest --test-dir build --output-on-failure
