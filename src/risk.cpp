@@ -25,6 +25,9 @@ const int kBaseDivision = 6;
 const int kBaseDereference = 8;
 const int kBaseCall = 4;
 const int kBaseGoto = 3;
+const int kBaseAlloc = 4;
+const int kBaseFree = 3;
+const int kBaseAutofree = 5;
 
 int exprPrecedence(const Expr& expr) {
     if (auto* binary = dynamic_cast<const BinaryExpr*>(&expr)) {
@@ -253,6 +256,28 @@ bool exprUsesParams(const Expr& expr, const std::set<std::string>& params) {
     return false;
 }
 
+int riskFeatureIndexForKind(RiskPointKind kind) {
+    switch (kind) {
+        case RiskPointKind::ArrayIndex: return kRiskFeatureArray;
+        case RiskPointKind::Division: return kRiskFeatureDivision;
+        case RiskPointKind::Dereference: return kRiskFeatureDereference;
+        case RiskPointKind::Call: return kRiskFeatureCall;
+        case RiskPointKind::Goto: return kRiskFeatureGoto;
+        case RiskPointKind::Alloc: return kRiskFeatureAlloc;
+        case RiskPointKind::Free: return kRiskFeatureFree;
+        case RiskPointKind::Autofree: return kRiskFeatureAutofree;
+    }
+    return kRiskFeatureArray;
+}
+
+HazardState memorySizeHazard(const Expr* size) {
+    if (size == nullptr) return HazardState::Unknown;
+    ConstNum value;
+    if (!evalConstNum(*size, value)) return HazardState::Unknown;
+    if (value.isInt && value.intValue > 0) return HazardState::KnownSafe;
+    return HazardState::KnownUnsafe;
+}
+
 struct RawRiskPoint {
     RiskPointKind kind = RiskPointKind::ArrayIndex;
     int line = 0;
@@ -444,7 +469,7 @@ private:
         point.col = col;
         point.text = text;
         RiskFeatures& features = point.features;
-        features.values[static_cast<std::size_t>(static_cast<int>(kind))] = 1;
+        features.values[static_cast<std::size_t>(riskFeatureIndexForKind(kind))] = 1;
         features.values[kRiskFeatureFromInput] = fromInput ? 1 : 0;
         const int depth = ctx.loopDepth < 0 ? 0 : (ctx.loopDepth > 3 ? 3 : ctx.loopDepth);
         features.values[kRiskFeatureInLoop] = ctx.loopDepth > 0 ? 1 : 0;
@@ -518,7 +543,23 @@ private:
         if (auto* s = dynamic_cast<const AutofreeDeclStmt*>(&stmt)) {
             ScanContext stmtCtx = ctx;
             stmtCtx.inIfCondition = false;
-            if (s->init) scanExpr(*s->init, stmtCtx, env, points);
+            if (s->init) {
+                auto* call = dynamic_cast<const CallExpr*>(s->init.get());
+                if (call != nullptr && call->callee == "alloc") {
+                    for (const auto& arg : call->args) {
+                        scanExpr(*arg, stmtCtx, env, points);
+                    }
+                    const Expr* size = call->args.empty() ? nullptr : call->args[0].get();
+                    const bool fromInput =
+                        size != nullptr && exprUsesParams(*size, activeParams_);
+                    addPoint(points, RiskPointKind::Autofree, s->line, s->col,
+                             "autofree " + s->name + " = " + exprText(*s->init),
+                             memorySizeHazard(size), stmtCtx, fromInput, false, false);
+                } else {
+                    scanExpr(*s->init, stmtCtx, env, points);
+                }
+            }
+            env.declare(s->name, std::nullopt);
             return;
         }
         if (auto* s = dynamic_cast<const IfStmt*>(&stmt)) {
@@ -677,8 +718,20 @@ private:
         }
         if (auto* e = dynamic_cast<const CallExpr*>(&expr)) {
             for (const auto& arg : e->args) scanExpr(*arg, ctx, env, points);
-            if (e->callee == "print" || e->callee == "len" || e->callee == "alloc" ||
-                e->callee == "free") {
+            if (e->callee == "alloc") {
+                const Expr* size = e->args.empty() ? nullptr : e->args[0].get();
+                const bool fromInput =
+                    size != nullptr && exprUsesParams(*size, activeParams_);
+                addPoint(points, RiskPointKind::Alloc, e->line, e->col, exprText(expr),
+                         memorySizeHazard(size), ctx, fromInput, false, false);
+                return;
+            }
+            if (e->callee == "free") {
+                addPoint(points, RiskPointKind::Free, e->line, e->col, exprText(expr),
+                         HazardState::Unknown, ctx, false, false, false);
+                return;
+            }
+            if (e->callee == "print" || e->callee == "len") {
                 return;
             }
             bool hasPrecondition = false;
@@ -719,6 +772,15 @@ int riskHeuristicScoreFromFeatures(const RiskFeatures& features) {
             break;
         }
     }
+    if (kind < 0) {
+        if (values[static_cast<std::size_t>(kRiskFeatureAlloc)] == 1) {
+            kind = static_cast<int>(RiskPointKind::Alloc);
+        } else if (values[static_cast<std::size_t>(kRiskFeatureFree)] == 1) {
+            kind = static_cast<int>(RiskPointKind::Free);
+        } else if (values[static_cast<std::size_t>(kRiskFeatureAutofree)] == 1) {
+            kind = static_cast<int>(RiskPointKind::Autofree);
+        }
+    }
     const int context = values[kRiskFeatureLoopDepth] + values[kRiskFeatureInIf];
     const bool knownSafe = values[kRiskFeatureKnownSafe] == 1;
     const bool knownUnsafe = values[kRiskFeatureKnownUnsafe] == 1;
@@ -738,6 +800,19 @@ int riskHeuristicScoreFromFeatures(const RiskFeatures& features) {
             adjustment = values[kRiskFeatureDirectGuard] == 1 ? -1 : 1;
         }
         return clampScore(kBaseCall + adjustment + context);
+    }
+    if (kind == static_cast<int>(RiskPointKind::Alloc) ||
+        kind == static_cast<int>(RiskPointKind::Free) ||
+        kind == static_cast<int>(RiskPointKind::Autofree)) {
+        int base = kBaseAlloc;
+        if (kind == static_cast<int>(RiskPointKind::Free)) base = kBaseFree;
+        if (kind == static_cast<int>(RiskPointKind::Autofree)) base = kBaseAutofree;
+        int hazard = 1;
+        if (knownSafe) hazard = -1;
+        if (knownUnsafe) hazard = 3;
+        const int inputAdjustment =
+            values[kRiskFeatureFromInput] == 1 ? 2 : 0;
+        return clampScore(base + hazard + inputAdjustment + context);
     }
     return clampScore(kBaseGoto + context);
 }
@@ -762,6 +837,9 @@ const char* riskPointKindName(RiskPointKind kind) {
         case RiskPointKind::Dereference: return "dereference";
         case RiskPointKind::Call: return "call";
         case RiskPointKind::Goto: return "goto";
+        case RiskPointKind::Alloc: return "alloc";
+        case RiskPointKind::Free: return "free";
+        case RiskPointKind::Autofree: return "autofree";
     }
     return "unknown";
 }

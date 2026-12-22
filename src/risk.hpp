@@ -19,7 +19,10 @@ enum class RiskPointKind : int {
     Division = 1,
     Dereference = 2,
     Call = 3,
-    Goto = 4
+    Goto = 4,
+    Alloc = 5,
+    Free = 6,
+    Autofree = 7
 };
 
 enum class RiskDebugMode { None, Nn, Heuristic, Both };
