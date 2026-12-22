@@ -1,0 +1,811 @@
+#include "risk.hpp"
+
+#include "precondition.hpp"
+
+#include <algorithm>
+#include <climits>
+#include <cmath>
+#include <iomanip>
+#include <map>
+#include <optional>
+#include <ostream>
+#include <set>
+#include <sstream>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace raha {
+
+namespace {
+
+const int kBaseArray = 6;
+const int kBaseDivision = 6;
+const int kBaseDereference = 8;
+const int kBaseCall = 4;
+const int kBaseGoto = 3;
+
+int exprPrecedence(const Expr& expr) {
+    if (auto* binary = dynamic_cast<const BinaryExpr*>(&expr)) {
+        switch (binary->op) {
+            case BinaryOp::Or: return 1;
+            case BinaryOp::And: return 2;
+            case BinaryOp::Eq:
+            case BinaryOp::Ne:
+            case BinaryOp::Lt:
+            case BinaryOp::Gt:
+            case BinaryOp::Le:
+            case BinaryOp::Ge: return 4;
+            case BinaryOp::Add:
+            case BinaryOp::Sub: return 5;
+            case BinaryOp::Mul:
+            case BinaryOp::Div:
+            case BinaryOp::Mod: return 6;
+        }
+    }
+    if (auto* unary = dynamic_cast<const UnaryExpr*>(&expr)) {
+        return unary->op == UnaryOp::Not ? 3 : 7;
+    }
+    if (dynamic_cast<const AddressOfExpr*>(&expr) != nullptr) return 7;
+    if (dynamic_cast<const DerefExpr*>(&expr) != nullptr) return 7;
+    if (dynamic_cast<const IndexExpr*>(&expr) != nullptr) return 8;
+    return 9;
+}
+
+std::string exprText(const Expr& expr) {
+    if (auto* e = dynamic_cast<const IntLitExpr*>(&expr)) {
+        return std::to_string(e->value);
+    }
+    if (auto* e = dynamic_cast<const FloatLitExpr*>(&expr)) {
+        std::ostringstream os;
+        os << std::setprecision(17) << e->value;
+        return os.str();
+    }
+    if (auto* e = dynamic_cast<const BoolLitExpr*>(&expr)) {
+        return e->value ? "true" : "false";
+    }
+    if (auto* e = dynamic_cast<const VarExpr*>(&expr)) {
+        return e->name;
+    }
+    if (auto* e = dynamic_cast<const ArrayLitExpr*>(&expr)) {
+        std::string s = "[";
+        for (std::size_t i = 0; i < e->elements.size(); ++i) {
+            if (i) s += ", ";
+            s += exprText(*e->elements[i]);
+        }
+        s += "]";
+        return s;
+    }
+    if (auto* e = dynamic_cast<const UnaryExpr*>(&expr)) {
+        if (e->op == UnaryOp::Not) {
+            std::string inner = exprText(*e->operand);
+            if (exprPrecedence(*e->operand) < 3) inner = "(" + inner + ")";
+            return "not " + inner;
+        }
+        std::string inner = exprText(*e->operand);
+        if (exprPrecedence(*e->operand) < 7) inner = "(" + inner + ")";
+        return "-" + inner;
+    }
+    if (auto* e = dynamic_cast<const AddressOfExpr*>(&expr)) {
+        std::string inner = exprText(*e->operand);
+        if (exprPrecedence(*e->operand) < 7) inner = "(" + inner + ")";
+        return "&" + inner;
+    }
+    if (auto* e = dynamic_cast<const DerefExpr*>(&expr)) {
+        std::string inner = exprText(*e->operand);
+        if (exprPrecedence(*e->operand) < 7) inner = "(" + inner + ")";
+        return "*" + inner;
+    }
+    if (auto* e = dynamic_cast<const BinaryExpr*>(&expr)) {
+        const int prec = exprPrecedence(expr);
+        std::string left = exprText(*e->left);
+        std::string right = exprText(*e->right);
+        if (exprPrecedence(*e->left) < prec) left = "(" + left + ")";
+        if (exprPrecedence(*e->right) <= prec) right = "(" + right + ")";
+        return left + " " + binaryOpName(e->op) + " " + right;
+    }
+    if (auto* e = dynamic_cast<const IndexExpr*>(&expr)) {
+        std::string target = exprText(*e->target);
+        if (exprPrecedence(*e->target) < 8) target = "(" + target + ")";
+        return target + "[" + exprText(*e->index) + "]";
+    }
+    if (auto* e = dynamic_cast<const CallExpr*>(&expr)) {
+        std::string s = e->callee + "(";
+        for (std::size_t i = 0; i < e->args.size(); ++i) {
+            if (i) s += ", ";
+            s += exprText(*e->args[i]);
+        }
+        s += ")";
+        return s;
+    }
+    return "?";
+}
+
+struct ConstNum {
+    bool isInt = true;
+    long long intValue = 0;
+    double doubleValue = 0.0;
+};
+
+bool evalConstNum(const Expr& expr, ConstNum& out);
+
+bool evalBinaryNumeric(BinaryOp op, const ConstNum& left, const ConstNum& right,
+                       ConstNum& out) {
+    if (left.isInt && right.isInt) {
+        out.isInt = true;
+        const long long a = left.intValue;
+        const long long b = right.intValue;
+        switch (op) {
+            case BinaryOp::Add: out.intValue = a + b; return true;
+            case BinaryOp::Sub: out.intValue = a - b; return true;
+            case BinaryOp::Mul: out.intValue = a * b; return true;
+            case BinaryOp::Div:
+                if (b == 0) return false;
+                if (a == LLONG_MIN && b == -1) return false;
+                out.intValue = a / b;
+                return true;
+            case BinaryOp::Mod:
+                if (b == 0) return false;
+                if (a == LLONG_MIN && b == -1) return false;
+                out.intValue = a % b;
+                return true;
+            default: return false;
+        }
+    }
+    const double a = left.isInt ? static_cast<double>(left.intValue) : left.doubleValue;
+    const double b = right.isInt ? static_cast<double>(right.intValue) : right.doubleValue;
+    out.isInt = false;
+    switch (op) {
+        case BinaryOp::Add: out.doubleValue = a + b; return true;
+        case BinaryOp::Sub: out.doubleValue = a - b; return true;
+        case BinaryOp::Mul: out.doubleValue = a * b; return true;
+        case BinaryOp::Div:
+            if (b == 0.0) return false;
+            out.doubleValue = a / b;
+            return true;
+        case BinaryOp::Mod:
+            if (b == 0.0) return false;
+            out.doubleValue = std::fmod(a, b);
+            return true;
+        default: return false;
+    }
+}
+
+bool evalConstNum(const Expr& expr, ConstNum& out) {
+    if (auto* e = dynamic_cast<const IntLitExpr*>(&expr)) {
+        out.isInt = true;
+        out.intValue = e->value;
+        return true;
+    }
+    if (auto* e = dynamic_cast<const FloatLitExpr*>(&expr)) {
+        out.isInt = false;
+        out.doubleValue = e->value;
+        return true;
+    }
+    if (auto* e = dynamic_cast<const UnaryExpr*>(&expr)) {
+        if (e->op != UnaryOp::Neg) return false;
+        ConstNum inner;
+        if (!evalConstNum(*e->operand, inner)) return false;
+        out = inner;
+        if (out.isInt) {
+            if (out.intValue == LLONG_MIN) return false;
+            out.intValue = -out.intValue;
+        } else {
+            out.doubleValue = -out.doubleValue;
+        }
+        return true;
+    }
+    if (auto* e = dynamic_cast<const BinaryExpr*>(&expr)) {
+        ConstNum left;
+        ConstNum right;
+        if (!evalConstNum(*e->left, left)) return false;
+        if (!evalConstNum(*e->right, right)) return false;
+        return evalBinaryNumeric(e->op, left, right, out);
+    }
+    return false;
+}
+
+bool isZeroConstant(const ConstNum& value) {
+    if (value.isInt) return value.intValue == 0;
+    return value.doubleValue == 0.0;
+}
+
+enum class HazardState { KnownSafe, KnownUnsafe, Unknown };
+
+int clampScore(int score) {
+    if (score < 1) return 1;
+    if (score > 10) return 10;
+    return score;
+}
+
+bool exprUsesParams(const Expr& expr, const std::set<std::string>& params) {
+    if (auto* e = dynamic_cast<const VarExpr*>(&expr)) {
+        return params.count(e->name) != 0;
+    }
+    if (auto* e = dynamic_cast<const ArrayLitExpr*>(&expr)) {
+        for (const auto& element : e->elements) {
+            if (exprUsesParams(*element, params)) return true;
+        }
+        return false;
+    }
+    if (auto* e = dynamic_cast<const UnaryExpr*>(&expr)) {
+        return exprUsesParams(*e->operand, params);
+    }
+    if (auto* e = dynamic_cast<const AddressOfExpr*>(&expr)) {
+        return exprUsesParams(*e->operand, params);
+    }
+    if (auto* e = dynamic_cast<const DerefExpr*>(&expr)) {
+        return exprUsesParams(*e->operand, params);
+    }
+    if (auto* e = dynamic_cast<const BinaryExpr*>(&expr)) {
+        return exprUsesParams(*e->left, params) || exprUsesParams(*e->right, params);
+    }
+    if (auto* e = dynamic_cast<const IndexExpr*>(&expr)) {
+        return exprUsesParams(*e->target, params) || exprUsesParams(*e->index, params);
+    }
+    if (auto* e = dynamic_cast<const CallExpr*>(&expr)) {
+        for (const auto& arg : e->args) {
+            if (exprUsesParams(*arg, params)) return true;
+        }
+        return false;
+    }
+    return false;
+}
+
+struct RawRiskPoint {
+    RiskPointKind kind = RiskPointKind::ArrayIndex;
+    int line = 0;
+    int col = 0;
+    std::string text;
+    RiskFeatures features;
+};
+
+struct RiskSection {
+    std::string header;
+    std::vector<RawRiskPoint> points;
+};
+
+class ArrayEnv {
+public:
+    ArrayEnv() { scopes_.push_back({}); }
+
+    void pushScope() { scopes_.push_back({}); }
+
+    void popScope() {
+        if (scopes_.size() > 1) scopes_.pop_back();
+    }
+
+    void declare(const std::string& name, std::optional<std::size_t> length) {
+        scopes_.back()[name] = length;
+    }
+
+    void assign(const std::string& name, std::optional<std::size_t> length) {
+        for (auto it = scopes_.rbegin(); it != scopes_.rend(); ++it) {
+            auto found = it->find(name);
+            if (found != it->end()) {
+                found->second = length;
+                return;
+            }
+        }
+        scopes_.back()[name] = length;
+    }
+
+    std::optional<std::size_t> lookup(const std::string& name) const {
+        for (auto it = scopes_.rbegin(); it != scopes_.rend(); ++it) {
+            auto found = it->find(name);
+            if (found != it->end()) return found->second;
+        }
+        return std::nullopt;
+    }
+
+    void clearKnown() {
+        for (auto& scope : scopes_) {
+            for (auto& entry : scope) entry.second = std::nullopt;
+        }
+    }
+
+private:
+    std::vector<std::map<std::string, std::optional<std::size_t>>> scopes_;
+};
+
+struct ScanContext {
+    int loopDepth = 0;
+    bool inIfCondition = false;
+};
+
+class RiskScanner {
+public:
+    RiskScanner(const Program& program, const std::vector<FunctionPreconditions>& preconditions)
+        : program_(program) {
+        for (const auto& info : preconditions) {
+            preconditions_[info.functionName] = info;
+        }
+    }
+
+    std::vector<RiskPointRecord> collect() {
+        RiskSection top;
+        top.header = "top level";
+        ArrayEnv topEnv;
+        ScanContext topCtx;
+        activeParams_.clear();
+        currentFunction_ = nullptr;
+        for (const auto& stmt : program_.statements) {
+            if (dynamic_cast<const FuncDeclStmt*>(stmt.get()) != nullptr) continue;
+            scanStmt(*stmt, topCtx, topEnv, top.points);
+        }
+        sections_.push_back(std::move(top));
+
+        for (const auto& stmt : program_.statements) {
+            auto* fn = dynamic_cast<const FuncDeclStmt*>(stmt.get());
+            if (fn == nullptr) continue;
+            RiskSection section;
+            section.header = functionHeader(*fn);
+            ArrayEnv fnEnv;
+            activeParams_.clear();
+            for (const auto& param : fn->params) {
+                fnEnv.declare(param.name, std::nullopt);
+                activeParams_.insert(param.name);
+            }
+            auto found = preconditions_.find(fn->name);
+            currentFunction_ = found == preconditions_.end() ? nullptr : &found->second;
+            ScanContext fnCtx;
+            scanStmt(*fn->body, fnCtx, fnEnv, section.points);
+            sections_.push_back(std::move(section));
+            currentFunction_ = nullptr;
+            activeParams_.clear();
+        }
+
+        std::vector<RiskPointRecord> records;
+        for (auto& section : sections_) {
+            std::stable_sort(section.points.begin(), section.points.end(),
+                             [](const RawRiskPoint& a, const RawRiskPoint& b) {
+                                 if (a.line != b.line) return a.line < b.line;
+                                 if (a.col != b.col) return a.col < b.col;
+                                 return a.text < b.text;
+                             });
+            for (auto& point : section.points) {
+                RiskPointRecord record;
+                record.section = section.header;
+                record.kind = point.kind;
+                record.line = point.line;
+                record.col = point.col;
+                record.text = point.text;
+                record.features = point.features;
+                record.heuristicScore = riskHeuristicScoreFromFeatures(point.features);
+                records.push_back(std::move(record));
+            }
+        }
+        return records;
+    }
+
+private:
+    const Program& program_;
+    std::map<std::string, FunctionPreconditions> preconditions_;
+    std::vector<RiskSection> sections_;
+    std::set<std::string> activeParams_;
+    const FunctionPreconditions* currentFunction_ = nullptr;
+
+    static std::string functionHeader(const FuncDeclStmt& fn) {
+        std::string header = "function " + fn.name + "(";
+        for (std::size_t i = 0; i < fn.params.size(); ++i) {
+            if (i) header += ", ";
+            header += fn.params[i].name;
+        }
+        header += ")";
+        return header;
+    }
+
+    bool requirementForExpr(const Expr* expr) const {
+        if (currentFunction_ == nullptr || expr == nullptr) return false;
+        for (const auto& requirement : currentFunction_->requirements) {
+            if (requirement.expression == expr) return true;
+        }
+        return false;
+    }
+
+    bool derefHasPrecondition(const DerefExpr& expr) const {
+        if (currentFunction_ == nullptr) return false;
+        auto* var = dynamic_cast<const VarExpr*>(expr.operand.get());
+        if (var == nullptr) return false;
+        for (const auto& requirement : currentFunction_->requirements) {
+            if (requirement.kind == PreconditionKind::NonNull &&
+                requirement.parameter == var->name) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void callPreconditionInfo(const std::string& callee, bool& hasPrecondition,
+                              bool& allEntryCheckable) const {
+        hasPrecondition = false;
+        allEntryCheckable = false;
+        auto found = preconditions_.find(callee);
+        if (found == preconditions_.end() || found->second.requirements.empty()) return;
+        hasPrecondition = true;
+        allEntryCheckable = true;
+        for (const auto& requirement : found->second.requirements) {
+            if (!requirement.entryCheckable) {
+                allEntryCheckable = false;
+                break;
+            }
+        }
+    }
+
+    void addPoint(std::vector<RawRiskPoint>& points, RiskPointKind kind, int line, int col,
+                  const std::string& text, HazardState hazard, const ScanContext& ctx,
+                  bool fromInput, bool hasPrecondition, bool hasDirectGuard) {
+        RawRiskPoint point;
+        point.kind = kind;
+        point.line = line;
+        point.col = col;
+        point.text = text;
+        RiskFeatures& features = point.features;
+        features.values[static_cast<std::size_t>(static_cast<int>(kind))] = 1;
+        features.values[kRiskFeatureFromInput] = fromInput ? 1 : 0;
+        const int depth = ctx.loopDepth < 0 ? 0 : (ctx.loopDepth > 3 ? 3 : ctx.loopDepth);
+        features.values[kRiskFeatureInLoop] = ctx.loopDepth > 0 ? 1 : 0;
+        features.values[kRiskFeatureLoopDepth] = depth;
+        features.values[kRiskFeatureInIf] = ctx.inIfCondition ? 1 : 0;
+        features.values[kRiskFeatureKnownSafe] = hazard == HazardState::KnownSafe ? 1 : 0;
+        features.values[kRiskFeatureKnownUnsafe] = hazard == HazardState::KnownUnsafe ? 1 : 0;
+        features.values[kRiskFeatureDirectGuard] = hasDirectGuard ? 1 : 0;
+        features.values[kRiskFeaturePrecondition] = hasPrecondition ? 1 : 0;
+        features.line = line;
+        features.col = col;
+        features.text = text;
+        points.push_back(std::move(point));
+    }
+
+    static std::optional<std::size_t> valueArrayLength(const Expr* value,
+                                                       const ArrayEnv& env) {
+        if (value == nullptr) return std::nullopt;
+        if (auto* literal = dynamic_cast<const ArrayLitExpr*>(value)) {
+            return literal->elements.size();
+        }
+        if (auto* var = dynamic_cast<const VarExpr*>(value)) {
+            return env.lookup(var->name);
+        }
+        return std::nullopt;
+    }
+
+    void scanStmt(const Stmt& stmt, const ScanContext& ctx, ArrayEnv& env,
+                  std::vector<RawRiskPoint>& points) {
+        if (auto* block = dynamic_cast<const Block*>(&stmt)) {
+            ScanContext blockCtx = ctx;
+            blockCtx.inIfCondition = false;
+            env.pushScope();
+            for (const auto& child : block->statements) {
+                scanStmt(*child, blockCtx, env, points);
+            }
+            env.popScope();
+            return;
+        }
+        if (auto* assign = dynamic_cast<const AssignStmt*>(&stmt)) {
+            ScanContext stmtCtx = ctx;
+            stmtCtx.inIfCondition = false;
+            if (assign->target) scanExpr(*assign->target, stmtCtx, env, points);
+            if (assign->value) scanExpr(*assign->value, stmtCtx, env, points);
+            auto* target = dynamic_cast<const VarExpr*>(assign->target.get());
+            if (target != nullptr) {
+                std::optional<std::size_t> length =
+                    valueArrayLength(assign->value.get(), env);
+                if (assign->kind == AssignKind::Declare ||
+                    assign->kind == AssignKind::SharedDeclare) {
+                    env.declare(target->name, length);
+                } else if (assign->kind == AssignKind::SharedUninitialized) {
+                    env.assign(target->name, std::nullopt);
+                } else {
+                    env.assign(target->name, length);
+                }
+            }
+            return;
+        }
+        if (auto* decl = dynamic_cast<const TypedDeclStmt*>(&stmt)) {
+            ScanContext stmtCtx = ctx;
+            stmtCtx.inIfCondition = false;
+            if (decl->init) scanExpr(*decl->init, stmtCtx, env, points);
+            std::optional<std::size_t> length;
+            if (decl->type == DeclaredTypeKind::Array) {
+                length = valueArrayLength(decl->init.get(), env);
+            }
+            env.declare(decl->name, length);
+            return;
+        }
+        if (auto* s = dynamic_cast<const IfStmt*>(&stmt)) {
+            ScanContext condCtx = ctx;
+            condCtx.inIfCondition = true;
+            scanExpr(*s->cond, condCtx, env, points);
+            ScanContext branchCtx = ctx;
+            branchCtx.inIfCondition = false;
+            ArrayEnv thenEnv = env;
+            scanStmt(*s->thenBlock, branchCtx, thenEnv, points);
+            if (s->elseBranch) {
+                ArrayEnv elseEnv = env;
+                scanStmt(*s->elseBranch, branchCtx, elseEnv, points);
+            }
+            env.clearKnown();
+            return;
+        }
+        if (auto* s = dynamic_cast<const WhileStmt*>(&stmt)) {
+            ScanContext loopCtx = ctx;
+            loopCtx.loopDepth = ctx.loopDepth + 1;
+            loopCtx.inIfCondition = false;
+            ArrayEnv condEnv = env;
+            scanExpr(*s->cond, loopCtx, condEnv, points);
+            ArrayEnv bodyEnv = env;
+            scanStmt(*s->body, loopCtx, bodyEnv, points);
+            env.clearKnown();
+            return;
+        }
+        if (auto* s = dynamic_cast<const ForCStmt*>(&stmt)) {
+            ScanContext initCtx = ctx;
+            initCtx.inIfCondition = false;
+            if (s->init) scanExpr(*s->init, initCtx, env, points);
+            ScanContext loopCtx = ctx;
+            loopCtx.loopDepth = ctx.loopDepth + 1;
+            loopCtx.inIfCondition = false;
+            ArrayEnv loopEnv = env;
+            loopEnv.declare(s->var, std::nullopt);
+            if (s->cond) scanExpr(*s->cond, loopCtx, loopEnv, points);
+            if (s->update) scanExpr(*s->update, loopCtx, loopEnv, points);
+            scanStmt(*s->body, loopCtx, loopEnv, points);
+            env.clearKnown();
+            return;
+        }
+        if (auto* s = dynamic_cast<const ForInStmt*>(&stmt)) {
+            ScanContext outerCtx = ctx;
+            outerCtx.inIfCondition = false;
+            scanExpr(*s->collection, outerCtx, env, points);
+            if (s->rangeEnd) scanExpr(*s->rangeEnd, outerCtx, env, points);
+            ScanContext loopCtx = ctx;
+            loopCtx.loopDepth = ctx.loopDepth + 1;
+            loopCtx.inIfCondition = false;
+            ArrayEnv loopEnv = env;
+            loopEnv.declare(s->var, std::nullopt);
+            scanStmt(*s->body, loopCtx, loopEnv, points);
+            env.clearKnown();
+            return;
+        }
+        if (auto* s = dynamic_cast<const ForOfStmt*>(&stmt)) {
+            ScanContext outerCtx = ctx;
+            outerCtx.inIfCondition = false;
+            scanExpr(*s->collection, outerCtx, env, points);
+            ScanContext loopCtx = ctx;
+            loopCtx.loopDepth = ctx.loopDepth + 1;
+            loopCtx.inIfCondition = false;
+            ArrayEnv loopEnv = env;
+            loopEnv.declare(s->var, std::nullopt);
+            scanStmt(*s->body, loopCtx, loopEnv, points);
+            env.clearKnown();
+            return;
+        }
+        if (auto* s = dynamic_cast<const ReturnStmt*>(&stmt)) {
+            if (s->value) scanExpr(*s->value, ctx, env, points);
+            return;
+        }
+        if (auto* s = dynamic_cast<const ExprStmt*>(&stmt)) {
+            if (s->expr) scanExpr(*s->expr, ctx, env, points);
+            return;
+        }
+        if (auto* s = dynamic_cast<const GotoStmt*>(&stmt)) {
+            addPoint(points, RiskPointKind::Goto, stmt.line, stmt.col, "goto " + s->name,
+                     HazardState::Unknown, ctx, false, false, false);
+            return;
+        }
+    }
+
+    void scanExpr(const Expr& expr, const ScanContext& ctx, const ArrayEnv& env,
+                  std::vector<RawRiskPoint>& points) {
+        if (auto* e = dynamic_cast<const ArrayLitExpr*>(&expr)) {
+            for (const auto& element : e->elements) {
+                scanExpr(*element, ctx, env, points);
+            }
+            return;
+        }
+        if (auto* e = dynamic_cast<const UnaryExpr*>(&expr)) {
+            scanExpr(*e->operand, ctx, env, points);
+            return;
+        }
+        if (auto* e = dynamic_cast<const AddressOfExpr*>(&expr)) {
+            scanExpr(*e->operand, ctx, env, points);
+            return;
+        }
+        if (auto* e = dynamic_cast<const DerefExpr*>(&expr)) {
+            scanExpr(*e->operand, ctx, env, points);
+            HazardState state = dynamic_cast<const AddressOfExpr*>(e->operand.get()) != nullptr
+                                    ? HazardState::KnownSafe
+                                    : HazardState::Unknown;
+            addPoint(points, RiskPointKind::Dereference, expr.line, expr.col, exprText(expr),
+                     state, ctx, exprUsesParams(*e->operand, activeParams_),
+                     derefHasPrecondition(*e), true);
+            return;
+        }
+        if (auto* e = dynamic_cast<const BinaryExpr*>(&expr)) {
+            scanExpr(*e->left, ctx, env, points);
+            scanExpr(*e->right, ctx, env, points);
+            if (e->op == BinaryOp::Div || e->op == BinaryOp::Mod) {
+                HazardState state = HazardState::Unknown;
+                ConstNum divisor;
+                if (evalConstNum(*e->right, divisor)) {
+                    state = isZeroConstant(divisor) ? HazardState::KnownUnsafe
+                                                    : HazardState::KnownSafe;
+                }
+                addPoint(points, RiskPointKind::Division, expr.line, expr.col, exprText(expr),
+                         state, ctx, exprUsesParams(*e->right, activeParams_),
+                         requirementForExpr(e->right.get()), true);
+            }
+            return;
+        }
+        if (auto* e = dynamic_cast<const IndexExpr*>(&expr)) {
+            scanExpr(*e->target, ctx, env, points);
+            scanExpr(*e->index, ctx, env, points);
+            HazardState state = HazardState::Unknown;
+            ConstNum index;
+            const bool indexConstant = evalConstNum(*e->index, index) && index.isInt;
+            std::optional<std::size_t> length;
+            if (auto* literal = dynamic_cast<const ArrayLitExpr*>(e->target.get())) {
+                length = literal->elements.size();
+            } else if (auto* target = dynamic_cast<const VarExpr*>(e->target.get())) {
+                length = env.lookup(target->name);
+            }
+            if (indexConstant) {
+                if (length.has_value()) {
+                    if (index.intValue < 0 ||
+                        static_cast<unsigned long long>(index.intValue) >= *length) {
+                        state = HazardState::KnownUnsafe;
+                    } else {
+                        state = HazardState::KnownSafe;
+                    }
+                } else if (index.intValue < 0) {
+                    state = HazardState::KnownUnsafe;
+                }
+            }
+            addPoint(points, RiskPointKind::ArrayIndex, expr.line, expr.col, exprText(expr),
+                     state, ctx, exprUsesParams(*e->index, activeParams_),
+                     requirementForExpr(e->index.get()), true);
+            return;
+        }
+        if (auto* e = dynamic_cast<const CallExpr*>(&expr)) {
+            for (const auto& arg : e->args) scanExpr(*arg, ctx, env, points);
+            if (e->callee == "print" || e->callee == "len") {
+                return;
+            }
+            bool hasPrecondition = false;
+            bool allEntryCheckable = false;
+            callPreconditionInfo(e->callee, hasPrecondition, allEntryCheckable);
+            bool fromInput = false;
+            for (const auto& arg : e->args) {
+                if (exprUsesParams(*arg, activeParams_)) {
+                    fromInput = true;
+                    break;
+                }
+            }
+            addPoint(points, RiskPointKind::Call, expr.line, expr.col, exprText(expr),
+                     HazardState::Unknown, ctx, fromInput, hasPrecondition,
+                     hasPrecondition && allEntryCheckable);
+            return;
+        }
+    }
+};
+
+std::string formatZone(const char* prefix, int score, bool withZone) {
+    std::ostringstream out;
+    out << prefix << score;
+    if (withZone) {
+        out << " (" << riskZoneName(score) << ")";
+    }
+    return out.str();
+}
+
+}
+
+int riskHeuristicScoreFromFeatures(const RiskFeatures& features) {
+    const auto& values = features.values;
+    int kind = -1;
+    for (int i = kRiskFeatureArray; i <= kRiskFeatureGoto; ++i) {
+        if (values[static_cast<std::size_t>(i)] == 1) {
+            kind = i;
+            break;
+        }
+    }
+    const int context = values[kRiskFeatureLoopDepth] + values[kRiskFeatureInIf];
+    const bool knownSafe = values[kRiskFeatureKnownSafe] == 1;
+    const bool knownUnsafe = values[kRiskFeatureKnownUnsafe] == 1;
+    if (kind == static_cast<int>(RiskPointKind::ArrayIndex) ||
+        kind == static_cast<int>(RiskPointKind::Division) ||
+        kind == static_cast<int>(RiskPointKind::Dereference)) {
+        int base = kBaseArray;
+        if (kind == static_cast<int>(RiskPointKind::Dereference)) base = kBaseDereference;
+        int hazard = 1;
+        if (knownSafe) hazard = -5;
+        if (knownUnsafe) hazard = 3;
+        return clampScore(base + hazard + context);
+    }
+    if (kind == static_cast<int>(RiskPointKind::Call)) {
+        int adjustment = 0;
+        if (values[kRiskFeaturePrecondition] == 1) {
+            adjustment = values[kRiskFeatureDirectGuard] == 1 ? -1 : 1;
+        }
+        return clampScore(kBaseCall + adjustment + context);
+    }
+    return clampScore(kBaseGoto + context);
+}
+
+const char* riskZoneName(int score) {
+    if (score >= kRiskHighThreshold) return "high";
+    if (score >= kRiskBoundaryThreshold) return "boundary";
+    return "low";
+}
+
+const char* riskPointKindName(RiskPointKind kind) {
+    switch (kind) {
+        case RiskPointKind::ArrayIndex: return "array";
+        case RiskPointKind::Division: return "division";
+        case RiskPointKind::Dereference: return "dereference";
+        case RiskPointKind::Call: return "call";
+        case RiskPointKind::Goto: return "goto";
+    }
+    return "unknown";
+}
+
+std::string renderRiskReport(const std::vector<RiskPointRecord>& points) {
+    if (points.empty()) return "(no risk points)\n";
+    std::ostringstream out;
+    std::size_t index = 0;
+    while (index < points.size()) {
+        const std::string section = points[index].section;
+        std::size_t end = index + 1;
+        while (end < points.size() && points[end].section == section) ++end;
+        out << section << ":\n";
+        std::vector<std::size_t> order;
+        for (std::size_t i = index; i < end; ++i) order.push_back(i);
+        std::stable_sort(order.begin(), order.end(), [&points](std::size_t a, std::size_t b) {
+            if (points[a].line != points[b].line) return points[a].line < points[b].line;
+            if (points[a].col != points[b].col) return points[a].col < points[b].col;
+            return points[a].text < points[b].text;
+        });
+        for (std::size_t i : order) {
+            const RiskPointRecord& point = points[i];
+            out << "  line " << point.line << ": " << point.text << " "
+                << formatZone("risk=", point.finalScore, true) << "\n";
+        }
+        index = end;
+    }
+    return out.str();
+}
+
+std::vector<RiskPointRecord> RiskAnalyzer::collectPoints(
+    const Program& program, const std::vector<FunctionPreconditions>& preconditions) const {
+    RiskScanner scanner(program, preconditions);
+    return scanner.collect();
+}
+
+RiskAnalysisResult RiskAnalyzer::analyzeDetailed(const Program& program) const {
+    PreconditionAnalyzer preconditionAnalyzer;
+    const std::vector<FunctionPreconditions> preconditions =
+        preconditionAnalyzer.collect(program);
+    return analyzeDetailed(program, preconditions);
+}
+
+RiskAnalysisResult RiskAnalyzer::analyzeDetailed(
+    const Program& program, const std::vector<FunctionPreconditions>& preconditions) const {
+    RiskAnalysisResult result;
+    result.points = collectPoints(program, preconditions);
+    for (auto& point : result.points) {
+        point.finalScore = point.heuristicScore;
+    }
+    result.report = renderRiskReport(result.points);
+    return result;
+}
+
+std::string RiskAnalyzer::analyze(const Program& program) const {
+    return analyzeDetailed(program).report;
+}
+
+std::string RiskAnalyzer::analyze(
+    const Program& program, const std::vector<FunctionPreconditions>& preconditions) const {
+    return analyzeDetailed(program, preconditions).report;
+}
+
+}
