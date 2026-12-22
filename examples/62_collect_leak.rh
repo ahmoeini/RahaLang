@@ -1,0 +1,3 @@
+accessibleMemory = true
+h = alloc(1024)
+print(1)
