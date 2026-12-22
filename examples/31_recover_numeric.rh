@@ -1,0 +1,10 @@
+int a = 2.9
+float b = 3
+fixed int k = 1
+k = 7.8
+
+function take(float x) {
+    return x
+}
+
+print(a, b, k, take(4))

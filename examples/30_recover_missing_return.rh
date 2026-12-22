@@ -1,0 +1,11 @@
+function bare() {
+    return
+}
+
+function implicit() {
+    x = 1
+}
+
+print(bare())
+print(implicit())
+bare()

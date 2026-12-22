@@ -1,0 +1,4 @@
+shared total
+print(total)
+total = 5
+print(total)
