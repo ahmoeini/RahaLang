@@ -366,6 +366,8 @@ void collectStmtExprs(const Stmt& stmt, std::vector<const Expr*>& out) {
         collectExpr(s->value.get(), out);
     } else if (auto* s = dynamic_cast<const TypedDeclStmt*>(&stmt)) {
         collectExpr(s->init.get(), out);
+    } else if (auto* s = dynamic_cast<const AutofreeDeclStmt*>(&stmt)) {
+        collectExpr(s->init.get(), out);
     } else if (auto* s = dynamic_cast<const IfStmt*>(&stmt)) {
         collectExpr(s->cond.get(), out);
         collectStmtExprs(*s->thenBlock, out);
@@ -454,6 +456,8 @@ private:
             scanExpr(s->target.get(), functionName);
             scanExpr(s->value.get(), functionName);
         } else if (auto* s = dynamic_cast<const TypedDeclStmt*>(&stmt)) {
+            scanExpr(s->init.get(), functionName);
+        } else if (auto* s = dynamic_cast<const AutofreeDeclStmt*>(&stmt)) {
             scanExpr(s->init.get(), functionName);
         } else if (auto* s = dynamic_cast<const IfStmt*>(&stmt)) {
             scanExpr(s->cond.get(), functionName);
@@ -568,6 +572,15 @@ std::vector<std::uint8_t> serializeAnalysis(const CachedAnalysis& analysis) {
         appendI32(out, decision.line);
         appendI32(out, decision.col);
         appendString(out, decision.detail);
+    }
+    appendU32(out, static_cast<std::uint32_t>(analysis.memoryAnalysis.size()));
+    for (const auto& record : analysis.memoryAnalysis) {
+        appendU8(out, static_cast<std::uint8_t>(record.kind));
+        appendString(out, record.functionName);
+        appendI32(out, record.line);
+        appendI32(out, record.col);
+        appendString(out, record.variable);
+        appendString(out, record.detail);
     }
     return out;
 }
@@ -711,6 +724,35 @@ bool deserializeAnalysis(const std::vector<std::uint8_t>& payload, const Program
         if (!reader.readString(decision.detail) || decision.detail.empty()) return false;
         analysis.guardDecisions.push_back(std::move(decision));
     }
+    std::uint32_t memoryCount = 0;
+    if (!reader.readU32(memoryCount) || memoryCount > kMaxCount) return false;
+    for (std::uint32_t i = 0; i < memoryCount; ++i) {
+        MemoryAnalysisRecord record;
+        std::uint8_t kindByte = 0;
+        if (!reader.readU8(kindByte) || kindByte > 2) return false;
+        record.kind = static_cast<MemoryAnalysisKind>(kindByte);
+        if (!reader.readString(record.functionName)) return false;
+        if (!record.functionName.empty() &&
+            infos.find(record.functionName) == infos.end()) {
+            return false;
+        }
+        if (!reader.readI32(record.line) || !reader.readI32(record.col)) return false;
+        if (record.line <= 0 || record.col <= 0) return false;
+        if (!reader.readString(record.variable)) return false;
+        if (!reader.readString(record.detail) || record.detail.empty()) return false;
+        if (record.kind == MemoryAnalysisKind::Autofree) {
+            if (record.variable.empty() || record.detail != "autofree") return false;
+        } else {
+            if (!record.variable.empty()) return false;
+            if (record.kind == MemoryAnalysisKind::Alloc && record.detail != "alloc") {
+                return false;
+            }
+            if (record.kind == MemoryAnalysisKind::Free && record.detail != "free") {
+                return false;
+            }
+        }
+        analysis.memoryAnalysis.push_back(std::move(record));
+    }
     return reader.atEnd();
 }
 
@@ -751,6 +793,7 @@ CacheKeyBytes computeCacheKey(const std::string& source, const CacheConfig& conf
     appendI32(material, inputs.formatVersion);
     appendU8(material, config.guardsEnabled ? 1 : 0);
     appendU8(material, config.strict ? 1 : 0);
+    appendU8(material, config.accessibleMemory ? 1 : 0);
     appendString(material, config.startName);
     return sha256Bytes(material);
 }
@@ -779,6 +822,7 @@ CachedAnalysis buildCachedAnalysis(const Program& program,
     analysis.preconditions = preconditions;
     analysis.riskReport = risk.report;
     analysis.riskPoints = risk.points;
+    analysis.memoryAnalysis = collectMemoryAnalysis(program);
     if (guardsEnabled) {
         GuardPlanCollector collector(analysis.guardDecisions);
         collector.scanProgram(program);
@@ -931,6 +975,18 @@ CacheLoadResult readCache(const std::string& sourcePath, const std::string& sour
         if (renderRiskReport(analysis.riskPoints, RiskDebugMode::None) !=
             analysis.riskReport) {
             return result;
+        }
+        const std::vector<MemoryAnalysisRecord> freshMemory =
+            collectMemoryAnalysis(program);
+        if (freshMemory.size() != analysis.memoryAnalysis.size()) return result;
+        for (std::size_t i = 0; i < freshMemory.size(); ++i) {
+            const MemoryAnalysisRecord& cached = analysis.memoryAnalysis[i];
+            const MemoryAnalysisRecord& fresh = freshMemory[i];
+            if (cached.kind != fresh.kind || cached.functionName != fresh.functionName ||
+                cached.line != fresh.line || cached.col != fresh.col ||
+                cached.variable != fresh.variable || cached.detail != fresh.detail) {
+                return result;
+            }
         }
         result.analysis = std::move(analysis);
         result.status = CacheStatus::Hit;

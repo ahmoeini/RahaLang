@@ -12,8 +12,8 @@
 
 namespace raha {
 
-constexpr int kCacheFormatVersion = 2;
-constexpr const char* kInterpreterVersion = "raha-0.8.0";
+constexpr int kCacheFormatVersion = 3;
+constexpr const char* kInterpreterVersion = "raha-0.9.0";
 
 using CacheKeyBytes = std::array<std::uint8_t, 32>;
 
@@ -21,6 +21,7 @@ struct CacheConfig {
     bool guardsEnabled = true;
     bool strict = false;
     std::string startName;
+    bool accessibleMemory = false;
 };
 
 struct CacheKeyInputs {
@@ -54,6 +55,7 @@ struct CachedAnalysis {
     std::string riskReport;
     std::vector<RiskPointRecord> riskPoints;
     std::vector<GuardDecision> guardDecisions;
+    std::vector<MemoryAnalysisRecord> memoryAnalysis;
 };
 
 enum class CacheStatus { Hit, Miss, Invalid };

@@ -11,6 +11,7 @@
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <vector>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -45,10 +46,13 @@ int main(int argc, char** argv) {
     bool hasStart = false;
     bool noCache = false;
     bool clearCache = false;
+    bool accessibleMemory = false;
+    bool noGc = false;
+    bool gcWarnOnly = false;
     bool riskDebugSet = false;
     raha::RiskDebugMode riskDebugMode = raha::RiskDebugMode::None;
     const std::string usage =
-        "Usage: raha <file.rh> [--start <name>] [--no-guards] [--strict] [--no-cache] | raha <file.rh> --clear-cache | raha <file.rh> --analyze | raha <file.rh> --risk [--risk-debug=nn|heuristic|both]\n";
+        "Usage: raha <file.rh> [--start <name>] [--no-guards] [--strict] [--no-cache] [--accessibleMemory] [--no-gc | --gc-warn-only] | raha <file.rh> --clear-cache | raha <file.rh> --analyze [--accessibleMemory] | raha <file.rh> --risk [--accessibleMemory] [--risk-debug=nn|heuristic|both]\n";
     if (argc < 2) {
         std::cerr << usage;
         return 2;
@@ -92,6 +96,24 @@ int main(int argc, char** argv) {
                 return 2;
             }
             clearCache = true;
+        } else if (arg == "--accessibleMemory") {
+            if (accessibleMemory) {
+                std::cerr << usage;
+                return 2;
+            }
+            accessibleMemory = true;
+        } else if (arg == "--no-gc") {
+            if (noGc) {
+                std::cerr << usage;
+                return 2;
+            }
+            noGc = true;
+        } else if (arg == "--gc-warn-only") {
+            if (gcWarnOnly) {
+                std::cerr << usage;
+                return 2;
+            }
+            gcWarnOnly = true;
         } else if (arg == "--start") {
             if (hasStart || i + 1 >= argc || argv[i + 1][0] == '\0' ||
                 (argv[i + 1][0] == '-' && argv[i + 1][1] == '-')) {
@@ -122,21 +144,26 @@ int main(int argc, char** argv) {
             return 2;
         }
     }
-    if (analyzeOnly && (noGuards || hasStart || strictMode || noCache || clearCache)) {
+    if (noGc && gcWarnOnly) {
+        std::cerr << usage;
+        return 2;
+    }
+    if (analyzeOnly && (noGuards || hasStart || strictMode || noCache || clearCache ||
+                        noGc || gcWarnOnly)) {
         std::cerr << usage;
         return 2;
     }
     if (riskOnly && (analyzeOnly || noGuards || hasStart || strictMode || noCache ||
-                     clearCache)) {
-        std::cerr << usage;
-        return 2;
-    }
-    if (clearCache && (noGuards || hasStart || strictMode || noCache || analyzeOnly ||
-                       riskOnly)) {
+                     clearCache || noGc || gcWarnOnly)) {
         std::cerr << usage;
         return 2;
     }
     if (riskDebugSet && !riskOnly) {
+        std::cerr << usage;
+        return 2;
+    }
+    if (clearCache && (noGuards || hasStart || strictMode || noCache || analyzeOnly ||
+                       riskOnly || accessibleMemory || noGc || gcWarnOnly)) {
         std::cerr << usage;
         return 2;
     }
@@ -154,16 +181,16 @@ int main(int argc, char** argv) {
         std::vector<raha::Token> tokens = lexer.tokenize();
         raha::Parser parser(std::move(tokens));
         raha::Program program = parser.parseProgram();
-        raha::Analyzer analyzer;
         if (analyzeOnly) {
-            analyzer.analyze(program);
+            raha::Analyzer analyzer;
+            analyzer.analyze(program, false, accessibleMemory);
             raha::PreconditionAnalyzer preconditionAnalyzer;
             std::cout << preconditionAnalyzer.analyze(program);
             return 0;
         }
         if (riskOnly) {
-            raha::Analyzer riskProgramAnalyzer;
-            riskProgramAnalyzer.analyze(program, true);
+            raha::Analyzer analyzer;
+            analyzer.analyze(program, true, accessibleMemory);
             raha::PreconditionAnalyzer preconditionAnalyzer;
             const std::vector<raha::FunctionPreconditions> preconditions =
                 preconditionAnalyzer.collect(program);
@@ -180,6 +207,7 @@ int main(int argc, char** argv) {
         cacheConfig.guardsEnabled = !noGuards;
         cacheConfig.strict = strictMode;
         cacheConfig.startName = cliStart;
+        cacheConfig.accessibleMemory = accessibleMemory;
         raha::RiskAnalysisOptions riskOptions;
         riskOptions.warnings = &std::cerr;
         raha::RiskAnalyzer riskAnalyzer;
@@ -202,7 +230,8 @@ int main(int argc, char** argv) {
             }
         }
         if (!cacheHit) {
-            analyzer.analyze(program, true);
+            raha::Analyzer analyzer;
+            analyzer.analyze(program, true, accessibleMemory);
             if (!cliStart.empty()) {
                 analyzer.validateCliStartTarget(cliStart);
             }
@@ -221,6 +250,8 @@ int main(int argc, char** argv) {
         options.warnings = &std::cerr;
         options.sourcePath = path;
         options.preconditions = &preconditions;
+        options.gcEnabled = !noGc;
+        options.gcWarnOnly = gcWarnOnly;
         raha::Interpreter interpreter(std::cout, options);
         interpreter.run(program, cliStart);
     } catch (const raha::RahaError& error) {
