@@ -1,0 +1,7 @@
+function jump() {
+    goto done
+label done:
+    return 1
+}
+
+print(jump())
