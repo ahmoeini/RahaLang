@@ -255,7 +255,7 @@ TEST_CASE(precondition_is_deterministic_and_does_not_execute) {
         CHECK_EQ(first.output, second.output);
     }
     {
-        raha_test::RunOutcome executed = raha_test::runSource(source);
+        raha_test::RunOutcome executed = raha_test::runSourceNoGuards(source);
         raha_test::expectError(executed, ErrorPhase::Runtime, 2, "division by zero", __FILE__,
                                __LINE__);
     }

@@ -592,12 +592,12 @@ print(-7 % -3)
 }
 
 TEST_CASE(interpreter_runtime_division_and_modulo_by_zero) {
-    EXPECT_ERROR("print(1 / 0)\n", ErrorPhase::Runtime, 1, "division by zero");
-    EXPECT_ERROR("print(1.5 / 0.0)\n", ErrorPhase::Runtime, 1, "division by zero");
-    EXPECT_ERROR("print(1 % 0)\n", ErrorPhase::Runtime, 1, "modulo by zero");
-    EXPECT_ERROR("print(1.5 % 0)\n", ErrorPhase::Runtime, 1, "modulo by zero");
-    EXPECT_ERROR("x = 0\nprint(5 / x)\n", ErrorPhase::Runtime, 2, "division by zero");
-    EXPECT_ERROR("x = 0\nprint(5 % x)\n", ErrorPhase::Runtime, 2, "modulo by zero");
+    EXPECT_ERROR_NO_GUARDS("print(1 / 0)\n", ErrorPhase::Runtime, 1, "division by zero");
+    EXPECT_ERROR_NO_GUARDS("print(1.5 / 0.0)\n", ErrorPhase::Runtime, 1, "division by zero");
+    EXPECT_ERROR_NO_GUARDS("print(1 % 0)\n", ErrorPhase::Runtime, 1, "modulo by zero");
+    EXPECT_ERROR_NO_GUARDS("print(1.5 % 0)\n", ErrorPhase::Runtime, 1, "modulo by zero");
+    EXPECT_ERROR_NO_GUARDS("x = 0\nprint(5 / x)\n", ErrorPhase::Runtime, 2, "division by zero");
+    EXPECT_ERROR_NO_GUARDS("x = 0\nprint(5 % x)\n", ErrorPhase::Runtime, 2, "modulo by zero");
 }
 
 TEST_CASE(interpreter_unsigned_basic_semantics) {
@@ -840,10 +840,10 @@ f(0, 2.5)
 }
 
 TEST_CASE(interpreter_index_and_bounds_runtime_errors) {
-    EXPECT_ERROR("arr = [1, 2, 3]\nprint(arr[-1])\n", ErrorPhase::Runtime, 2,
-                 "out of bounds");
-    EXPECT_ERROR("arr = [1, 2, 3]\nprint(arr[3])\n", ErrorPhase::Runtime, 2,
-                 "out of bounds");
+    EXPECT_ERROR_NO_GUARDS("arr = [1, 2, 3]\nprint(arr[-1])\n", ErrorPhase::Runtime, 2,
+                           "out of bounds");
+    EXPECT_ERROR_NO_GUARDS("arr = [1, 2, 3]\nprint(arr[3])\n", ErrorPhase::Runtime, 2,
+                           "out of bounds");
     EXPECT_ERROR(
         R"(function get(a, i) {
     return a[i]
@@ -862,7 +862,7 @@ print(get(arr, 1.5))
 )",
         ErrorPhase::Runtime, 2, "array index must be int");
 
-    EXPECT_ERROR(
+    EXPECT_ERROR_NO_GUARDS(
         R"(function get(a, i) {
     return a[i]
 }
@@ -871,7 +871,7 @@ print(get(arr, -1))
 )",
         ErrorPhase::Runtime, 2, "out of bounds");
 
-    EXPECT_ERROR(
+    EXPECT_ERROR_NO_GUARDS(
         R"(function get(a, i) {
     return a[i]
 }
@@ -1028,7 +1028,7 @@ print(x)
 
     EXPECT_ERROR("fixed int x = 1\np = &x\n*p = 2.5\n", ErrorPhase::Runtime, 3,
                  "type mismatch");
-    EXPECT_ERROR(
+    EXPECT_ERROR_NO_GUARDS(
         R"(function identity(v) {
     return v
 }
@@ -1036,7 +1036,7 @@ p = identity(5)
 print(*p)
 )",
         ErrorPhase::Runtime, 5, "not a pointer");
-    EXPECT_ERROR(
+    EXPECT_ERROR_NO_GUARDS(
         R"(function identity(v) {
     return v
 }
@@ -1044,7 +1044,7 @@ p = identity(5)
 *p = 7
 )",
         ErrorPhase::Runtime, 5, "not a pointer");
-    EXPECT_ERROR(
+    EXPECT_ERROR_NO_GUARDS(
         R"(function makePointer() {
     x = 5
     return &x
@@ -1053,7 +1053,7 @@ p = makePointer()
 print(*p)
 )",
         ErrorPhase::Runtime, 6, "dangling pointer");
-    EXPECT_ERROR(
+    EXPECT_ERROR_NO_GUARDS(
         R"(p = 1
 if true {
     x = 5
@@ -1062,7 +1062,7 @@ if true {
 print(*p)
 )",
         ErrorPhase::Runtime, 6, "dangling pointer");
-    EXPECT_ERROR(
+    EXPECT_ERROR_NO_GUARDS(
         R"(p = 1
 for i in 0..2 {
     p = &i

@@ -8,7 +8,8 @@ namespace {
 
 std::string examplesDir() { return RAHA_EXAMPLES_DIR; }
 
-raha_test::RunOutcome runFile(const std::string& name, const std::string& cliStart = {}) {
+raha_test::RunOutcome runFile(const std::string& name, const std::string& cliStart = {},
+                              bool guardsEnabled = true) {
     const std::string path = examplesDir() + "/" + name;
     std::ifstream in(path, std::ios::binary);
     if (!in) {
@@ -17,7 +18,12 @@ raha_test::RunOutcome runFile(const std::string& name, const std::string& cliSta
     }
     std::ostringstream ss;
     ss << in.rdbuf();
-    return raha_test::runSource(ss.str(), cliStart);
+    return raha_test::runSource(ss.str(), cliStart, guardsEnabled);
+}
+
+raha_test::RunOutcome runFileNoGuards(const std::string& name,
+                                      const std::string& cliStart = {}) {
+    return runFile(name, cliStart, false);
 }
 
 raha_test::RunOutcome runFileAnalyze(const std::string& name) {
@@ -87,12 +93,15 @@ TEST_CASE(example_06_syntax_error) {
 
 TEST_CASE(example_07_out_of_bounds) {
     raha_test::RunOutcome r = runFile("07_out_of_bounds.rh");
-    raha_test::expectError(r, raha::ErrorPhase::Runtime, 3, "out of bounds", __FILE__,
-                           __LINE__);
+    raha_test::expectError(r, raha::ErrorPhase::Guard, 3, "array index guard failed at top level",
+                           __FILE__, __LINE__);
     if (!r.output.empty()) {
         raha_test::reportFailure(__FILE__, __LINE__,
-                                 "example 07 must not produce output before the runtime error");
+                                 "example 07 must not produce output before the guard error");
     }
+    raha_test::RunOutcome unguarded = runFileNoGuards("07_out_of_bounds.rh");
+    raha_test::expectError(unguarded, raha::ErrorPhase::Runtime, 3, "out of bounds", __FILE__,
+                           __LINE__);
 }
 
 TEST_CASE(example_08_goto_loop) {
@@ -116,21 +125,28 @@ TEST_CASE(example_11_pointer_write) {
 
 TEST_CASE(example_12_invalid_pointer_deref) {
     raha_test::RunOutcome r = runFile("12_invalid_pointer_deref.rh");
-    raha_test::expectError(r, raha::ErrorPhase::Runtime, 6, "invalid pointer dereference",
-                           __FILE__, __LINE__);
+    raha_test::expectError(r, raha::ErrorPhase::Guard, 6,
+                           "cannot dereference non-pointer value (got int)", __FILE__,
+                           __LINE__);
     if (!r.output.empty()) {
         raha_test::reportFailure(__FILE__, __LINE__,
-                                 "example 12 must not produce output before the runtime error");
+                                 "example 12 must not produce output before the guard error");
     }
+    raha_test::RunOutcome unguarded = runFileNoGuards("12_invalid_pointer_deref.rh");
+    raha_test::expectError(unguarded, raha::ErrorPhase::Runtime, 6,
+                           "invalid pointer dereference", __FILE__, __LINE__);
 }
 
 TEST_CASE(example_13_dangling_pointer) {
     raha_test::RunOutcome r = runFile("13_dangling_pointer.rh");
-    raha_test::expectError(r, raha::ErrorPhase::Runtime, 7, "dangling pointer", __FILE__, __LINE__);
+    raha_test::expectError(r, raha::ErrorPhase::Guard, 7, "dangling pointer", __FILE__, __LINE__);
     if (!r.output.empty()) {
         raha_test::reportFailure(__FILE__, __LINE__,
-                                 "example 13 must not produce output before the runtime error");
+                                 "example 13 must not produce output before the guard error");
     }
+    raha_test::RunOutcome unguarded = runFileNoGuards("13_dangling_pointer.rh");
+    raha_test::expectError(unguarded, raha::ErrorPhase::Runtime, 7, "dangling pointer",
+                           __FILE__, __LINE__);
 }
 
 TEST_CASE(example_14_startpoint_main) {
@@ -194,6 +210,82 @@ TEST_CASE(example_22_precondition_none) {
                             __FILE__, __LINE__);
 }
 
+TEST_CASE(examples_stage4_guard_array_bounds) {
+    raha_test::RunOutcome guarded = runFile("23_guard_array_bounds.rh");
+    raha_test::expectError(guarded, raha::ErrorPhase::Guard, 6,
+                           "precondition guard failed at entry to function 'get'", __FILE__,
+                           __LINE__);
+    raha_test::expectError(guarded, raha::ErrorPhase::Guard, 6,
+                           "index expression evaluated to 5, len(arr) = 3", __FILE__,
+                           __LINE__);
+    raha_test::RunOutcome unguarded = runFileNoGuards("23_guard_array_bounds.rh");
+    raha_test::expectError(unguarded, raha::ErrorPhase::Runtime, 2, "out of bounds", __FILE__,
+                           __LINE__);
+}
+
+TEST_CASE(examples_stage4_guard_division) {
+    raha_test::RunOutcome guarded = runFile("24_guard_division.rh");
+    raha_test::expectError(guarded, raha::ErrorPhase::Guard, 5,
+                           "precondition guard failed at entry to function 'divide'", __FILE__,
+                           __LINE__);
+    raha_test::expectError(guarded, raha::ErrorPhase::Guard, 5, "y != 0", __FILE__, __LINE__);
+    raha_test::RunOutcome unguarded = runFileNoGuards("24_guard_division.rh");
+    raha_test::expectError(unguarded, raha::ErrorPhase::Runtime, 2, "division by zero",
+                           __FILE__, __LINE__);
+}
+
+TEST_CASE(examples_stage4_guard_pointer) {
+    raha_test::RunOutcome guarded = runFile("25_guard_pointer.rh");
+    raha_test::expectError(guarded, raha::ErrorPhase::Guard, 10,
+                           "precondition guard failed at entry to function 'read'", __FILE__,
+                           __LINE__);
+    raha_test::expectError(guarded, raha::ErrorPhase::Guard, 10,
+                           "parameter 'p' is not a pointer, got int", __FILE__, __LINE__);
+    raha_test::RunOutcome unguarded = runFileNoGuards("25_guard_pointer.rh");
+    raha_test::expectError(unguarded, raha::ErrorPhase::Runtime, 2, "not a pointer", __FILE__,
+                           __LINE__);
+}
+
+TEST_CASE(examples_stage4_guard_loop) {
+    raha_test::RunOutcome guarded = runFile("26_guard_loop.rh");
+    raha_test::expectError(guarded, raha::ErrorPhase::Guard, 8,
+                           "precondition guard failed at entry to function 'countdown'", __FILE__,
+                           __LINE__);
+    raha_test::expectError(guarded, raha::ErrorPhase::Guard, 8,
+                           "parameter 'n' evaluated to -2", __FILE__, __LINE__);
+    raha_test::RunOutcome unguarded = runFileNoGuards("26_guard_loop.rh");
+    raha_test::expectOutput(unguarded, "-2\n", __FILE__, __LINE__);
+}
+
+TEST_CASE(examples_stage4_guard_healthy_output_unchanged) {
+    raha_test::RunOutcome guarded = runFile("27_guard_healthy.rh");
+    raha_test::expectOutput(guarded, "12\n4\n9\n", __FILE__, __LINE__);
+    raha_test::RunOutcome unguarded = runFileNoGuards("27_guard_healthy.rh");
+    raha_test::expectOutput(unguarded, "12\n4\n9\n", __FILE__, __LINE__);
+    CHECK_EQ(guarded.output, unguarded.output);
+}
+
+TEST_CASE(examples_stage4_analyze_output_unchanged) {
+    raha_test::RunOutcome analyzed = runFileAnalyze("28_guard_analyze_unchanged.rh");
+    raha_test::expectOutput(analyzed,
+                            "function get(arr, i):\n"
+                            "  requires 0 <= i < len(arr)\n"
+                            "function divide(x, y):\n"
+                            "  requires y != 0\n"
+                            "function read(p):\n"
+                            "  requires p != null\n"
+                            "function advance(n):\n"
+                            "  requires n >= 0\n",
+                            __FILE__, __LINE__);
+    raha_test::RunOutcome guarded = runFile("28_guard_analyze_unchanged.rh");
+    raha_test::expectError(guarded, raha::ErrorPhase::Guard, 21,
+                           "precondition guard failed at entry to function 'get'", __FILE__,
+                           __LINE__);
+    raha_test::RunOutcome unguarded = runFileNoGuards("28_guard_analyze_unchanged.rh");
+    raha_test::expectError(unguarded, raha::ErrorPhase::Runtime, 2, "out of bounds", __FILE__,
+                           __LINE__);
+}
+
 TEST_CASE(examples_directory_contains_all_files) {
     const char* names[] = {
         "01_while.rh", "02_factorial.rh", "03_array_forof.rh", "04_if_else_braces.rh",
@@ -204,7 +296,9 @@ TEST_CASE(examples_directory_contains_all_files) {
         "16_missing_start_target.rh", "17_parameterized_start_target.rh",
         "18_precondition_array_index.rh", "19_precondition_division.rh",
         "20_precondition_pointer.rh", "21_precondition_loop.rh",
-        "22_precondition_none.rh"};
+        "22_precondition_none.rh", "23_guard_array_bounds.rh", "24_guard_division.rh",
+        "25_guard_pointer.rh", "26_guard_loop.rh", "27_guard_healthy.rh",
+        "28_guard_analyze_unchanged.rh"};
     for (const char* name : names) {
         std::ifstream in(examplesDir() + "/" + name, std::ios::binary);
         if (!in) {

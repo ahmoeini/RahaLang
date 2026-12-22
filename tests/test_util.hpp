@@ -70,7 +70,8 @@ struct RunOutcome {
     std::string message;
 };
 
-inline RunOutcome runSource(const std::string& source, const std::string& cliStart = {}) {
+inline RunOutcome runSource(const std::string& source, const std::string& cliStart = {},
+                            bool guardsEnabled = true) {
     RunOutcome result;
     try {
         raha::Lexer lexer(source);
@@ -81,7 +82,9 @@ inline RunOutcome runSource(const std::string& source, const std::string& cliSta
         analyzer.analyze(program);
         if (!cliStart.empty()) analyzer.validateCliStartTarget(cliStart);
         std::ostringstream out;
-        raha::Interpreter interpreter(out);
+        raha::InterpreterOptions options;
+        options.guardsEnabled = guardsEnabled;
+        raha::Interpreter interpreter(out, options);
         interpreter.run(program, cliStart);
         result.ok = true;
         result.output = out.str();
@@ -93,6 +96,11 @@ inline RunOutcome runSource(const std::string& source, const std::string& cliSta
         result.message = error.message();
     }
     return result;
+}
+
+inline RunOutcome runSourceNoGuards(const std::string& source,
+                                    const std::string& cliStart = {}) {
+    return runSource(source, cliStart, false);
 }
 
 inline RunOutcome analyzeSource(const std::string& source) {
@@ -219,6 +227,12 @@ inline void expectOutput(const RunOutcome& result, const std::string& expected,
 #define EXPECT_ERROR(src, phase, line, substr)                                    \
     do {                                                                          \
         auto r_ = ::raha_test::runSource(src);                                    \
+        ::raha_test::expectError(r_, (phase), (line), (substr), __FILE__, __LINE__); \
+    } while (0)
+
+#define EXPECT_ERROR_NO_GUARDS(src, phase, line, substr)                          \
+    do {                                                                          \
+        auto r_ = ::raha_test::runSourceNoGuards(src);                            \
         ::raha_test::expectError(r_, (phase), (line), (substr), __FILE__, __LINE__); \
     } while (0)
 
