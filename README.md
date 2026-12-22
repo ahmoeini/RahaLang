@@ -1,6 +1,6 @@
 # Raha Lang
 
-Raha Lang is a small interpreter for the Raha programming language, written in C++17. It implements the stage 1 language core, the stage 2 control-flow and pointer extensions, the stage 3 static precondition analysis, the stage 4 runtime guards, the stage 5 nonfatal runtime recovery policy, and the stage 6 deterministic risk heuristic.
+Raha Lang is a small interpreter for the Raha programming language, written in C++17. It implements the stage 1 language core, the stage 2 control-flow and pointer extensions, the stage 3 static precondition analysis, the stage 4 runtime guards, the stage 5 nonfatal runtime recovery policy, the stage 6 deterministic risk heuristic, and the stage 7 deterministic analysis cache.
 
 ## Building and Testing
 
@@ -17,16 +17,17 @@ On Windows the resulting binaries are `build/raha.exe` and `build/raha_tests.exe
 ## Running Programs
 
 ```
-raha <file.rh> [--start <function>] [--no-guards] [--strict]
+raha <file.rh> [--start <function>] [--no-guards] [--strict] [--no-cache]
+raha <file.rh> --clear-cache
 raha <file.rh> --analyze
 raha <file.rh> --risk
 ```
 
-The optional `--start <function>` argument selects the program entry point from the command line. The optional `--no-guards` argument disables the stage 4 runtime guards and restores the stage 3 runtime checks and messages. The optional `--strict` argument disables stage 5 recovery so recoverable runtime errors fail fast with the `strict` phase. The `--analyze` option runs the static precondition analysis and prints its report without executing the program. The `--risk` option runs the stage 6 deterministic risk heuristic and prints its report without executing the program. `--analyze` cannot be combined with `--start`, `--no-guards`, or `--strict`. `--risk` cannot be combined with `--analyze`, `--start`, `--no-guards`, or `--strict`. These options must follow the source path as shown above; any other argument shape prints the usage line and exits with code 2. An unreadable source file also exits with code 2.
+The optional `--start <function>` argument selects the program entry point from the command line. The optional `--no-guards` argument disables the stage 4 runtime guards and restores the stage 3 runtime checks and messages. The optional `--strict` argument disables stage 5 recovery so recoverable runtime errors fail fast with the `strict` phase. The optional `--no-cache` argument disables the stage 7 analysis cache for that run. The `--clear-cache` option removes the analysis cache directory for the source location without parsing or executing the program. The `--analyze` option runs the static precondition analysis and prints its report without executing the program. The `--risk` option runs the stage 6 deterministic risk heuristic and prints its report without executing the program. `--analyze` cannot be combined with `--start`, `--no-guards`, `--strict`, `--no-cache`, or `--clear-cache`. `--risk` cannot be combined with `--analyze`, `--start`, `--no-guards`, `--strict`, `--no-cache`, or `--clear-cache`. `--clear-cache` cannot be combined with `--no-cache`, `--start`, `--no-guards`, `--strict`, `--analyze`, or `--risk`. These options must follow the source path as shown above; any other argument shape prints the usage line and exits with code 2. An unreadable source file also exits with code 2.
 
 Exit codes:
 
-- `0`: program finished successfully, including runs that recovered from recoverable errors, and a successful `--analyze` or `--risk` operation
+- `0`: program finished successfully, including runs that recovered from recoverable errors, a successful `--analyze` or `--risk` operation, and a successful `--clear-cache` operation
 - `1`: a Raha syntax, analysis, guard, runtime, or strict error occurred
 - `2`: invalid command-line usage or unreadable input file
 
@@ -337,7 +338,40 @@ function read(p):
 
 Points are grouped under `top level:` first and then under each function in definition order. Functions without risk points are omitted. Within a group, points are sorted by line and column. If the whole program has no risk points, the report is exactly `(no risk points)`. Repeating the analysis on the same source always produces the same report.
 
-The `--risk` option uses the execution-mode analyzer, so recoverable undefined reads and implicit numeric mismatches from stage 5 do not prevent a risk report. Syntax errors, missing `goto` labels, pointer-depth violations, redefinitions, invalid start targets, and other structural errors still stop the report with their normal diagnostics. `--risk` cannot be combined with `--analyze`, `--start`, `--no-guards`, or `--strict`. Those invalid combinations print the usage line and exit with code 2. `--analyze` remains strict and unchanged, and normal execution keeps identical output and guard behavior.
+The `--risk` option uses the execution-mode analyzer, so recoverable undefined reads and implicit numeric mismatches from stage 5 do not prevent a risk report. Syntax errors, missing `goto` labels, pointer-depth violations, redefinitions, invalid start targets, and other structural errors still stop the report with their normal diagnostics. `--risk` cannot be combined with `--analyze`, `--start`, `--no-guards`, `--strict`, `--no-cache`, or `--clear-cache`. Those invalid combinations print the usage line and exit with code 2. `--analyze` remains strict and unchanged, and normal execution keeps identical output and guard behavior.
+
+## Stage 7 Features
+
+### Deterministic Analysis Cache
+
+Stage 7 adds a deterministic on-disk analysis cache that avoids repeating stage 3 precondition collection, stage 6 risk heuristic scoring, and stage 4 guard decision planning when the same source is run again with the same configuration. The cache only stores analysis data. It never stores program output, variable values, runtime recovery results such as the default recovery value `0`, or runtime errors. It is a performance and analysis-reuse mechanism for risk reduction, not a proof of safety and not a security boundary.
+
+The cache lives in a `.raha_cache` directory next to the source file. Each cache entry is named `<key-hex>.cache` inside that directory. The directory can be deleted manually at any time without harming the program, and `raha <file.rh> --clear-cache` removes the whole `.raha_cache` directory for that source location without parsing or executing the program. Because the directory is shared by all source files in the same folder, clearing it removes all cached entries for that folder.
+
+The composite cache key is a SHA-256 hash computed from a canonical serialization of:
+
+- the complete source text of the `.rh` file
+- the interpreter version identifier `raha-0.7.0`
+- the risk heuristic version identifier, currently `1`
+- the risk thresholds `7` for `boundary` and `9` for `high`
+- the cache format version, currently `1`
+- the execution configuration that affects analysis: whether guards are enabled, whether strict mode is enabled, and the CLI `--start` function name if any
+
+The file path is not part of the key and is not stored in the cache content, so moving the same source and configuration to another directory reuses the same key. Changing the source, interpreter version, heuristic version, risk thresholds, format version, `--no-guards`, `--strict`, or `--start` changes the key and causes a full analysis instead of a cache hit. The SHA-256 implementation is self-contained and uses only the C++17 standard library; no external hashing library is required.
+
+The cache file uses a binary format with an eight-byte magic header, a format version, the 32-byte key, the payload length, a SHA-256 hash of the payload, and a length-prefixed payload. The payload stores:
+
+- the SHA-256 hash of the source text, checked against the current source on load
+- stage 3 function preconditions with requirement kind, text, parameter, upper-bound information, entry-checkability, and source positions for expression rebinding
+- the stage 6 risk report string with all scores and labels
+- structured risk point records for every reported point, including group header, kind, line, column, rendered text, the 13 heuristic features, heuristic score, and final score
+- stage 4 guard decision records for array index, division, modulo, dereference, and entry guard points
+
+Stage 5 recovery behavior is runtime policy and is not cached as separate analysis data; only the strict/guard configuration that influences analysis is part of the key. Analysis errors are never cached. A cache entry with a mismatched source hash, malformed risk record, inconsistent features, invalid score combination, or report that does not match its risk records is rejected as invalid.
+
+On a cache miss or after a corrupt or stale entry, execution parses and analyzes the program as in earlier stages. After a successful analysis it writes the cache entry atomically through a temporary file, ignoring any write failure silently, and then runs the program. On a cache hit, the interpreter parses the source to build the current AST, rebinds cached precondition expressions to that AST, skips precondition collection and guard decision planning, and validates the cached risk records against the current AST with a fresh scan. If the cache entry is missing, has a different key, has invalid magic or format version, fails its payload hash or length checks, contains truncated or malformed fields, has invalid risk records, has a mismatched source hash, or its preconditions cannot be rebound to the parsed program, the interpreter silently falls back to full analysis without crashing or printing a cache error. A later successful analysis replaces the invalid entry.
+
+The cache never hides fatal errors. A program with a syntax, analysis, guard, or runtime error still reports that error on every run; an out-of-bounds program for example fails with the guard error on the first run and again on a cache hit. Healthy programs produce identical output, warnings, and exit codes with or without the cache, and repeated runs with the same source and configuration produce byte-identical cache entries. `--no-cache` always performs full analysis and neither reads nor writes cache entries. `--analyze` and `--risk` always produce fresh uncached reports and neither read nor write cache entries. The cache format uses a checksum to detect accidental corruption and simple manual edits; it is not encrypted or authenticated against deliberate recomputation.
 
 ## Examples
 
@@ -384,12 +418,14 @@ The `examples` directory contains language examples and acceptance checks:
 - `39_risk_deref_input.rh`: risk report for dereference of a parameter-derived pointer
 - `40_risk_goto.rh`: risk report for `goto`
 - `41_risk_none.rh`: program with no risk points
+- `42_cache_healthy.rh`: healthy program used for first-run cache population, second-run cache reuse, stale-key and `--no-guards` key changes, corrupt-entry fallback, and unchanged output checks
+- `43_cache_fatal_oob.rh`: fatal array bounds guard or runtime error that must repeat even when a valid cached analysis is present
 
-Some examples intentionally fail with analysis, guard, runtime, or strict errors and are checked for the expected phase, line, and diagnostic message by the test suite. The guard examples are tested both with default guards and with `--no-guards`, recovery examples are checked for `[recover]` warnings and strict failures, risk examples are checked for deterministic `--risk` reports, and the precondition examples are also checked through `--analyze` for deterministic report output.
+Some examples intentionally fail with analysis, guard, runtime, or strict errors and are checked for the expected phase, line, and diagnostic message by the test suite. The guard examples are tested both with default guards and with `--no-guards`, recovery examples are checked for `[recover]` warnings and strict failures, risk examples are checked for deterministic `--risk` reports, cache examples are checked for cache hits, stale keys, corrupt-entry fallback, `--no-cache`, `--clear-cache`, and repeated fatal errors, and the precondition examples are also checked through `--analyze` for deterministic report output.
 
 ## Tests
 
-The `raha_tests` executable contains unit tests for the lexer, parser, analyzer, precondition analysis, guards, recovery, risk heuristic, and interpreter, plus acceptance tests for all examples. Run everything through CTest with:
+The `raha_tests` executable contains unit tests for the lexer, parser, analyzer, precondition analysis, guards, recovery, risk heuristic, analysis cache, and interpreter, plus acceptance tests for all examples. A separate `raha_cache_cli` CTest script runs the `raha` executable against temporary copies of the cache examples and verifies cache creation, cache hits without rewriting entries, corrupt-entry fallback and repair, `--no-cache`, `--analyze` and `--risk` cache isolation, `--clear-cache`, stale-source and configuration key changes, repeated fatal errors, and invalid CLI combinations. Run everything through CTest with:
 
 ```
 ctest --test-dir build --output-on-failure
