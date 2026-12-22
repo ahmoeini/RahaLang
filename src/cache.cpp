@@ -633,7 +633,7 @@ bool readRequirement(BinaryReader& reader,
 bool readRiskPoint(BinaryReader& reader, RiskPointRecord& point) {
     if (!reader.readString(point.section) || point.section.empty()) return false;
     std::uint8_t kindByte = 0;
-    if (!reader.readU8(kindByte) || kindByte > 4) return false;
+    if (!reader.readU8(kindByte) || kindByte > 7) return false;
     point.kind = static_cast<RiskPointKind>(kindByte);
     if (!reader.readI32(point.line) || !reader.readI32(point.col)) return false;
     if (point.line <= 0 || point.col <= 0) return false;

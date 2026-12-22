@@ -12,8 +12,8 @@
 
 namespace raha {
 
-constexpr int kCacheFormatVersion = 3;
-constexpr const char* kInterpreterVersion = "raha-0.9.0";
+constexpr int kCacheFormatVersion = 4;
+constexpr const char* kInterpreterVersion = "raha-0.10.0";
 
 using CacheKeyBytes = std::array<std::uint8_t, 32>;
 
