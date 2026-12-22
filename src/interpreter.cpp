@@ -109,10 +109,29 @@ bool numericLess(const Value& a, const Value& b) {
 
 }
 
-Interpreter::Interpreter(std::ostream& out) : out_(out) {}
+Interpreter::Interpreter(std::ostream& out, bool guardsEnabled)
+    : Interpreter(out, InterpreterOptions{guardsEnabled, nullptr}) {}
+
+Interpreter::Interpreter(std::ostream& out, InterpreterOptions options)
+    : out_(out), guardsEnabled_(options.guardsEnabled), guardChecker_(options.guardsEnabled),
+      cachedPreconditions_(options.preconditions) {}
 
 void Interpreter::fail(int line, int col, const std::string& message) const {
     throw RahaError(ErrorPhase::Runtime, line, col, message);
+}
+
+std::string Interpreter::currentFunctionName() const {
+    if (functionStack_.empty()) return {};
+    return functionStack_.back();
+}
+
+PointerStatus Interpreter::pointerStatus(const Value& value) const {
+    if (!value.isPtr()) return PointerStatus::NotPointer;
+    const PointerValue& pointer = value.asPtr();
+    if (pointer.id == 0 || pointer.id > cells_.size()) return PointerStatus::Invalid;
+    const Cell& cell = cells_[static_cast<size_t>(pointer.id - 1)];
+    if (!cell.alive || cell.generation != pointer.generation) return PointerStatus::Dangling;
+    return PointerStatus::Valid;
 }
 
 std::string Interpreter::effectiveStartName(const Program& program,
@@ -192,6 +211,10 @@ void Interpreter::assignCell(Cell& cell, const Value& value, int line, int col) 
 }
 
 Interpreter::Cell& Interpreter::derefCell(const Value& pointerValue, int line, int col) {
+    if (guardsEnabled_) {
+        guardChecker_.checkDereference(pointerValue, pointerStatus(pointerValue), line, col,
+                                       currentFunctionName());
+    }
     if (!pointerValue.isPtr()) {
         fail(line, col, "invalid pointer dereference: value is not a pointer (got: " +
                             std::string(valueTypeName(pointerValue)) + ")");
@@ -212,7 +235,19 @@ void Interpreter::run(const Program& program, const std::string& cliStart) {
     cells_.clear();
     freeCells_.clear();
     compiled_.clear();
+    preconditions_.clear();
+    functionStack_.clear();
     callDepth_ = 0;
+    if (cachedPreconditions_ != nullptr) {
+        for (const auto& report : *cachedPreconditions_) {
+            preconditions_[report.functionName] = report;
+        }
+    } else {
+        PreconditionAnalyzer preconditionAnalyzer;
+        for (auto& report : preconditionAnalyzer.collect(program)) {
+            preconditions_[report.functionName] = std::move(report);
+        }
+    }
     activeStartName_ = effectiveStartName(program, cliStart);
     if (activeStartName_.empty()) {
         runTopLevel(program);
@@ -811,6 +846,8 @@ Interpreter::CallResult Interpreter::callUserFunction(const FunctionDef& def,
 
     std::vector<Value> boundValues;
     boundValues.reserve(def.params.size());
+    std::map<std::string, Value> argumentValues;
+    std::map<std::string, PointerStatus> pointerStatuses;
     for (size_t i = 0; i < def.params.size(); ++i) {
         const Param& param = def.params[i];
         Value bound = param.hasType
@@ -818,6 +855,16 @@ Interpreter::CallResult Interpreter::callUserFunction(const FunctionDef& def,
                                               "parameter")
                           : args[i];
         boundValues.push_back(bound);
+        argumentValues[param.name] = bound;
+        pointerStatuses[param.name] = pointerStatus(bound);
+    }
+
+    if (guardsEnabled_) {
+        auto preconditionIt = preconditions_.find(def.name);
+        if (preconditionIt != preconditions_.end()) {
+            guardChecker_.checkEntry(preconditionIt->second, argumentValues, pointerStatuses,
+                                     line, col);
+        }
     }
 
     auto callEnv = std::make_shared<Environment>(ScopeKind::Function, def.closure);
@@ -829,6 +876,16 @@ Interpreter::CallResult Interpreter::callUserFunction(const FunctionDef& def,
             declareVariable(callEnv, param.name, boundValues[i]);
         }
     }
+
+    struct FunctionNameGuard {
+        std::vector<std::string>& stack;
+        explicit FunctionNameGuard(std::vector<std::string>& target, const std::string& name)
+            : stack(target) {
+            stack.push_back(name);
+        }
+        ~FunctionNameGuard() { stack.pop_back(); }
+    } functionNameGuard{functionStack_, def.name};
+
     return executeCompiledFunction(def, callEnv);
 }
 
@@ -1095,6 +1152,9 @@ unsigned long long Interpreter::arrayIndex(const Value& value, size_t length, in
                                            int col) const {
     if (!value.isInteger()) {
         fail(line, col, "array index must be int (got: " + std::string(valueTypeName(value)) + ")");
+    }
+    if (guardsEnabled_) {
+        guardChecker_.checkArrayIndex(value, length, line, col, currentFunctionName());
     }
     unsigned long long idx = 0;
     if (value.isInt()) {
@@ -1418,7 +1478,10 @@ Value Interpreter::evalBinary(BinaryExpr& expr, const std::shared_ptr<Environmen
     if (expr.op == BinaryOp::Div) {
         double x = toDouble(a);
         double y = toDouble(b);
-        if (y == 0.0) fail(expr.line, expr.col, "division by zero");
+        if (y == 0.0) {
+            guardChecker_.checkZeroDivisor(false, expr.line, expr.col, currentFunctionName());
+            fail(expr.line, expr.col, "division by zero");
+        }
         return Value(x / y);
     }
 
@@ -1430,7 +1493,11 @@ Value Interpreter::evalBinary(BinaryExpr& expr, const std::shared_ptr<Environmen
             case BinaryOp::Sub: return Value(x - y);
             case BinaryOp::Mul: return Value(x * y);
             case BinaryOp::Mod:
-                if (y == 0.0) fail(expr.line, expr.col, "modulo by zero");
+                if (y == 0.0) {
+                    guardChecker_.checkZeroDivisor(true, expr.line, expr.col,
+                                                   currentFunctionName());
+                    fail(expr.line, expr.col, "modulo by zero");
+                }
                 return Value(std::fmod(x, y));
             default: break;
         }
@@ -1451,7 +1518,10 @@ Value Interpreter::evalBinary(BinaryExpr& expr, const std::shared_ptr<Environmen
         else if (expr.op == BinaryOp::Sub) ok = subULL(ua, ub, out);
         else if (expr.op == BinaryOp::Mul) ok = mulULL(ua, ub, out);
         else if (expr.op == BinaryOp::Mod) {
-            if (ub == 0) fail(expr.line, expr.col, "modulo by zero");
+            if (ub == 0) {
+                guardChecker_.checkZeroDivisor(true, expr.line, expr.col, currentFunctionName());
+                fail(expr.line, expr.col, "modulo by zero");
+            }
             out = ua % ub;
         } else {
             fail(expr.line, expr.col, "unknown operator for unsigned int");
@@ -1476,7 +1546,10 @@ Value Interpreter::evalBinary(BinaryExpr& expr, const std::shared_ptr<Environmen
         return Value(out);
     }
     if (expr.op == BinaryOp::Mod) {
-        if (y == 0) fail(expr.line, expr.col, "modulo by zero");
+        if (y == 0) {
+            guardChecker_.checkZeroDivisor(true, expr.line, expr.col, currentFunctionName());
+            fail(expr.line, expr.col, "modulo by zero");
+        }
         if (x == LLONG_MIN && y == -1) return Value(0LL);
         return Value(x % y);
     }

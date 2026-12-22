@@ -37,19 +37,44 @@ int main(int argc, char** argv) {
     std::string path;
     std::string cliStart;
     bool analyzeOnly = false;
-    if (argc == 2) {
-        path = argv[1];
-    } else if (argc == 3 && std::string(argv[1]) != "--analyze" &&
-               std::string(argv[2]) == "--analyze") {
-        path = argv[1];
-        analyzeOnly = true;
-    } else if (argc == 4 && std::string(argv[1]) != "--start" &&
-               std::string(argv[2]) == "--start" && argv[3][0] != '\0' &&
-               argv[3][0] != '-') {
-        path = argv[1];
-        cliStart = argv[3];
-    } else {
-        std::cerr << "Usage: raha <file.rh> [--start <name>] [--analyze]\n";
+    bool noGuards = false;
+    bool hasStart = false;
+    const std::string usage =
+        "Usage: raha <file.rh> [--start <name>] [--no-guards] | raha <file.rh> --analyze\n";
+    if (argc < 2) {
+        std::cerr << usage;
+        return 2;
+    }
+    path = argv[1];
+    for (int i = 2; i < argc; ++i) {
+        std::string arg = argv[i];
+        if (arg == "--analyze") {
+            if (analyzeOnly) {
+                std::cerr << usage;
+                return 2;
+            }
+            analyzeOnly = true;
+        } else if (arg == "--no-guards") {
+            if (noGuards) {
+                std::cerr << usage;
+                return 2;
+            }
+            noGuards = true;
+        } else if (arg == "--start") {
+            if (hasStart || i + 1 >= argc || argv[i + 1][0] == '\0' ||
+                (argv[i + 1][0] == '-' && argv[i + 1][1] == '-')) {
+                std::cerr << usage;
+                return 2;
+            }
+            cliStart = argv[++i];
+            hasStart = true;
+        } else {
+            std::cerr << usage;
+            return 2;
+        }
+    }
+    if (analyzeOnly && (noGuards || hasStart)) {
+        std::cerr << usage;
         return 2;
     }
     bool ok = false;
@@ -73,7 +98,13 @@ int main(int argc, char** argv) {
         if (!cliStart.empty()) {
             analyzer.validateCliStartTarget(cliStart);
         }
-        raha::Interpreter interpreter(std::cout);
+        raha::PreconditionAnalyzer preconditionAnalyzer;
+        const std::vector<raha::FunctionPreconditions> preconditions =
+            preconditionAnalyzer.collect(program);
+        raha::InterpreterOptions options;
+        options.guardsEnabled = !noGuards;
+        options.preconditions = &preconditions;
+        raha::Interpreter interpreter(std::cout, options);
         interpreter.run(program, cliStart);
     } catch (const raha::RahaError& error) {
         std::cerr << path << ": " << raha::formatError(error) << "\n";

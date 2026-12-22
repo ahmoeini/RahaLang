@@ -2,6 +2,8 @@
 
 #include "ast.hpp"
 #include "environment.hpp"
+#include "guard.hpp"
+#include "precondition.hpp"
 #include "types.hpp"
 
 #include <cstdint>
@@ -14,9 +16,15 @@
 
 namespace raha {
 
+struct InterpreterOptions {
+    bool guardsEnabled = true;
+    const std::vector<FunctionPreconditions>* preconditions = nullptr;
+};
+
 class Interpreter {
 public:
-    explicit Interpreter(std::ostream& out);
+    explicit Interpreter(std::ostream& out, bool guardsEnabled = true);
+    Interpreter(std::ostream& out, InterpreterOptions options);
 
     void run(const Program& program, const std::string& cliStart = "");
 
@@ -126,13 +134,20 @@ private:
     static constexpr int kMaxCallDepth = 100;
 
     std::ostream& out_;
+    bool guardsEnabled_ = true;
+    GuardChecker guardChecker_;
+    const std::vector<FunctionPreconditions>* cachedPreconditions_ = nullptr;
     int callDepth_ = 0;
     std::vector<Cell> cells_;
     std::vector<std::size_t> freeCells_;
     std::map<const Block*, std::shared_ptr<CompiledFunction>> compiled_;
+    std::map<std::string, FunctionPreconditions> preconditions_;
+    std::vector<std::string> functionStack_;
     std::string activeStartName_;
 
     [[noreturn]] void fail(int line, int col, const std::string& message) const;
+    std::string currentFunctionName() const;
+    PointerStatus pointerStatus(const Value& value) const;
 
     std::uint64_t createCell(const std::string& name, const Value& value, bool fixed,
                              DeclaredTypeKind lock);
