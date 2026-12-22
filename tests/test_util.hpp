@@ -6,6 +6,7 @@
 #include "lexer.hpp"
 #include "parser.hpp"
 #include "precondition.hpp"
+#include "risk.hpp"
 
 #include <exception>
 #include <iostream>
@@ -125,6 +126,28 @@ inline RunOutcome analyzeSource(const std::string& source) {
         analyzer.analyze(program);
         raha::PreconditionAnalyzer preconditionAnalyzer;
         result.output = preconditionAnalyzer.analyze(program);
+        result.ok = true;
+    } catch (const raha::RahaError& error) {
+        result.hasError = true;
+        result.phase = error.phase();
+        result.line = error.line();
+        result.col = error.col();
+        result.message = error.message();
+    }
+    return result;
+}
+
+inline RunOutcome riskSource(const std::string& source) {
+    RunOutcome result;
+    try {
+        raha::Lexer lexer(source);
+        std::vector<raha::Token> tokens = lexer.tokenize();
+        raha::Parser parser(std::move(tokens));
+        raha::Program program = parser.parseProgram();
+        raha::Analyzer analyzer;
+        analyzer.analyze(program, true);
+        raha::RiskAnalyzer riskAnalyzer;
+        result.output = riskAnalyzer.analyze(program);
         result.ok = true;
     } catch (const raha::RahaError& error) {
         result.hasError = true;

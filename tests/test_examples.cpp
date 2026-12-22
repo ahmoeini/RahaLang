@@ -62,6 +62,18 @@ raha_test::RunOutcome runFileAnalyze(const std::string& name) {
     return raha_test::analyzeSource(ss.str());
 }
 
+raha_test::RunOutcome runFileRisk(const std::string& name) {
+    const std::string path = examplesDir() + "/" + name;
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        raha_test::reportFailure(__FILE__, __LINE__, "cannot read example file: " + path);
+        return {};
+    }
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    return raha_test::riskSource(ss.str());
+}
+
 void expectFileOutput(const std::string& name, const std::string& expected,
                       const char* file, int fileLine) {
     raha_test::RunOutcome r = runFile(name);
@@ -430,6 +442,131 @@ TEST_CASE(examples_stage5_healthy_and_analyze_unchanged) {
     }
 }
 
+TEST_CASE(examples_stage6_risk_reports) {
+    {
+        raha_test::RunOutcome r = runFileRisk("36_risk_array_input.rh");
+        raha_test::expectOutputOnly(r,
+                                    "top level:\n"
+                                    "  line 5: get([10, 20, 30], 1) risk=3 (low)\n"
+                                    "function get(arr, i):\n"
+                                    "  line 2: arr[i] risk=7 (boundary)\n",
+                                    __FILE__, __LINE__);
+        raha_test::RunOutcome second = runFileRisk("36_risk_array_input.rh");
+        CHECK_EQ(r.output, second.output);
+        expectFileOutput("36_risk_array_input.rh", "20\n", __FILE__, __LINE__);
+    }
+    {
+        raha_test::RunOutcome r = runFileRisk("37_risk_array_constant.rh");
+        raha_test::expectOutputOnly(r,
+                                    "top level:\n"
+                                    "  line 6: first() risk=4 (low)\n"
+                                    "function first():\n"
+                                    "  line 3: values[0] risk=1 (low)\n",
+                                    __FILE__, __LINE__);
+        expectFileOutput("37_risk_array_constant.rh", "10\n", __FILE__, __LINE__);
+    }
+    {
+        raha_test::RunOutcome r = runFileRisk("38_risk_division_input.rh");
+        raha_test::expectOutputOnly(r,
+                                    "top level:\n"
+                                    "  line 5: divide(10, 2) risk=3 (low)\n"
+                                    "function divide(x, y):\n"
+                                    "  line 2: x / y risk=7 (boundary)\n",
+                                    __FILE__, __LINE__);
+        expectFileOutput("38_risk_division_input.rh", "5\n", __FILE__, __LINE__);
+    }
+    {
+        raha_test::RunOutcome r = runFileRisk("39_risk_deref_input.rh");
+        raha_test::expectOutputOnly(r,
+                                    "top level:\n"
+                                    "  line 6: read(&value) risk=3 (low)\n"
+                                    "function read(p):\n"
+                                    "  line 2: *p risk=9 (high)\n",
+                                    __FILE__, __LINE__);
+        expectFileOutput("39_risk_deref_input.rh", "5\n", __FILE__, __LINE__);
+    }
+    {
+        raha_test::RunOutcome r = runFileRisk("40_risk_goto.rh");
+        raha_test::expectOutputOnly(r,
+                                    "top level:\n"
+                                    "  line 7: jump() risk=4 (low)\n"
+                                    "function jump():\n"
+                                    "  line 2: goto done risk=3 (low)\n",
+                                    __FILE__, __LINE__);
+        expectFileOutput("40_risk_goto.rh", "1\n", __FILE__, __LINE__);
+    }
+    {
+        raha_test::RunOutcome r = runFileRisk("41_risk_none.rh");
+        raha_test::expectOutputOnly(r, "(no risk points)\n", __FILE__, __LINE__);
+        expectFileOutput("41_risk_none.rh", "9\n", __FILE__, __LINE__);
+    }
+}
+
+TEST_CASE(examples_stage6_risk_runs_over_all_prior_examples) {
+    const char* validNames[] = {
+        "01_while.rh", "02_factorial.rh", "03_array_forof.rh", "04_if_else_braces.rh",
+        "04b_if_else_colon.rh", "05_for_c.rh", "05b_for_range.rh", "07_out_of_bounds.rh",
+        "08_goto_loop.rh", "11_pointer_write.rh", "12_invalid_pointer_deref.rh",
+        "13_dangling_pointer.rh", "14_startpoint_main.rh", "15_startpoint_cli_override.rh",
+        "18_precondition_array_index.rh", "19_precondition_division.rh",
+        "20_precondition_pointer.rh", "21_precondition_loop.rh", "22_precondition_none.rh",
+        "23_guard_array_bounds.rh", "24_guard_division.rh", "25_guard_pointer.rh",
+        "26_guard_loop.rh", "27_guard_healthy.rh", "28_guard_analyze_unchanged.rh",
+        "29_recover_undefined.rh", "30_recover_missing_return.rh",
+        "31_recover_numeric.rh", "32_recover_shared.rh", "33_recover_strict.rh",
+        "34_recover_fatal_guard.rh", "35_recover_healthy.rh",
+        "36_risk_array_input.rh", "37_risk_array_constant.rh",
+        "38_risk_division_input.rh", "39_risk_deref_input.rh", "40_risk_goto.rh",
+        "41_risk_none.rh"};
+    for (const char* name : validNames) {
+        raha_test::RunOutcome first = runFileRisk(name);
+        raha_test::RunOutcome second = runFileRisk(name);
+        if (!first.ok) {
+            raha_test::reportFailure(__FILE__, __LINE__,
+                                     std::string("risk failed for ") + name + ": [" +
+                                         raha::phaseName(first.phase) + "] line " +
+                                         std::to_string(first.line) + ": " + first.message);
+            continue;
+        }
+        if (first.output.empty() || first.output != second.output) {
+            raha_test::reportFailure(__FILE__, __LINE__,
+                                     std::string("risk output is empty or non-deterministic for ") +
+                                         name);
+        }
+    }
+    const char* invalidNames[] = {"06_syntax_error.rh", "09_duplicate_label.rh",
+                                  "10_missing_label.rh", "16_missing_start_target.rh",
+                                  "17_parameterized_start_target.rh"};
+    for (const char* name : invalidNames) {
+        raha_test::RunOutcome first = runFileRisk(name);
+        raha_test::RunOutcome second = runFileRisk(name);
+        if (first.ok || !first.hasError) {
+            raha_test::reportFailure(__FILE__, __LINE__,
+                                     std::string("risk must report an error for ") + name);
+            continue;
+        }
+        if (!second.hasError || first.phase != second.phase || first.line != second.line ||
+            first.message != second.message) {
+            raha_test::reportFailure(__FILE__, __LINE__,
+                                     std::string("risk error is not deterministic for ") + name);
+        }
+    }
+}
+
+TEST_CASE(examples_stage6_healthy_output_unchanged_by_risk) {
+    raha_test::RunOutcome before = runFile("27_guard_healthy.rh");
+    raha_test::expectOutput(before, "12\n4\n9\n", __FILE__, __LINE__);
+    raha_test::RunOutcome risk = runFileRisk("27_guard_healthy.rh");
+    if (!risk.ok || risk.output.empty()) {
+        raha_test::reportFailure(__FILE__, __LINE__,
+                                 "risk analysis failed for 27_guard_healthy.rh");
+    }
+    raha_test::RunOutcome after = runFile("27_guard_healthy.rh");
+    raha_test::expectOutput(after, "12\n4\n9\n", __FILE__, __LINE__);
+    CHECK_EQ(before.output, after.output);
+    CHECK_EQ(before.warnings, after.warnings);
+}
+
 TEST_CASE(examples_directory_contains_all_files) {
     const char* names[] = {
         "01_while.rh", "02_factorial.rh", "03_array_forof.rh", "04_if_else_braces.rh",
@@ -445,7 +582,9 @@ TEST_CASE(examples_directory_contains_all_files) {
         "28_guard_analyze_unchanged.rh", "29_recover_undefined.rh",
         "30_recover_missing_return.rh", "31_recover_numeric.rh",
         "32_recover_shared.rh", "33_recover_strict.rh", "34_recover_fatal_guard.rh",
-        "35_recover_healthy.rh"};
+        "35_recover_healthy.rh", "36_risk_array_input.rh", "37_risk_array_constant.rh",
+        "38_risk_division_input.rh", "39_risk_deref_input.rh", "40_risk_goto.rh",
+        "41_risk_none.rh"};
     for (const char* name : names) {
         std::ifstream in(examplesDir() + "/" + name, std::ios::binary);
         if (!in) {
