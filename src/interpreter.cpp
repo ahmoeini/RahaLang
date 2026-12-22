@@ -6,6 +6,7 @@
 #include <charconv>
 #include <climits>
 #include <cmath>
+#include <iostream>
 #include <ostream>
 #include <sstream>
 
@@ -110,12 +111,14 @@ bool numericLess(const Value& a, const Value& b) {
 }
 
 Interpreter::Interpreter(std::ostream& out, bool guardsEnabled)
-    : Interpreter(out, InterpreterOptions{guardsEnabled, false, nullptr, {}, nullptr}) {}
+    : Interpreter(out,
+                  InterpreterOptions{guardsEnabled, false, nullptr, {}, nullptr, true, false}) {}
 
 Interpreter::Interpreter(std::ostream& out, InterpreterOptions options)
     : out_(out), guardsEnabled_(options.guardsEnabled), guardChecker_(options.guardsEnabled),
       recovery_(options.strict, options.warnings, std::move(options.sourcePath)),
-      cachedPreconditions_(options.preconditions) {}
+      cachedPreconditions_(options.preconditions), gcEnabled_(options.gcEnabled),
+      gcWarnOnly_(options.gcWarnOnly), warnings_(options.warnings) {}
 
 void Interpreter::fail(int line, int col, const std::string& message) const {
     throw RahaError(ErrorPhase::Runtime, line, col, message);
@@ -133,6 +136,98 @@ PointerStatus Interpreter::pointerStatus(const Value& value) const {
     const Cell& cell = cells_[static_cast<size_t>(pointer.id - 1)];
     if (!cell.alive || cell.generation != pointer.generation) return PointerStatus::Dangling;
     return PointerStatus::Valid;
+}
+
+Interpreter::MemoryReservation* Interpreter::findReservation(const Value& handle) {
+    if (!handle.isHandle()) return nullptr;
+    auto it = reservations_.find(handle.asHandle().id);
+    if (it == reservations_.end()) return nullptr;
+    return &it->second;
+}
+
+void Interpreter::bindAllocation(const Value& value, const std::string& variable, bool autofree) {
+    MemoryReservation* reservation = findReservation(value);
+    if (reservation == nullptr) return;
+    if (autofree) {
+        reservation->autofree = true;
+        reservation->variable = variable;
+        return;
+    }
+    if (reservation->variable.empty()) reservation->variable = variable;
+}
+
+Value Interpreter::allocateHandle(const Value& sizeValue, int line, int col) {
+    if (!sizeValue.isInteger()) {
+        fail(line, col, "alloc size must be an integer (got: " +
+                            std::string(valueTypeName(sizeValue)) + ")");
+    }
+    std::uint64_t size = 0;
+    if (sizeValue.isInt()) {
+        long long amount = sizeValue.asInt();
+        if (amount <= 0) {
+            fail(line, col,
+                 "alloc size must be greater than 0 (got: " + std::to_string(amount) + ")");
+        }
+        size = static_cast<std::uint64_t>(amount);
+    } else {
+        unsigned long long amount = sizeValue.asUInt();
+        if (amount == 0) {
+            fail(line, col, "alloc size must be greater than 0 (got: 0)");
+        }
+        size = static_cast<std::uint64_t>(amount);
+    }
+    MemoryReservation reservation;
+    reservation.id = nextHandleId_++;
+    reservation.size = size;
+    reservation.line = line;
+    reservation.col = col;
+    const std::uint64_t id = reservation.id;
+    reservations_[id] = std::move(reservation);
+    return Value(HandleValue{id});
+}
+
+void Interpreter::freeHandle(const Value& handleValue, int line, int col) {
+    if (!handleValue.isHandle()) {
+        guardChecker_.checkInvalidFree("cannot free non-Handle value (got: " +
+                                           std::string(valueTypeName(handleValue)) + ")",
+                                       line, col, currentFunctionName());
+    }
+    auto it = reservations_.find(handleValue.asHandle().id);
+    if (it == reservations_.end()) {
+        guardChecker_.checkInvalidFree("handle was never allocated", line, col,
+                                       currentFunctionName());
+    }
+    if (it->second.freed) {
+        guardChecker_.checkInvalidFree("double free of handle", line, col,
+                                       currentFunctionName());
+    }
+    it->second.freed = true;
+    it->second.released = true;
+}
+
+void Interpreter::cleanupLeaks() {
+    if (!gcEnabled_) return;
+    std::ostream& warn = warnings_ != nullptr ? *warnings_ : std::cerr;
+    for (auto& entry : reservations_) {
+        MemoryReservation& reservation = entry.second;
+        if (reservation.freed) continue;
+        if (reservation.autofree) {
+            warn << "[leak] line " << reservation.line << ": autofree variable '"
+                 << reservation.variable << "' (" << reservation.size
+                 << " bytes) was not freed; freed by cleanup\n";
+        } else if (!reservation.variable.empty()) {
+            warn << "[leak] line " << reservation.line << ": allocated " << reservation.size
+                 << " bytes (variable '" << reservation.variable
+                 << "'), never freed; freed by cleanup\n";
+        } else {
+            warn << "[leak] line " << reservation.line << ": allocated " << reservation.size
+                 << " bytes (unnamed handle), never freed; freed by cleanup\n";
+        }
+        if (!gcWarnOnly_) {
+            reservation.freed = true;
+            reservation.released = true;
+        }
+    }
 }
 
 std::string Interpreter::effectiveStartName(const Program& program,
@@ -212,6 +307,12 @@ void Interpreter::releaseEnvironmentCells(Environment& env) {
 }
 
 void Interpreter::assignCell(Cell& cell, const Value& value, int line, int col) {
+    if ((cell.value.isPtr() && value.isHandle()) ||
+        (cell.value.isHandle() && value.isPtr())) {
+        fail(line, col,
+             "type mismatch: cannot mix Handle and ptr values in assignment to '" +
+                 cell.name + "'");
+    }
     if (cell.fixed) {
         cell.value = convertToDeclared(cell.lock, value, cell.name, line, col);
     } else {
@@ -221,6 +322,10 @@ void Interpreter::assignCell(Cell& cell, const Value& value, int line, int col) 
 }
 
 Interpreter::Cell& Interpreter::derefCell(const Value& pointerValue, int line, int col) {
+    if (pointerValue.isHandle()) {
+        fail(line, col,
+             "dereference (*) is not allowed on Handle values (Handle is not a pointer; got: handle)");
+    }
     if (guardsEnabled_) {
         guardChecker_.checkDereference(pointerValue, pointerStatus(pointerValue), line, col,
                                        currentFunctionName());
@@ -244,6 +349,8 @@ Interpreter::Cell& Interpreter::derefCell(const Value& pointerValue, int line, i
 void Interpreter::run(const Program& program, const std::string& cliStart) {
     cells_.clear();
     freeCells_.clear();
+    reservations_.clear();
+    nextHandleId_ = 1;
     compiled_.clear();
     preconditions_.clear();
     functionStack_.clear();
@@ -264,6 +371,7 @@ void Interpreter::run(const Program& program, const std::string& cliStart) {
     } else {
         runWithEntryPoint(program, activeStartName_);
     }
+    cleanupLeaks();
 }
 
 void Interpreter::registerFunction(FuncDeclStmt& stmt,
@@ -304,6 +412,10 @@ void Interpreter::runWithEntryPoint(const Program& program, const std::string& s
             if (dynamic_cast<VarExpr*>(assign->target.get()) != nullptr) {
                 executeStmt(*assign, global);
             }
+            continue;
+        }
+        if (auto* autofree = dynamic_cast<AutofreeDeclStmt*>(stmt.get())) {
+            executeStmt(*autofree, global);
             continue;
         }
     }
@@ -609,11 +721,13 @@ void Interpreter::Compiler::compileStmt(Stmt& stmt) {
         return;
     }
     if (dynamic_cast<StartPointDecl*>(&stmt)) return;
+    if (dynamic_cast<AccessibleMemoryDecl*>(&stmt)) return;
     if (auto* s = dynamic_cast<FuncDeclStmt*>(&stmt)) {
         interp.fail(s->line, s->col, "function definitions are only allowed at top level");
     }
     if (dynamic_cast<AssignStmt*>(&stmt) || dynamic_cast<TypedDeclStmt*>(&stmt) ||
-        dynamic_cast<ReturnStmt*>(&stmt) || dynamic_cast<ExprStmt*>(&stmt)) {
+        dynamic_cast<AutofreeDeclStmt*>(&stmt) || dynamic_cast<ReturnStmt*>(&stmt) ||
+        dynamic_cast<ExprStmt*>(&stmt)) {
         Instruction instr;
         instr.op = Instruction::Op::ExecStmt;
         instr.stmt = &stmt;
@@ -957,10 +1071,12 @@ Interpreter::Flow Interpreter::executeStmt(Stmt& stmt,
                     fail(s->line, s->col, "redefinition of variable '" + name +
                                               "' with shared := is not allowed in the target scope");
                 }
+                bindAllocation(rhs, name, false);
                 std::uint64_t id = createCell(name, rhs, false, DeclaredTypeKind::Int);
                 target->cells.push_back(id);
                 target->symbols[name] = Symbol::makeVariable(id);
             } else {
+                bindAllocation(rhs, name, false);
                 if (it == target->symbols.end()) {
                     std::uint64_t id = createCell(name, rhs, false, DeclaredTypeKind::Int);
                     target->cells.push_back(id);
@@ -981,10 +1097,12 @@ Interpreter::Flow Interpreter::executeStmt(Stmt& stmt,
                 fail(s->line, s->col, "redefinition of variable '" + name +
                                           "' in the same scope is not allowed");
             }
+            bindAllocation(rhs, name, false);
             declareVariable(env, name, rhs);
             return Flow{};
         }
         if (auto* targetVar = dynamic_cast<VarExpr*>(s->target.get())) {
+            bindAllocation(rhs, targetVar->name, false);
             assignPlain(env, targetVar->name, rhs, s->line, s->col);
             return Flow{};
         }
@@ -998,6 +1116,10 @@ Interpreter::Flow Interpreter::executeStmt(Stmt& stmt,
             if (rhs.isArray()) {
                 fail(s->line, s->col,
                      "type mismatch: cannot assign an array through pointer dereference (pointers refer to scalar variables)");
+            }
+            if (rhs.isHandle()) {
+                fail(s->line, s->col,
+                     "type mismatch: cannot assign a Handle through pointer dereference (Handle is not a pointer target)");
             }
             assignCell(cell, rhs, s->line, s->col);
             return Flow{};
@@ -1015,7 +1137,24 @@ Interpreter::Flow Interpreter::executeStmt(Stmt& stmt,
                                       "' in the same scope is not allowed");
         }
         Value converted = convertToDeclared(s->type, init, s->name, s->line, s->col);
+        bindAllocation(converted, s->name, false);
         declareVariable(env, s->name, converted, s->fixed, s->type);
+        return Flow{};
+    }
+
+    if (auto* s = dynamic_cast<AutofreeDeclStmt*>(&stmt)) {
+        Value init = eval(*s->init, env);
+        if (env->symbols.find(s->name) != env->symbols.end()) {
+            fail(s->line, s->col, "redefinition of variable '" + s->name +
+                                      "' in the same scope is not allowed");
+        }
+        if (!init.isHandle()) {
+            fail(s->line, s->col,
+                 "type mismatch: autofree variable '" + s->name +
+                     "' requires a Handle from alloc");
+        }
+        bindAllocation(init, s->name, true);
+        declareVariable(env, s->name, init, false, DeclaredTypeKind::Handle);
         return Flow{};
     }
 
@@ -1156,6 +1295,7 @@ Interpreter::Flow Interpreter::executeStmt(Stmt& stmt,
     }
 
     if (dynamic_cast<StartPointDecl*>(&stmt)) return Flow{};
+    if (dynamic_cast<AccessibleMemoryDecl*>(&stmt)) return Flow{};
 
     if (auto* s = dynamic_cast<LabelStmt*>(&stmt)) {
         fail(s->line, s->col, "label is only allowed inside a function");
@@ -1174,6 +1314,10 @@ bool Interpreter::truthy(const Value& value, int line, int col) const {
     if (value.isFloat()) return value.asFloat() != 0.0;
     if (value.isPtr()) {
         fail(line, col, "pointer value cannot be used in a condition/logical context (got: ptr)");
+    }
+    if (value.isHandle()) {
+        fail(line, col,
+             "handle value cannot be used in a condition/logical context (got: handle)");
     }
     fail(line, col, "array in condition/logical context is not allowed (got: array)");
 }
@@ -1258,6 +1402,9 @@ Value Interpreter::convertToDeclared(DeclaredTypeKind type, const Value& value,
         case DeclaredTypeKind::Ptr:
             if (value.isPtr()) return value;
             break;
+        case DeclaredTypeKind::Handle:
+            if (value.isHandle()) return value;
+            break;
     }
     Value recovered;
     if (recovery_.recoverNumericConversion(type, value, recovered, line, col)) {
@@ -1294,6 +1441,9 @@ std::string Interpreter::formatValue(const Value& value) const {
         const PointerValue& p = value.asPtr();
         return "ptr(" + std::to_string(p.id) + ":" + std::to_string(p.generation) + ")";
     }
+    if (value.isHandle()) {
+        return "handle(" + std::to_string(value.asHandle().id) + ")";
+    }
     return "?";
 }
 
@@ -1312,6 +1462,23 @@ void Interpreter::assignPlain(const std::shared_ptr<Environment>& env, const std
 
 Interpreter::CallResult Interpreter::invokeCall(CallExpr& expr,
                                                 const std::shared_ptr<Environment>& env) {
+    if (expr.callee == "alloc") {
+        if (expr.args.size() != 1) {
+            fail(expr.line, expr.col, "built-in alloc expects 1 argument, but got " +
+                                          std::to_string(expr.args.size()));
+        }
+        Value sizeValue = eval(*expr.args[0], env);
+        return CallResult{true, allocateHandle(sizeValue, expr.line, expr.col)};
+    }
+    if (expr.callee == "free") {
+        if (expr.args.size() != 1) {
+            fail(expr.line, expr.col, "built-in free expects 1 argument, but got " +
+                                          std::to_string(expr.args.size()));
+        }
+        Value handleValue = eval(*expr.args[0], env);
+        freeHandle(handleValue, expr.line, expr.col);
+        return CallResult{false, Value()};
+    }
     if (expr.callee == "print") {
         for (size_t i = 0; i < expr.args.size(); ++i) {
             Value v = eval(*expr.args[i], env);
@@ -1414,6 +1581,11 @@ Value Interpreter::evalAddressOf(AddressOfExpr& expr,
              "pointer-to-pointer is not supported: cannot take address of pointer variable '" +
                  var->name + "'");
     }
+    if (cell.value.isHandle()) {
+        fail(expr.line, expr.col,
+             "cannot take address of Handle variable '" + var->name +
+                 "' (Handle is not a pointer target)");
+    }
     return Value(PointerValue{sym->var.cell, cell.generation});
 }
 
@@ -1429,10 +1601,16 @@ Value Interpreter::evalUnary(UnaryExpr& expr, const std::shared_ptr<Environment>
         if (v.isPtr()) {
             fail(expr.line, expr.col, "operator 'not' is not allowed on pointer values");
         }
+        if (v.isHandle()) {
+            fail(expr.line, expr.col, "operator 'not' is not allowed on Handle values");
+        }
         return Value(!truthy(v, expr.line, expr.col));
     }
     if (v.isPtr()) {
         fail(expr.line, expr.col, "operator '-' is not allowed on pointer values");
+    }
+    if (v.isHandle()) {
+        fail(expr.line, expr.col, "operator '-' is not allowed on Handle values");
     }
     if (v.isInt()) {
         if (v.asInt() == LLONG_MIN) fail(expr.line, expr.col, "overflow negating int");
@@ -1461,6 +1639,10 @@ Value Interpreter::evalBinary(BinaryExpr& expr, const std::shared_ptr<Environmen
     if (a.isPtr() || b.isPtr()) {
         fail(expr.line, expr.col, "operator '" + std::string(opName) +
                                       "' is not allowed on pointer values");
+    }
+    if (a.isHandle() || b.isHandle()) {
+        fail(expr.line, expr.col, "operator '" + std::string(opName) +
+                                      "' is not allowed on Handle values");
     }
 
     auto requireNumeric = [&](const Value& v) {
@@ -1594,6 +1776,10 @@ Value Interpreter::evalIndex(IndexExpr& expr, const std::shared_ptr<Environment>
     Value target = eval(*expr.target, env);
     if (target.isPtr()) {
         fail(expr.target->line, expr.target->col, "index access on pointer values is not supported");
+    }
+    if (target.isHandle()) {
+        fail(expr.target->line, expr.target->col,
+             "index access on Handle values is not supported");
     }
     if (!target.isArray()) {
         fail(expr.target->line, expr.target->col,

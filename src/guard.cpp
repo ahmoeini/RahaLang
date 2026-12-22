@@ -47,6 +47,9 @@ std::string formatGuardValue(const Value& value) {
         const PointerValue& p = value.asPtr();
         return "ptr(" + std::to_string(p.id) + ":" + std::to_string(p.generation) + ")";
     }
+    if (value.isHandle()) {
+        return "handle(" + std::to_string(value.asHandle().id) + ")";
+    }
     return "?";
 }
 
@@ -482,6 +485,12 @@ void GuardChecker::checkDereference(const Value& pointer, PointerStatus status, 
     }
     guardFail(line, col,
               "pointer guard failed " + locationText(functionName) + ": " + reason);
+}
+
+[[noreturn]] void GuardChecker::checkInvalidFree(const std::string& reason, int line, int col,
+                                                 const std::string& functionName) const {
+    guardFail(line, col,
+              "free guard failed " + locationText(functionName) + ": " + reason);
 }
 
 }

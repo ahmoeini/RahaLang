@@ -31,6 +31,9 @@ public:
     void checkDereference(const Value& pointer, PointerStatus status, int line, int col,
                           const std::string& functionName) const;
 
+    [[noreturn]] void checkInvalidFree(const std::string& reason, int line, int col,
+                                       const std::string& functionName) const;
+
 private:
     bool enabled_ = true;
 };

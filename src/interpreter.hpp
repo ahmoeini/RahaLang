@@ -23,6 +23,8 @@ struct InterpreterOptions {
     std::ostream* warnings = nullptr;
     std::string sourcePath;
     const std::vector<FunctionPreconditions>* preconditions = nullptr;
+    bool gcEnabled = true;
+    bool gcWarnOnly = false;
 };
 
 class Interpreter {
@@ -131,6 +133,17 @@ private:
         Value value;
     };
 
+    struct MemoryReservation {
+        std::uint64_t id = 0;
+        std::uint64_t size = 0;
+        int line = 0;
+        int col = 0;
+        std::string variable;
+        bool autofree = false;
+        bool freed = false;
+        bool released = false;
+    };
+
     struct CallResult {
         bool hasValue = false;
         Value value;
@@ -143,9 +156,14 @@ private:
     GuardChecker guardChecker_;
     RecoveryPolicy recovery_;
     const std::vector<FunctionPreconditions>* cachedPreconditions_ = nullptr;
+    bool gcEnabled_ = true;
+    bool gcWarnOnly_ = false;
+    std::ostream* warnings_ = nullptr;
     int callDepth_ = 0;
     std::vector<Cell> cells_;
     std::vector<std::size_t> freeCells_;
+    std::map<std::uint64_t, MemoryReservation> reservations_;
+    std::uint64_t nextHandleId_ = 1;
     std::map<const Block*, std::shared_ptr<CompiledFunction>> compiled_;
     std::map<std::string, FunctionPreconditions> preconditions_;
     std::vector<std::string> functionStack_;
@@ -154,6 +172,11 @@ private:
     [[noreturn]] void fail(int line, int col, const std::string& message) const;
     std::string currentFunctionName() const;
     PointerStatus pointerStatus(const Value& value) const;
+    MemoryReservation* findReservation(const Value& handle);
+    void bindAllocation(const Value& value, const std::string& variable, bool autofree);
+    Value allocateHandle(const Value& sizeValue, int line, int col);
+    void freeHandle(const Value& handleValue, int line, int col);
+    void cleanupLeaks();
 
     std::uint64_t createCell(const std::string& name, const Value& value, bool fixed,
                              DeclaredTypeKind lock, bool initialized = true);
