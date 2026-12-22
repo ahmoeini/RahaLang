@@ -1,5 +1,6 @@
 #include "analyzer.hpp"
 #include "cache.hpp"
+#include "data_collector.hpp"
 #include "diagnostic.hpp"
 #include "interpreter.hpp"
 #include "lexer.hpp"
@@ -9,6 +10,7 @@
 
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -49,10 +51,13 @@ int main(int argc, char** argv) {
     bool accessibleMemory = false;
     bool noGc = false;
     bool gcWarnOnly = false;
+    bool collectData = false;
+    bool dataOutSet = false;
+    std::string dataOut = "raha_data.jsonl";
     bool riskDebugSet = false;
     raha::RiskDebugMode riskDebugMode = raha::RiskDebugMode::None;
     const std::string usage =
-        "Usage: raha <file.rh> [--start <name>] [--no-guards] [--strict] [--no-cache] [--accessibleMemory] [--no-gc | --gc-warn-only] | raha <file.rh> --clear-cache | raha <file.rh> --analyze [--accessibleMemory] | raha <file.rh> --risk [--accessibleMemory] [--risk-debug=nn|heuristic|both]\n";
+        "Usage: raha <file.rh> [--start <name>] [--no-guards] [--strict] [--no-cache] [--accessibleMemory] [--no-gc | --gc-warn-only] [--collect-data [--data-out=<path>]] | raha <file.rh> --clear-cache | raha <file.rh> --analyze [--accessibleMemory] | raha <file.rh> --risk [--accessibleMemory] [--risk-debug=nn|heuristic|both]\n";
     if (argc < 2) {
         std::cerr << usage;
         return 2;
@@ -114,6 +119,24 @@ int main(int argc, char** argv) {
                 return 2;
             }
             gcWarnOnly = true;
+        } else if (arg == "--collect-data") {
+            if (collectData) {
+                std::cerr << usage;
+                return 2;
+            }
+            collectData = true;
+        } else if (arg.rfind("--data-out", 0) == 0) {
+            if (dataOutSet || arg.rfind("--data-out=", 0) != 0) {
+                std::cerr << usage;
+                return 2;
+            }
+            const std::string value = arg.substr(std::string("--data-out=").size());
+            if (value.empty()) {
+                std::cerr << usage;
+                return 2;
+            }
+            dataOut = value;
+            dataOutSet = true;
         } else if (arg == "--start") {
             if (hasStart || i + 1 >= argc || argv[i + 1][0] == '\0' ||
                 (argv[i + 1][0] == '-' && argv[i + 1][1] == '-')) {
@@ -148,6 +171,14 @@ int main(int argc, char** argv) {
         std::cerr << usage;
         return 2;
     }
+    if (dataOutSet && !collectData) {
+        std::cerr << usage;
+        return 2;
+    }
+    if (collectData && (analyzeOnly || riskOnly || clearCache)) {
+        std::cerr << usage;
+        return 2;
+    }
     if (analyzeOnly && (noGuards || hasStart || strictMode || noCache || clearCache ||
                         noGc || gcWarnOnly)) {
         std::cerr << usage;
@@ -176,6 +207,8 @@ int main(int argc, char** argv) {
         std::cerr << "Error: cannot read file '" << path << "'\n";
         return 2;
     }
+    std::unique_ptr<raha::DataCollector> collector;
+    int exitCode = 0;
     try {
         raha::Lexer lexer(source);
         std::vector<raha::Token> tokens = lexer.tokenize();
@@ -244,6 +277,14 @@ int main(int argc, char** argv) {
                 raha::writeCache(path, source, cacheConfig, analysis);
             }
         }
+        if (collectData) {
+            collector = std::make_unique<raha::DataCollector>(risk.points);
+            std::string dataError;
+            if (!collector->open(dataOut, dataError)) {
+                std::cerr << "Error: " << dataError << "\n";
+                return 1;
+            }
+        }
         raha::InterpreterOptions options;
         options.guardsEnabled = !noGuards;
         options.strict = strictMode;
@@ -252,14 +293,22 @@ int main(int argc, char** argv) {
         options.preconditions = &preconditions;
         options.gcEnabled = !noGc;
         options.gcWarnOnly = gcWarnOnly;
+        options.dataCollector = collector.get();
         raha::Interpreter interpreter(std::cout, options);
         interpreter.run(program, cliStart);
     } catch (const raha::RahaError& error) {
         std::cerr << path << ": " << raha::formatError(error) << "\n";
-        return 1;
+        exitCode = 1;
     } catch (const std::exception& error) {
         std::cerr << "Internal interpreter error: " << error.what() << "\n";
-        return 2;
+        exitCode = 2;
     }
-    return 0;
+    if (collector) {
+        collector->close();
+        if (collector->failed()) {
+            std::cerr << "Error: " << collector->error() << "\n";
+            if (exitCode == 0) exitCode = 1;
+        }
+    }
+    return exitCode;
 }
