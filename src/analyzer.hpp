@@ -3,6 +3,7 @@
 #include "ast.hpp"
 #include "types.hpp"
 
+#include <cstdint>
 #include <map>
 #include <string>
 #include <utility>
@@ -10,11 +11,30 @@
 
 namespace raha {
 
+enum class MemoryAnalysisKind : std::uint8_t { Alloc = 0, Free = 1, Autofree = 2 };
+
+struct MemoryAnalysisRecord {
+    MemoryAnalysisKind kind = MemoryAnalysisKind::Alloc;
+    std::string functionName;
+    int line = 0;
+    int col = 0;
+    std::string variable;
+    std::string detail;
+};
+
+std::vector<MemoryAnalysisRecord> collectMemoryAnalysis(const Program& program);
+
 class Analyzer {
 public:
-    void analyze(const Program& program, bool deferRecoverable = false);
+    void analyze(const Program& program, bool deferRecoverable = false,
+                 bool accessibleMemoryCli = false);
 
     void validateCliStartTarget(const std::string& name) const;
+
+    const std::vector<MemoryAnalysisRecord>& memoryAnalysis() const {
+        return memoryAnalysis_;
+    }
+    bool accessibleMemory() const { return accessibleMemory_; }
 
 private:
     struct FuncInfo {
@@ -52,6 +72,9 @@ private:
     Scopes scopes_;
     bool deferRecoverable_ = false;
     bool inFunction_ = false;
+    bool accessibleMemoryCli_ = false;
+    bool accessibleMemory_ = false;
+    std::vector<MemoryAnalysisRecord> memoryAnalysis_;
     std::vector<StaticType> returnTypes_;
     bool hasBareReturn_ = false;
 
@@ -102,6 +125,8 @@ private:
     bool analyzeReturn(ReturnStmt& stmt);
     bool analyzeAssign(AssignStmt& stmt);
     bool analyzeTypedDecl(TypedDeclStmt& stmt);
+    bool analyzeAutofree(AutofreeDeclStmt& stmt);
+    bool analyzeAccessibleMemory(AccessibleMemoryDecl& stmt);
     bool analyzeExprStmt(ExprStmt& stmt);
     bool analyzeLabel(LabelStmt& stmt);
     bool analyzeGoto(GotoStmt& stmt);

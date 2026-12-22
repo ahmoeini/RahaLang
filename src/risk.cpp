@@ -515,6 +515,12 @@ private:
             env.declare(decl->name, length);
             return;
         }
+        if (auto* s = dynamic_cast<const AutofreeDeclStmt*>(&stmt)) {
+            ScanContext stmtCtx = ctx;
+            stmtCtx.inIfCondition = false;
+            if (s->init) scanExpr(*s->init, stmtCtx, env, points);
+            return;
+        }
         if (auto* s = dynamic_cast<const IfStmt*>(&stmt)) {
             ScanContext condCtx = ctx;
             condCtx.inIfCondition = true;
@@ -671,7 +677,8 @@ private:
         }
         if (auto* e = dynamic_cast<const CallExpr*>(&expr)) {
             for (const auto& arg : e->args) scanExpr(*arg, ctx, env, points);
-            if (e->callee == "print" || e->callee == "len") {
+            if (e->callee == "print" || e->callee == "len" || e->callee == "alloc" ||
+                e->callee == "free") {
                 return;
             }
             bool hasPrecondition = false;

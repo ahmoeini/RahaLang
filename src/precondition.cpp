@@ -277,6 +277,11 @@ private:
             active.erase(s->name);
             return;
         }
+        if (auto* s = dynamic_cast<const AutofreeDeclStmt*>(&stmt)) {
+            if (s->init) scanExpr(*s->init, active);
+            active.erase(s->name);
+            return;
+        }
         if (auto* s = dynamic_cast<const IfStmt*>(&stmt)) {
             scanExpr(*s->cond, active);
             scanStmt(*s->thenBlock, active);

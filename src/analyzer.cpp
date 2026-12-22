@@ -2,7 +2,9 @@
 
 #include "diagnostic.hpp"
 
+#include <iomanip>
 #include <set>
+#include <sstream>
 
 namespace raha {
 
@@ -19,6 +21,7 @@ bool isDeclaredCompatible(DeclaredTypeKind declared, const StaticType& rhs) {
         case DeclaredTypeKind::Bool: return rhs.kind == StaticTypeKind::Bool;
         case DeclaredTypeKind::Array: return rhs.kind == StaticTypeKind::Array;
         case DeclaredTypeKind::Ptr: return rhs.kind == StaticTypeKind::Ptr;
+        case DeclaredTypeKind::Handle: return rhs.kind == StaticTypeKind::Handle;
     }
     return false;
 }
@@ -32,14 +35,16 @@ bool isRecoverableNumericMismatch(DeclaredTypeKind declared, const StaticType& r
             return rhs.kind == StaticTypeKind::Int || rhs.kind == StaticTypeKind::UnsignedInt;
         case DeclaredTypeKind::Bool:
         case DeclaredTypeKind::Array:
-        case DeclaredTypeKind::Ptr: return false;
+        case DeclaredTypeKind::Ptr:
+        case DeclaredTypeKind::Handle: return false;
     }
     return false;
 }
 }
 
-void Analyzer::analyze(const Program& program, bool deferRecoverable) {
+void Analyzer::analyze(const Program& program, bool deferRecoverable, bool accessibleMemoryCli) {
     deferRecoverable_ = deferRecoverable;
+    accessibleMemoryCli_ = accessibleMemoryCli;
     scopes_.clear();
     inFunction_ = false;
     returnTypes_.clear();
@@ -47,6 +52,20 @@ void Analyzer::analyze(const Program& program, bool deferRecoverable) {
     currentFunctionName_.clear();
     currentLabels_.clear();
     startPoints_.clear();
+    memoryAnalysis_.clear();
+
+    bool sourceDeclSeen = false;
+    bool sourceValue = false;
+    for (const auto& stmt : program.statements) {
+        auto* decl = dynamic_cast<const AccessibleMemoryDecl*>(stmt.get());
+        if (decl == nullptr) continue;
+        if (sourceDeclSeen) {
+            error(decl->line, decl->col, "duplicate accessibleMemory declaration");
+        }
+        sourceDeclSeen = true;
+        sourceValue = decl->value;
+    }
+    accessibleMemory_ = accessibleMemoryCli_ ? true : (sourceDeclSeen ? sourceValue : false);
 
     Scope top;
     top.kind = ScopeKind::TopLevel;
@@ -60,6 +79,7 @@ void Analyzer::analyze(const Program& program, bool deferRecoverable) {
     for (const auto& sp : startPoints_) {
         validateStartTarget(sp.name, sp.line, sp.col, "startPoint");
     }
+    memoryAnalysis_ = collectMemoryAnalysis(program);
 }
 
 void Analyzer::validateCliStartTarget(const std::string& name) const {
@@ -116,7 +136,7 @@ Analyzer::Symbol* Analyzer::lookupLocal(const std::string& name) {
 }
 
 void Analyzer::checkBuiltinName(const std::string& name, int line, int col) const {
-    if (name == "print" || name == "len") {
+    if (name == "print" || name == "len" || name == "alloc" || name == "free") {
         error(line, col, "name '" + name + "' is reserved for a built-in function and cannot be used as a variable or parameter name");
     }
 }
@@ -137,6 +157,7 @@ StaticType Analyzer::canonicalDeclared(DeclaredTypeKind declared) {
         case DeclaredTypeKind::Bool: return typeOf(StaticTypeKind::Bool);
         case DeclaredTypeKind::Array: return typeOf(StaticTypeKind::Array);
         case DeclaredTypeKind::Ptr: return typeOf(StaticTypeKind::Ptr);
+        case DeclaredTypeKind::Handle: return typeOf(StaticTypeKind::Handle);
     }
     return unknownType();
 }
@@ -146,6 +167,11 @@ void Analyzer::checkDeclaredCompatible(DeclaredTypeKind declared, const StaticTy
                                        const std::string& context) const {
     if (isUnknownType(rhs)) return;
     if (isDeclaredCompatible(declared, rhs)) return;
+    if ((declared == DeclaredTypeKind::Handle && rhs.kind == StaticTypeKind::Ptr) ||
+        (declared == DeclaredTypeKind::Ptr && rhs.kind == StaticTypeKind::Handle)) {
+        error(line, col,
+              "type mismatch: cannot mix Handle and ptr values in declaration for '" + name + "'");
+    }
     if (deferRecoverable_ && isRecoverableNumericMismatch(declared, rhs)) return;
     error(line, col, "type mismatch: " + context + " for '" + name + "' has type " +
                          declaredTypeName(declared) + ", but value has type " +
@@ -157,6 +183,13 @@ void Analyzer::checkArgumentCompatible(const Param& param, const StaticType& rhs
                                        int line, int col) const {
     if (isUnknownType(rhs)) return;
     if (isDeclaredCompatible(param.type, rhs)) return;
+    if ((param.type == DeclaredTypeKind::Handle && rhs.kind == StaticTypeKind::Ptr) ||
+        (param.type == DeclaredTypeKind::Ptr && rhs.kind == StaticTypeKind::Handle)) {
+        error(line, col,
+              "type mismatch: cannot mix Handle and ptr values in argument " +
+                  std::to_string(index) + " for parameter '" + param.name +
+                  "' of function '" + functionName + "'");
+    }
     if (deferRecoverable_ && isRecoverableNumericMismatch(param.type, rhs)) return;
     error(line, col, "type mismatch: argument " + std::to_string(index) +
                          " for parameter '" + param.name + "' of function '" + functionName +
@@ -175,6 +208,7 @@ void Analyzer::checkFixedCompatible(const VarInfo& info, const StaticType& rhs,
         case DeclaredTypeKind::Bool: ok = (rhs.kind == StaticTypeKind::Bool); break;
         case DeclaredTypeKind::Array: ok = (rhs.kind == StaticTypeKind::Array); break;
         case DeclaredTypeKind::Ptr: ok = (rhs.kind == StaticTypeKind::Ptr); break;
+        case DeclaredTypeKind::Handle: ok = (rhs.kind == StaticTypeKind::Handle); break;
     }
     if (!ok && deferRecoverable_ && isRecoverableNumericMismatch(info.lock, rhs)) return;
     if (!ok) {
@@ -186,6 +220,11 @@ void Analyzer::checkFixedCompatible(const VarInfo& info, const StaticType& rhs,
 
 void Analyzer::assignToVar(VarInfo& info, const std::string& name, const StaticType& rhs,
                            int line, int col) {
+    if ((info.type.kind == StaticTypeKind::Handle && rhs.kind == StaticTypeKind::Ptr) ||
+        (info.type.kind == StaticTypeKind::Ptr && rhs.kind == StaticTypeKind::Handle)) {
+        error(line, col,
+              "type mismatch: cannot mix Handle and ptr values in assignment to '" + name + "'");
+    }
     if (info.fixed) {
         checkFixedCompatible(info, rhs, name, line, col);
         info.type = canonicalDeclared(info.lock);
@@ -311,6 +350,8 @@ bool Analyzer::analyzeStmt(Stmt& stmt) {
     if (auto* s = dynamic_cast<ReturnStmt*>(&stmt)) return analyzeReturn(*s);
     if (auto* s = dynamic_cast<AssignStmt*>(&stmt)) return analyzeAssign(*s);
     if (auto* s = dynamic_cast<TypedDeclStmt*>(&stmt)) return analyzeTypedDecl(*s);
+    if (auto* s = dynamic_cast<AutofreeDeclStmt*>(&stmt)) return analyzeAutofree(*s);
+    if (auto* s = dynamic_cast<AccessibleMemoryDecl*>(&stmt)) return analyzeAccessibleMemory(*s);
     if (auto* s = dynamic_cast<ExprStmt*>(&stmt)) return analyzeExprStmt(*s);
     if (auto* s = dynamic_cast<LabelStmt*>(&stmt)) return analyzeLabel(*s);
     if (auto* s = dynamic_cast<GotoStmt*>(&stmt)) return analyzeGoto(*s);
@@ -387,6 +428,10 @@ bool Analyzer::analyzeWhile(WhileStmt& stmt) {
 
 bool Analyzer::analyzeForC(ForCStmt& stmt) {
     StaticType initType = analyzeExpr(*stmt.init);
+    if (initType.kind == StaticTypeKind::Void) {
+        error(stmt.init->line, stmt.init->col,
+              "free(...) does not return a value and cannot be used as a for initializer");
+    }
 
     pushScope(ScopeKind::Block);
     checkBuiltinName(stmt.var, stmt.line, stmt.col);
@@ -404,6 +449,10 @@ bool Analyzer::analyzeForC(ForCStmt& stmt) {
     bool bodyTerm = analyzeBlock(*stmt.body);
     if (!bodyTerm) {
         StaticType updType = analyzeExpr(*stmt.update);
+        if (updType.kind == StaticTypeKind::Void) {
+            error(stmt.update->line, stmt.update->col,
+                  "free(...) does not return a value and cannot be used as a for update");
+        }
         assignPlain(stmt.updateVar, updType, stmt.update->line, stmt.update->col);
     }
     Scopes postIter = scopes_;
@@ -581,7 +630,12 @@ bool Analyzer::analyzeReturn(ReturnStmt& stmt) {
         error(stmt.line, stmt.col, "return statement is only allowed inside a function");
     }
     if (stmt.value) {
-        returnTypes_.push_back(analyzeExpr(*stmt.value));
+        StaticType type = analyzeExpr(*stmt.value);
+        if (type.kind == StaticTypeKind::Void) {
+            error(stmt.value->line, stmt.value->col,
+                  "free(...) does not return a value and cannot be returned");
+        }
+        returnTypes_.push_back(type);
     } else {
         hasBareReturn_ = true;
     }
@@ -615,6 +669,10 @@ bool Analyzer::analyzeAssign(AssignStmt& stmt) {
     }
 
     StaticType rhs = analyzeExpr(*stmt.value);
+    if (rhs.kind == StaticTypeKind::Void) {
+        error(stmt.value->line, stmt.value->col,
+              "free(...) does not return a value and cannot be used in an assignment");
+    }
 
     if (stmt.kind == AssignKind::SharedAssign || stmt.kind == AssignKind::SharedDeclare) {
         auto* targetVar = dynamic_cast<VarExpr*>(stmt.target.get());
@@ -681,6 +739,10 @@ bool Analyzer::analyzeAssign(AssignStmt& stmt) {
             error(stmt.line, stmt.col,
                   "type mismatch: cannot assign an array through pointer dereference (pointers refer to scalar variables)");
         }
+        if (rhs.kind == StaticTypeKind::Handle) {
+            error(stmt.line, stmt.col,
+                  "type mismatch: cannot assign a Handle through pointer dereference (Handle is not a pointer target)");
+        }
         return false;
     }
     error(stmt.line, stmt.col, "invalid assignment target (expected a variable or *pointer)");
@@ -706,6 +768,36 @@ bool Analyzer::analyzeTypedDecl(TypedDeclStmt& stmt) {
     sym.var.lock = stmt.type;
     sym.var.type = canonicalDeclared(stmt.type);
     scopes_.back().symbols[stmt.name] = std::move(sym);
+    return false;
+}
+
+bool Analyzer::analyzeAutofree(AutofreeDeclStmt& stmt) {
+    if (!accessibleMemory_) {
+        error(stmt.line, stmt.col, "autofree only valid with accessibleMemory = true");
+    }
+    auto* call = dynamic_cast<CallExpr*>(stmt.init.get());
+    if (call == nullptr || call->callee != "alloc") {
+        error(stmt.line, stmt.col, "autofree requires alloc initialization");
+    }
+    checkBuiltinName(stmt.name, stmt.line, stmt.col);
+    if (lookupLocal(stmt.name) != nullptr) {
+        error(stmt.line, stmt.col,
+              "redefinition of variable '" + stmt.name + "' in the same scope is not allowed");
+    }
+    analyzeExpr(*stmt.init);
+    Symbol sym;
+    sym.isFunction = false;
+    sym.var.fixed = false;
+    sym.var.lock = DeclaredTypeKind::Handle;
+    sym.var.type = typeOf(StaticTypeKind::Handle);
+    scopes_.back().symbols[stmt.name] = std::move(sym);
+    return false;
+}
+
+bool Analyzer::analyzeAccessibleMemory(AccessibleMemoryDecl& stmt) {
+    if (inFunction_ || scopes_.size() != 1) {
+        error(stmt.line, stmt.col, "accessibleMemory is only allowed at top level");
+    }
     return false;
 }
 
@@ -786,6 +878,15 @@ StaticType Analyzer::analyzeAddressOf(AddressOfExpr& expr) {
               "pointer-to-pointer is not supported: cannot take address of pointer variable '" +
                   var->name + "'");
     }
+    if (t.kind == StaticTypeKind::Handle) {
+        error(expr.line, expr.col,
+              "cannot take address of Handle variable '" + var->name +
+                  "' (Handle is not a pointer target)");
+    }
+    if (t.kind == StaticTypeKind::Void) {
+        error(expr.line, expr.col,
+              "cannot take address of a variable with no value");
+    }
     return typeOf(StaticTypeKind::Ptr);
 }
 
@@ -796,6 +897,10 @@ StaticType Analyzer::analyzeDeref(DerefExpr& expr) {
     }
     StaticType t = analyzeExpr(*expr.operand);
     if (t.kind == StaticTypeKind::Ptr || isUnknownType(t)) return unknownType();
+    if (t.kind == StaticTypeKind::Handle) {
+        error(expr.line, expr.col,
+              "dereference (*) is not allowed on Handle values (Handle is not a pointer; got: handle)");
+    }
     error(expr.line, expr.col,
           "dereference (*) is only allowed on pointer (ptr) values (got: " +
               std::string(staticTypeName(t.kind)) + ")");
@@ -820,6 +925,11 @@ StaticType Analyzer::analyzeUnary(UnaryExpr& expr) {
         error(expr.line, expr.col,
               "operator " + std::string(unaryOpName(expr.op)) +
                   " is not allowed on pointer values (pointer arithmetic and logic are not supported)");
+    }
+    if (t.kind == StaticTypeKind::Handle) {
+        error(expr.line, expr.col,
+              "operator " + std::string(unaryOpName(expr.op)) +
+                  " is not allowed on Handle values");
     }
     if (expr.op == UnaryOp::Not) {
         if (!isUnknownType(t) && !isBoolOrNumeric(t)) {
@@ -846,6 +956,11 @@ StaticType Analyzer::analyzeBinary(BinaryExpr& expr) {
         error(expr.line, expr.col,
               "operator '" + std::string(binaryOpName(expr.op)) +
                   "' is not allowed on pointer values (pointer arithmetic and comparison are not supported)");
+    }
+    if (l.kind == StaticTypeKind::Handle || r.kind == StaticTypeKind::Handle) {
+        error(expr.line, expr.col,
+              "operator '" + std::string(binaryOpName(expr.op)) +
+                  "' is not allowed on Handle values");
     }
 
     if (expr.op == BinaryOp::And || expr.op == BinaryOp::Or) {
@@ -941,6 +1056,10 @@ StaticType Analyzer::analyzeIndex(IndexExpr& expr) {
         error(expr.target->line, expr.target->col,
               "index access on pointer values is not supported (pointer indexing is disabled)");
     }
+    if (targetT.kind == StaticTypeKind::Handle) {
+        error(expr.target->line, expr.target->col,
+              "index access on Handle values is not supported");
+    }
     if (!isUnknownType(targetT) && targetT.kind != StaticTypeKind::Array) {
         error(expr.target->line, expr.target->col,
               "index access is only allowed on arrays (got: " +
@@ -955,8 +1074,44 @@ StaticType Analyzer::analyzeIndex(IndexExpr& expr) {
 }
 
 StaticType Analyzer::analyzeCall(CallExpr& expr) {
+    if (expr.callee == "alloc") {
+        if (!accessibleMemory_) {
+            error(expr.line, expr.col, "alloc/free require accessibleMemory = true");
+        }
+        if (expr.args.size() != 1) {
+            error(expr.line, expr.col, "built-in alloc expects 1 argument, but got " +
+                                           std::to_string(expr.args.size()));
+        }
+        StaticType argType = analyzeExpr(*expr.args[0]);
+        if (argType.kind == StaticTypeKind::Void) {
+            error(expr.args[0]->line, expr.args[0]->col,
+                  "free(...) does not return a value and cannot be used as an alloc size");
+        }
+        return typeOf(StaticTypeKind::Handle);
+    }
+    if (expr.callee == "free") {
+        if (!accessibleMemory_) {
+            error(expr.line, expr.col, "alloc/free require accessibleMemory = true");
+        }
+        if (expr.args.size() != 1) {
+            error(expr.line, expr.col, "built-in free expects 1 argument, but got " +
+                                           std::to_string(expr.args.size()));
+        }
+        StaticType argType = analyzeExpr(*expr.args[0]);
+        if (argType.kind == StaticTypeKind::Void) {
+            error(expr.args[0]->line, expr.args[0]->col,
+                  "free(...) does not return a value and cannot be freed");
+        }
+        return typeOf(StaticTypeKind::Void);
+    }
     if (expr.callee == "print") {
-        for (const auto& arg : expr.args) analyzeExpr(*arg);
+        for (const auto& arg : expr.args) {
+            StaticType argType = analyzeExpr(*arg);
+            if (argType.kind == StaticTypeKind::Void) {
+                error(arg->line, arg->col,
+                      "free(...) does not return a value and cannot be printed");
+            }
+        }
         return typeOf(StaticTypeKind::Int);
     }
     if (expr.callee == "len") {
@@ -989,6 +1144,10 @@ StaticType Analyzer::analyzeCall(CallExpr& expr) {
     }
     for (size_t i = 0; i < expr.args.size(); ++i) {
         StaticType argType = analyzeExpr(*expr.args[i]);
+        if (argType.kind == StaticTypeKind::Void) {
+            error(expr.args[i]->line, expr.args[i]->col,
+                  "free(...) does not return a value and cannot be used as an argument");
+        }
         const Param& param = sym->func.params[i];
         if (param.hasType) {
             checkArgumentCompatible(param, argType, expr.callee, i + 1, expr.line, expr.col);
@@ -997,6 +1156,144 @@ StaticType Analyzer::analyzeCall(CallExpr& expr) {
     StaticType ret = sym->func.returnType;
     degradeGlobals();
     return ret;
+}
+
+namespace {
+
+class MemoryAnalysisCollector {
+public:
+    std::vector<MemoryAnalysisRecord> records;
+
+    void scanProgram(const Program& program) {
+        for (const auto& stmt : program.statements) scanStmt(*stmt);
+    }
+
+private:
+    std::string functionName_;
+
+    void add(MemoryAnalysisKind kind, int line, int col, const std::string& variable,
+             const std::string& detail) {
+        MemoryAnalysisRecord record;
+        record.kind = kind;
+        record.functionName = functionName_;
+        record.line = line;
+        record.col = col;
+        record.variable = variable;
+        record.detail = detail;
+        records.push_back(std::move(record));
+    }
+
+    void scanExpr(const Expr* expr) {
+        if (expr == nullptr) return;
+        if (auto* e = dynamic_cast<const ArrayLitExpr*>(expr)) {
+            for (const auto& element : e->elements) scanExpr(element.get());
+            return;
+        }
+        if (auto* e = dynamic_cast<const UnaryExpr*>(expr)) {
+            scanExpr(e->operand.get());
+            return;
+        }
+        if (auto* e = dynamic_cast<const AddressOfExpr*>(expr)) {
+            scanExpr(e->operand.get());
+            return;
+        }
+        if (auto* e = dynamic_cast<const DerefExpr*>(expr)) {
+            scanExpr(e->operand.get());
+            return;
+        }
+        if (auto* e = dynamic_cast<const BinaryExpr*>(expr)) {
+            scanExpr(e->left.get());
+            scanExpr(e->right.get());
+            return;
+        }
+        if (auto* e = dynamic_cast<const IndexExpr*>(expr)) {
+            scanExpr(e->target.get());
+            scanExpr(e->index.get());
+            return;
+        }
+        if (auto* e = dynamic_cast<const CallExpr*>(expr)) {
+            if (e->callee == "alloc") {
+                add(MemoryAnalysisKind::Alloc, e->line, e->col, "", e->callee);
+            } else if (e->callee == "free") {
+                add(MemoryAnalysisKind::Free, e->line, e->col, "", e->callee);
+            }
+            for (const auto& arg : e->args) scanExpr(arg.get());
+            return;
+        }
+    }
+
+    void scanStmt(const Stmt& stmt) {
+        if (auto* block = dynamic_cast<const Block*>(&stmt)) {
+            for (const auto& child : block->statements) scanStmt(*child);
+            return;
+        }
+        if (auto* s = dynamic_cast<const AssignStmt*>(&stmt)) {
+            scanExpr(s->target.get());
+            scanExpr(s->value.get());
+            return;
+        }
+        if (auto* s = dynamic_cast<const TypedDeclStmt*>(&stmt)) {
+            scanExpr(s->init.get());
+            return;
+        }
+        if (auto* s = dynamic_cast<const AutofreeDeclStmt*>(&stmt)) {
+            add(MemoryAnalysisKind::Autofree, s->line, s->col, s->name, "autofree");
+            scanExpr(s->init.get());
+            return;
+        }
+        if (auto* s = dynamic_cast<const IfStmt*>(&stmt)) {
+            scanExpr(s->cond.get());
+            scanStmt(*s->thenBlock);
+            if (s->elseBranch) scanStmt(*s->elseBranch);
+            return;
+        }
+        if (auto* s = dynamic_cast<const WhileStmt*>(&stmt)) {
+            scanExpr(s->cond.get());
+            scanStmt(*s->body);
+            return;
+        }
+        if (auto* s = dynamic_cast<const ForCStmt*>(&stmt)) {
+            scanExpr(s->init.get());
+            scanExpr(s->cond.get());
+            scanExpr(s->update.get());
+            scanStmt(*s->body);
+            return;
+        }
+        if (auto* s = dynamic_cast<const ForInStmt*>(&stmt)) {
+            scanExpr(s->collection.get());
+            scanExpr(s->rangeEnd.get());
+            scanStmt(*s->body);
+            return;
+        }
+        if (auto* s = dynamic_cast<const ForOfStmt*>(&stmt)) {
+            scanExpr(s->collection.get());
+            scanStmt(*s->body);
+            return;
+        }
+        if (auto* s = dynamic_cast<const FuncDeclStmt*>(&stmt)) {
+            std::string saved = functionName_;
+            functionName_ = s->name;
+            scanStmt(*s->body);
+            functionName_ = saved;
+            return;
+        }
+        if (auto* s = dynamic_cast<const ReturnStmt*>(&stmt)) {
+            scanExpr(s->value.get());
+            return;
+        }
+        if (auto* s = dynamic_cast<const ExprStmt*>(&stmt)) {
+            scanExpr(s->expr.get());
+            return;
+        }
+    }
+};
+
+}
+
+std::vector<MemoryAnalysisRecord> collectMemoryAnalysis(const Program& program) {
+    MemoryAnalysisCollector collector;
+    collector.scanProgram(program);
+    return collector.records;
 }
 
 }
