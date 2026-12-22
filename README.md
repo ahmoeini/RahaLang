@@ -1,6 +1,6 @@
 # Raha Lang
 
-Raha Lang is a small interpreter for the Raha programming language, written in C++17. It implements the stage 1 language core, the stage 2 control-flow and pointer extensions, the stage 3 static precondition analysis, the stage 4 runtime guards, the stage 5 nonfatal runtime recovery policy, the stage 6 deterministic risk heuristic, the stage 7 deterministic analysis cache, the stage 8 deterministic neural-network risk model integrated with the heuristic and cache, and the stage 9 manual memory management API with `Handle` values, `accessibleMemory`, `autofree`, and leak cleanup.
+Raha Lang is a small interpreter for the Raha programming language, written in C++17. It implements the stage 1 language core, the stage 2 control-flow and pointer extensions, the stage 3 static precondition analysis, the stage 4 runtime guards, the stage 5 nonfatal runtime recovery policy, the stage 6 deterministic risk heuristic, the stage 7 deterministic analysis cache, the stage 8 deterministic neural-network risk model integrated with the heuristic and cache, the stage 9 manual memory management API with `Handle` values, `accessibleMemory`, `autofree`, and leak cleanup, and the stage 10 memory-risk coverage that adds `alloc`, `free`, and `autofree` points to `--risk`, the heuristic, the neural network, and the cache.
 
 ## Building and Testing
 
@@ -23,7 +23,7 @@ raha <file.rh> --analyze [--accessibleMemory]
 raha <file.rh> --risk [--accessibleMemory] [--risk-debug=nn|heuristic|both]
 ```
 
-The optional `--start <function>` argument selects the program entry point from the command line. The optional `--no-guards` argument disables the stage 4 runtime guards and restores the stage 3 runtime checks and messages, except that stage 9 invalid-free guards are always enforced. The optional `--strict` argument disables stage 5 recovery so recoverable runtime errors fail fast with the `strict` phase. The `--analyze` option runs the static precondition analysis and prints its report without executing the program or using the cache. The `--risk` option runs the mandatory stage 6 and stage 8 risk analysis and prints its report without executing the program or using the cache. `--risk-debug=nn`, `--risk-debug=heuristic`, and `--risk-debug=both` select the stage 8 risk report view and are accepted only together with `--risk`. Normal execution uses the stage 7 analysis cache and always includes the stage 8 neural-network risk model. `--no-cache` disables cache reading and writing so execution always performs full analysis, while `--clear-cache` removes the `.raha_cache` directory next to the source file and exits without parsing or executing the program.
+The optional `--start <function>` argument selects the program entry point from the command line. The optional `--no-guards` argument disables the stage 4 runtime guards and restores the stage 3 runtime checks and messages, except that stage 9 invalid-free guards are always enforced. The optional `--strict` argument disables stage 5 recovery so recoverable runtime errors fail fast with the `strict` phase. The `--analyze` option runs the static precondition analysis and prints its report without executing the program or using the cache. The `--risk` option runs the mandatory stage 6, stage 8, and stage 10 risk analysis and prints its report without executing the program or using the cache. `--risk-debug=nn`, `--risk-debug=heuristic`, and `--risk-debug=both` select the stage 8 risk report view and are accepted only together with `--risk`. Normal execution uses the stage 7 analysis cache and always includes the stage 8 neural-network risk model for both general and stage 10 memory risk points. `--no-cache` disables cache reading and writing so execution always performs full analysis, while `--clear-cache` removes the `.raha_cache` directory next to the source file and exits without parsing or executing the program.
 
 The stage 9 `--accessibleMemory` option enables the manual memory API for normal execution, `--analyze`, and `--risk`; it overrides an in-code `accessibleMemory` declaration (see Stage 9). `--no-gc` completely disables leak cleanup and leak warnings for normal execution, while `--gc-warn-only` emits leak warnings without releasing reservations. `--no-gc` and `--gc-warn-only` are distinct options and may not be combined with each other.
 
@@ -323,21 +323,24 @@ No `[recover]` warning is printed for a strict failure. Strict failures exit wit
 
 Stage 6 adds a read-only heuristic that assigns each sensitive point a deterministic score from `1` to `10` and marks boundary regions. It only produces information: it does not execute the program, insert or enable new guards, change recovery behavior, or alter the interpreter. The scores are heuristic risk estimates intended for risk reduction, not a proof of safety.
 
-The heuristic reports five kinds of sensitive points:
+The heuristic reports eight kinds of sensitive points:
 
 - array access `arr[i]`
 - division and remainder `x / y` and `x % y`
 - dereference `*p`
 - user-defined function calls, scored using stage 3 preconditions
 - `goto` statements
+- memory allocation `alloc(size)`
+- memory release `free(handle)`
+- an `autofree` declaration `autofree x = alloc(size)`, reported as one exclusive `autofree` point
 
-The built-in `print`, `len`, `alloc`, and `free` calls are not reported as risk points; stage 9 `autofree` declarations and memory operations do not appear in `--risk` output. Each point is evaluated as:
+The built-in `print` and `len` calls are not reported as risk points. Since stage 10, `alloc`, `free`, and `autofree` are reported as memory risk points; `accessibleMemory` declarations themselves are not risk points. Each point is evaluated as:
 
 ```
 risk = clamp(base + adjustments, 1, 10)
 ```
 
-Base scores are `6` for array access, `6` for division or remainder, `8` for dereference, `4` for a call, and `3` for `goto`. Adjustments are deterministic and conservative:
+Base scores are `6` for array access, `6` for division or remainder, `8` for dereference, `4` for a call, `3` for `goto`, `4` for `alloc`, `3` for `free`, and `5` for `autofree`. Adjustments are deterministic and conservative:
 
 - `+2` when the index, divisor, or pointer is dynamically unknown, including values derived from function parameters.
 - `-2` when the index or divisor is a statically known safe constant, such as `arr[0]` with a known array length and in-bounds index, or a non-zero constant divisor. A dereference of a direct address-of expression such as `*(&x)` is also treated as a known safe point.
@@ -348,6 +351,8 @@ Base scores are `6` for array access, `6` for division or remainder, `8` for der
 - `-3` when a stage 4 guard directly covers the risk: statically safe points whose operation guard always passes, or calls whose target preconditions are all entry-checkable and checked by the entry guard.
 - `-1` when an operational guard exists but dynamic risk remains: array accesses, division or remainder, and dereferences with unknown or parameter-derived operands, or calls whose target preconditions are deferred.
 - Calls to functions without preconditions and `goto` statements have no guard adjustment.
+
+Memory risk points use the same loop-depth and `if`-condition context adjustments as the other point kinds, plus their own memory adjustments. A memory point has a baseline hazard adjustment of `+1`; a parameter-derived allocation size adds `+2`, while a statically known positive constant allocation size applies `-2` (changing the hazard adjustment from `+1` to `-1`). A statically known invalid constant size changes the hazard adjustment to `+3`. For example, `alloc(64)` scores `4 + 1 - 2 = 3 (low)`, `alloc(n)` for a parameter `n` scores `4 + 1 + 2 = 7 (boundary)`, `free(h)` scores `3 + 1 = 4 (low)`, `autofree x = alloc(64)` scores `5 + 1 - 2 = 4 (low)`, and `autofree x = alloc(n)` scores `5 + 1 + 2 = 8 (boundary)`. An `alloc(n)` in one loop level scores `8 (boundary)` and in two loop levels scores `9 (high)` after clamping to `1` through `10`.
 
 Scores `1` through `6` are labeled `low`, scores `7` through `8` are labeled `boundary`, and scores `9` through `10` are labeled `high`. The label is always printed. For example:
 
@@ -368,18 +373,18 @@ The `--risk` option uses the execution-mode analyzer, so recoverable undefined r
 
 ### Deterministic Analysis Cache
 
-Stage 7 adds a deterministic on-disk analysis cache that avoids repeating stage 3 precondition collection, stage 6 risk heuristic scoring, stage 8 neural-network risk work, stage 4 guard decision planning, and stage 9 memory analysis when the same source is run again with the same configuration. The cache only stores analysis data. It never stores program output, variable values, runtime recovery results such as the default recovery value `0`, or runtime errors. It is a performance and analysis-reuse mechanism for risk reduction, not a proof of safety and not a security boundary.
+Stage 7 adds a deterministic on-disk analysis cache that avoids repeating stage 3 precondition collection, stage 6 and stage 10 risk heuristic scoring, stage 8 and stage 10 neural-network risk work, stage 4 guard decision planning, and stage 9 memory analysis when the same source is run again with the same configuration. The cache only stores analysis data. It never stores program output, variable values, runtime recovery results such as the default recovery value `0`, or runtime errors. It is a performance and analysis-reuse mechanism for risk reduction, not a proof of safety and not a security boundary.
 
 The cache lives in a `.raha_cache` directory next to the source file. Each cache entry is named `<key-hex>.cache` inside that directory. The directory can be deleted manually at any time without harming the program, and `raha <file.rh> --clear-cache` removes the whole `.raha_cache` directory for that source location without parsing or executing the program. Because the directory is shared by all source files in the same folder, clearing it removes all cached entries for that folder.
 
 The composite cache key is a SHA-256 hash computed from a canonical serialization of:
 
 - the complete source text of the `.rh` file
-- the interpreter version identifier `raha-0.9.0`
+- the interpreter version identifier `raha-0.10.0`
 - the risk heuristic version identifier, currently `1`
-- the neural-network risk model version identifier, currently `1`
+- the neural-network risk model version identifier, currently `2`
 - the risk thresholds `7` for `boundary` and `9` for `high`
-- the cache format version, currently `3`
+- the cache format version, currently `4`
 - the execution configuration that affects analysis: whether guards are enabled, whether strict mode is enabled, whether `--accessibleMemory` is enabled, and the CLI `--start` function name if any
 
 The file path is not part of the key and is not stored in the cache content, so moving the same source and configuration to another directory reuses the same key. Changing the source, interpreter version, heuristic version, neural-network version, risk thresholds, format version, `--no-guards`, `--strict`, `--accessibleMemory`, or `--start` changes the key and causes a full analysis instead of a cache hit. The SHA-256 implementation is self-contained and uses only the C++17 standard library; no external hashing library is required.
@@ -389,11 +394,11 @@ The cache file uses a binary format with an eight-byte magic header, a format ve
 - the SHA-256 hash of the source text, checked against the current source on load
 - stage 3 function preconditions with requirement kind, text, parameter, upper-bound information, entry-checkability, and source positions for expression rebinding
 - the stage 6 and stage 8 risk report string with all scores and labels
-- structured risk point records for every reported point, including group header, kind, line, column, rendered text, the 13 model input features, heuristic score, neural-network score, and final score
+- structured risk point records for every reported point, including group header, kind, line, column, rendered text, the 16 model input features, heuristic score, neural-network score, and final score, including the stage 10 `alloc`, `free`, and `autofree` kinds
 - stage 4 guard decision records for array index, division, modulo, dereference, and entry guard points
 - stage 9 memory analysis records for every `alloc`, `free`, and `autofree` in the source, including kind, enclosing function name if any, line, column, variable name for `autofree`, and detail text
 
-Stage 5 recovery behavior is runtime policy and is not cached as separate analysis data; only the strict/guard configuration that influences analysis is part of the key. Stage 9 leak cleanup and `--no-gc`/`--gc-warn-only` execution policy are also runtime-only and not part of the cache key or cached analysis. Analysis errors are never cached. A cache entry with a mismatched source hash, malformed risk record, inconsistent features, invalid score combination, report that does not match its risk records, malformed memory analysis record, or memory analysis that does not match the current source is rejected as invalid.
+Stage 5 recovery behavior is runtime policy and is not cached as separate analysis data; only the strict/guard configuration that influences analysis is part of the key. Stage 9 leak cleanup and `--no-gc`/`--gc-warn-only` execution policy are also runtime-only and not part of the cache key or cached analysis. Analysis errors are never cached. A cache entry with a mismatched source hash, malformed risk record, inconsistent features, invalid memory risk kind or features, invalid score combination, report that does not match its risk records, malformed memory analysis record, or memory analysis that does not match the current source is rejected as invalid. The stage 10 version bump means old stage 9 cache entries under `raha-0.9.0` or format `3` have a different key or format and are automatically ignored and rebuilt rather than read as valid stage 10 entries.
 
 On a cache miss or after a corrupt or stale entry, execution parses and analyzes the program as in earlier stages. After a successful analysis it writes the cache entry atomically through a temporary file, ignoring any write failure silently, and then runs the program. On a cache hit, the interpreter parses the source to build the current AST, rebinds cached precondition expressions to that AST, skips precondition collection and guard decision planning, and validates the cached risk records and memory analysis records against the current AST with fresh scans. For cached points whose final score is below `7`, the neural network is not run again. For cached points whose final score is at least `7`, the neural network is evaluated again and must reproduce the cached neural-network and final scores; any mismatch rejects the cache entry and triggers a full analysis. If the cache entry is missing, has a different key, has invalid magic or format version, fails its payload hash or length checks, contains truncated or malformed fields, has invalid risk records or memory analysis records, has a mismatched source hash, or its preconditions cannot be rebound to the parsed program, the interpreter silently falls back to full analysis without crashing or printing a cache error. A later successful analysis replaces the invalid entry. A neural-network fallback result is never written to the cache, and an existing valid cache entry is not rewritten when a cache hit encounters a neural-network fallback.
 
@@ -405,10 +410,10 @@ The cache never hides fatal errors. A program with a syntax, analysis, guard, or
 
 Stage 8 adds a deterministic neural-network risk model that is always part of normal analysis and `--risk`. There is no command-line switch to disable it. The network runs entirely in the interpreter using only the C++17 standard library and fixed embedded weights; no Python, external runtime, or additional executable is required at run time. The optional offline script `tools/train_risk_nn.py` documents how the weights were distilled and can regenerate `src/risk_nn_weights.hpp`; it is outside the interpreter and is not needed to build or use Raha Lang.
 
-Each risk point is converted into the same 13 integer inputs:
+Each risk point is converted into the same 16 integer inputs:
 
-- a one-hot encoding of the five point kinds: array index, division or remainder, dereference, user-defined call, and `goto`
-- `fromInput`: whether a relevant operand is derived from a function parameter
+- a one-hot encoding of the eight point kinds: array index, division or remainder, dereference, user-defined call, `goto`, `alloc`, `free`, and `autofree`
+- `fromInput`: whether a relevant operand, or a memory point's allocation size, is derived from a function parameter
 - `inLoop`: whether the point is inside a loop
 - `loopDepth`: enclosing loop depth clamped to `0` through `3`
 - `inIf`: whether the point is inside an `if` condition
@@ -417,7 +422,7 @@ Each risk point is converted into the same 13 integer inputs:
 - `hasDirectGuard`: whether a direct stage 4 guard covers the point
 - `hasPrecondition`: whether a relevant stage 3 precondition exists
 
-Input validation rejects non-binary flags, a non-one-hot point kind, impossible loop-depth or in-loop combinations, and mutually exclusive `knownSafe` and `knownUnsafe` flags. The fixed architecture is `13 -> 16 (ReLU) -> 1`. The single real output is rounded with `floor(x + 0.5)` and clamped to the score range `1` through `10`. The embedded weights were distilled over all 960 valid feature vectors so the network reproduces the deterministic stage 6 heuristic score on every valid input. The final score is always:
+Input validation rejects non-binary flags, a non-one-hot point kind, impossible loop-depth or in-loop combinations, and mutually exclusive `knownSafe` and `knownUnsafe` flags. The fixed architecture is `16 -> 16 (ReLU) -> 1` and the neural-network model version is `2`. The single real output is rounded with `floor(x + 0.5)` and clamped to the score range `1` through `10`. The embedded weights were distilled over all 1536 valid feature vectors so the network reproduces the deterministic stage 6 and stage 10 heuristic score on every valid input. The final score is always:
 
 ```
 finalScore = clamp(max(nnScore, heuristicScore), 1, 10)
@@ -517,11 +522,29 @@ The diagnostic has the form:
 
 Invalid free failures exit with code 1, are never recovered by stage 5 recovery, and do not trigger leak cleanup or `[leak]` warnings. Valid free calls are unaffected by `--no-guards`, `--no-gc`, and `--gc-warn-only`.
 
-### Risk Analysis and Deferred Neural-Network Coverage
+### Risk Analysis and Memory Coverage
 
-Stage 9 does not update or retrain the stage 8 neural-network risk model or its embedded weights. `alloc` and `free` calls, `autofree` declarations, and `accessibleMemory` declarations are not risk points and never appear in `--risk` output; the built-in `alloc` and `free` calls are skipped just like `print` and `len`, and a program containing only memory operations reports `(no risk points)`. Array, division, dereference, call, and `goto` risk points in the same program are still reported normally. **Neural-network coverage for memory operations is explicitly deferred to the next stage.**
+Stage 9 originally deferred memory risk points to stage 10. With stage 10, `alloc`, `free`, and `autofree` are first-class `--risk` points and are scored by the updated heuristic and 16-input neural network; `accessibleMemory` declarations themselves remain non-risk declarations. Array, division, dereference, call, and `goto` risk points in the same program continue to be reported normally.
 
 As with all earlier stages, static checks, guards, and leak cleanup are risk-reduction mechanisms and do not prove memory safety or guarantee that a program cannot leak or misuse memory. Manual allocation mistakes such as forgetting to free are reported with cleanup warnings, and invalid frees are detected dynamically by the free guard, not statically.
+
+## Stage 10 Features
+
+### Memory Risk Points, Updated Heuristic, Neural Network, and Cache
+
+Stage 10 extends `--risk` with memory-risk points:
+
+- `alloc(size)` is reported as an `alloc` point with base score `4`; for example `alloc(n)` with a parameter-derived size scores `7 (boundary)` and `alloc(64)` scores `3 (low)`.
+- `free(handle)` is reported as a `free` point with base score `3`; for example `free(h)` scores `3 + 1 = 4 (low)` (option A: the hazard adjustment is `+1` with no separate free-guard subtraction).
+- `autofree x = alloc(size)` is reported as one exclusive `autofree` point with base score `5` (`alloc + 1`), not as separate `alloc` and `autofree` points; for example `autofree x = alloc(64)` scores `4 (low)` and `autofree x = alloc(n)` scores `8 (boundary)`.
+
+For memory points, the deterministic heuristic starts from the base score, applies a `+1` baseline hazard (a known positive constant allocation size contributes `-2`, for a net `-1`; a known invalid constant size contributes `+3`), adds `+2` when the allocation size is parameter-derived, adds `+1` per loop level capped at `+3`, adds `+1` inside an `if` condition, and clamps to `1` through `10`. The ordinary call point is not also emitted for `alloc` or `free`, and arguments to `alloc` are still scanned for nested risk points. `autofree` emits exactly one point and skips a separate `alloc` point for its initializer. Memory points use the same `low`, `boundary` (`7`), and `high` (`9`) thresholds as other points, and the same `--risk-debug=nn|heuristic|both` views.
+
+The neural network now has model version `2`, `16` inputs, and architecture `16 -> 16 (ReLU) -> 1`; the three additional one-hot kind inputs are `isAlloc`, `isFree`, and `isAutofree`, making eight mutually exclusive point kinds and `1536` valid feature vectors. The embedded weights are distilled deterministically over the full domain so the rounded neural-network score equals the updated heuristic on every valid vector. `finalScore` remains `clamp(max(nnScore, heuristicScore), 1, 10)`, so the neural network is still conservative and affects only `--risk` scoring, never execution, guards, recovery, `[guard]` errors, leak cleanup, or `accessibleMemory` behavior.
+
+The cache format version is now `4` with interpreter identifier `raha-0.10.0` and neural-network model version `2`; old cache entries are automatically invalidated by the version/key change. Memory risk points are serialized in the cache payload and validated against fresh scans, including their kind, features, heuristic score, neural-network score, and final score; tampered memory risk records are rejected as invalid, while valid cache entries still produce deterministic cache hits and re-evaluate the neural network on cache hits for points whose final score is at least `7`.
+
+Guards, recovery, leak cleanup, `accessibleMemory`, `autofree` runtime behavior, and CLI parsing remain unchanged. Invalid CLI combinations still exit with code `2`; healthy output is unchanged; and fatal out-of-bounds or double-free errors still report their `[guard]` diagnostics exactly as in stage 9.
 
 ## Examples
 
@@ -579,14 +602,19 @@ The `examples` directory contains language examples and acceptance checks:
 - `50_memory_handle_type_error.rh`: analysis error for mixing `Handle` and `ptr` values in assignment
 - `51_memory_without_access.rh`: `alloc`/`free` require `accessibleMemory = true`; succeeds with `--accessibleMemory`
 - `52_memory_invalid_size.rh`: `alloc(0)` runtime error for a non-positive allocation size
-- `53_memory_risk_excluded.rh`: memory operations are excluded from `--risk` output while the array access remains a risk point
-- `54_memory_cli_access.rh`: program without an in-code declaration enabled by CLI `--accessibleMemory` for execution, `--analyze`, and `--risk`
+- `53_memory_risk_excluded.rh`: memory operations now reported as `--risk` points (`alloc`, `free`, `autofree`) alongside the array access point; the filename is retained from stage 9
+- `54_memory_cli_access.rh`: program without an in-code declaration enabled by CLI `--accessibleMemory` for execution, `--analyze`, and `--risk`, including memory risk output
+- `55_memory_risk_alloc_constant.rh`: constant-size `alloc(64)` reports a low `3` risk score and explicit `free(h)` reports `4`
+- `56_memory_risk_alloc_parameter.rh`: parameter-derived `alloc(n)` reports a boundary `7` risk score and debug-both output matches heuristic and neural-network scores
+- `57_memory_risk_free.rh`: `free(h)` reports a low `4` risk score
+- `58_memory_risk_autofree.rh`: `autofree a = alloc(64)` reports a single low `4` autofree risk point
+- `59_memory_risk_loop.rh`: `alloc(n)` in one loop level scores `8 (boundary)` and in two nested loop levels scores `9 (high)`
 
-Some examples intentionally fail with analysis, guard, runtime, or strict errors and are checked for the expected phase, line, and diagnostic message by the test suite. The guard examples are tested both with default guards and with `--no-guards`, the recovery examples verify warnings, exit behavior, strict mode, and fatal-vs-recovery precedence, and the healthy examples verify that output is preserved. The risk examples verify the expected scores, labels, grouping, and determinism, and the test suite runs `--risk` over all stage 1 through stage 5 examples, checking that valid examples report deterministically and intentionally invalid examples still produce their normal errors. The test suite also runs `--analyze` behavior over the valid stage 1 through stage 9 examples, checks the unchanged stage 3 report for example 28, checks that `--analyze` remains strict for recoverable examples 29 and 31, and verifies deterministic output. The stage 9 tests verify `accessibleMemory` source and CLI precedence, `Handle` isolation from `ptr`, `alloc` size errors, `autofree` validation, explicit and cleanup frees, exact `[leak]` warning text, `--no-gc` and `--gc-warn-only` behavior, fatal-error cleanup suppression, the invalid-free guard exception under `--no-guards`, memory analysis caching and tamper rejection, and exclusion of memory operations from `--risk` output. The cache and neural-network tests verify SHA-256 vectors, composite-key sensitivity to source, versions, thresholds, and configuration, binary round-trip serialization, expression rebinding, corrupt, stale, and tampered-cache fallback, `--no-cache` behavior, cache clearing, deterministic cache bytes, identical healthy output with and without cache, preserved recovery and strict behavior, exhaustive deterministic neural-network output over all 960 valid feature vectors, conservative maximum combination with the heuristic, output validation, fallback warnings, unchanged execution and fatal errors, high-risk-only neural-network evaluation on cache hits, non-caching of fallback results, and debug rendering modes.
+Some examples intentionally fail with analysis, guard, runtime, or strict errors and are checked for the expected phase, line, and diagnostic message by the test suite. The guard examples are tested both with default guards and with `--no-guards`, the recovery examples verify warnings, exit behavior, strict mode, and fatal-vs-recovery precedence, and the healthy examples verify that output is preserved. The risk examples verify the expected scores, labels, grouping, and determinism, and the test suite runs `--risk` over all stage 1 through stage 5 examples, checking that valid examples report deterministically and intentionally invalid examples still produce their normal errors. The test suite also runs `--analyze` behavior over the valid stage 1 through stage 10 examples, checks the unchanged stage 3 report for example 28, checks that `--analyze` remains strict for recoverable examples 29 and 31, and verifies deterministic output. The stage 9 and stage 10 tests verify `accessibleMemory` source and CLI precedence, `Handle` isolation from `ptr`, `alloc` size errors, `autofree` validation, explicit and cleanup frees, exact `[leak]` warning text, `--no-gc` and `--gc-warn-only` behavior, fatal-error cleanup suppression, the invalid-free guard exception under `--no-guards`, memory analysis caching and tamper rejection, memory risk scoring for constant, parameter-derived, loop, free, and autofree cases, debug-both output and determinism, maximum combination, preserved healthy output and fatal OOB/double-free guards, cache v4 memory-risk record round-trip and tamper rejection, and old cache invalidation. The cache and neural-network tests verify SHA-256 vectors, composite-key sensitivity to source, versions, thresholds, and configuration, binary round-trip serialization, expression rebinding, corrupt, stale, and tampered-cache fallback, `--no-cache` behavior, cache clearing, deterministic cache bytes, identical healthy output with and without cache, preserved recovery and strict behavior, exhaustive deterministic neural-network output over all 1536 valid feature vectors with eight point kinds, conservative maximum combination with the heuristic, output validation, fallback warnings, unchanged execution and fatal errors, high-risk-only neural-network evaluation on cache hits, non-caching of fallback results, and debug rendering modes.
 
 ## Tests
 
-The `raha_tests` executable contains unit tests for the lexer, parser, analyzer, precondition analysis, guards, recovery, risk heuristic, neural-network risk model, analysis cache, interpreter, and stage 9 memory API, plus acceptance tests for all examples. A separate `raha_cache_cli` CTest script runs the `raha` executable against temporary copies of the cache, neural-network, and memory examples and verifies cache creation, cache hits without rewriting entries, corrupt-entry fallback and repair, `--no-cache`, `--analyze` and `--risk` cache isolation, `--risk-debug` modes and invalid combinations, `--clear-cache`, stale-source and configuration key changes, stage 8 cache scenarios, stage 9 memory flags and `[leak]` diagnostics, the invalid-free guard exception under `--no-guards`, `--accessibleMemory` cache-key separation and analyze/risk support, `--no-gc` and `--gc-warn-only` behavior and invalid combinations, memory analysis cache round-trips, repeated fatal errors, and invalid CLI combinations. Run everything through CTest with:
+The `raha_tests` executable contains unit tests for the lexer, parser, analyzer, precondition analysis, guards, recovery, risk heuristic, neural-network risk model, analysis cache, interpreter, stage 9 memory API, and stage 10 memory risk coverage, plus acceptance tests for all examples. A separate `raha_cache_cli` CTest script runs the `raha` executable against temporary copies of the cache, neural-network, and memory examples and verifies cache creation, cache hits without rewriting entries, corrupt-entry fallback and repair, `--no-cache`, `--analyze` and `--risk` cache isolation, `--risk-debug` modes and invalid combinations, `--clear-cache`, stale-source and configuration key changes, stage 8 cache scenarios, stage 9 memory flags and `[leak]` diagnostics, the invalid-free guard exception under `--no-guards`, `--accessibleMemory` cache-key separation and analyze/risk support with memory risk output, `--no-gc` and `--gc-warn-only` behavior and invalid combinations, memory analysis and memory risk cache round-trips, repeated fatal errors, and invalid CLI combinations. Run everything through CTest with:
 
 ```
 ctest --test-dir build --output-on-failure
