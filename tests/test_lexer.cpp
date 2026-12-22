@@ -160,6 +160,45 @@ TEST_CASE(lexer_stage2_keywords_and_pointer_operators) {
     CHECK_EQ(tokens[15].lexeme, "*");
 }
 
+TEST_CASE(lexer_stage9_memory_keywords) {
+    auto tokens = lexAll(
+        "accessibleMemory = true\n"
+        "autofree h = alloc(4)\n"
+        "Handle x = h\n"
+        "free(x)\n");
+    std::vector<TokenKind> kinds;
+    for (const auto& t : tokens) {
+        if (t.kind != TokenKind::Newline) kinds.push_back(t.kind);
+    }
+    std::vector<TokenKind> expected = {
+        TokenKind::KwAccessibleMemory, TokenKind::Eq, TokenKind::KwTrue,
+        TokenKind::KwAutofree, TokenKind::Ident, TokenKind::Eq, TokenKind::Ident,
+        TokenKind::LParen, TokenKind::IntLit, TokenKind::RParen,
+        TokenKind::KwHandle, TokenKind::Ident, TokenKind::Eq, TokenKind::Ident,
+        TokenKind::Ident, TokenKind::LParen, TokenKind::Ident, TokenKind::RParen,
+        TokenKind::Eof
+    };
+    CHECK(kinds == expected);
+    CHECK_EQ(tokenKindName(TokenKind::KwHandle), std::string("Handle"));
+    CHECK_EQ(tokenKindName(TokenKind::KwAccessibleMemory),
+             std::string("accessibleMemory"));
+    CHECK_EQ(tokenKindName(TokenKind::KwAutofree), std::string("autofree"));
+    bool sawAlloc = false;
+    bool sawFree = false;
+    for (const auto& t : tokens) {
+        if (t.lexeme == "alloc") {
+            CHECK(t.kind == TokenKind::Ident);
+            sawAlloc = true;
+        }
+        if (t.lexeme == "free") {
+            CHECK(t.kind == TokenKind::Ident);
+            sawFree = true;
+        }
+    }
+    CHECK(sawAlloc);
+    CHECK(sawFree);
+}
+
 TEST_CASE(lexer_unsupported_identifier_is_error_at_right_line) {
     expectLexError("x = 1\ny = 2\nx = \"s\"\n", 3, "string");
 }

@@ -198,11 +198,17 @@ TEST_CASE(parser_shared_statements) {
     std::string d = PARSE_OK(
         "shared x = 1\n"
         "shared y := 2\n"
+        "shared z\n"
         "if true {\n"
         "    shared x = 3\n"
         "}\n");
     CHECK_CONTAINS(d, "SharedAssign \"=\" x");
     CHECK_CONTAINS(d, "SharedDeclare \":=\" y");
+    CHECK_CONTAINS(d, "SharedUninitialized z");
+}
+
+TEST_CASE(parser_shared_uninitialized_requires_end_of_statement) {
+    EXPECT_PARSE_ERROR("shared x y\n", 1, "expected '=', ':=', or end of statement");
 }
 
 TEST_CASE(parser_function_forms) {
@@ -401,6 +407,33 @@ TEST_CASE(parser_stage3_typed_parameters) {
     EXPECT_PARSE_ERROR("function f(int) {\n}\n", 1, "parameter name after parameter type");
     EXPECT_PARSE_ERROR("function f(unsigned x) {\n}\n", 1, "unsigned int");
     EXPECT_PARSE_ERROR("function f(int x, ) {\n}\n", 1, "function parameter name");
+}
+
+TEST_CASE(parser_stage9_memory_constructs) {
+    std::string d = PARSE_OK(
+        "accessibleMemory = true;\n"
+        "autofree h = alloc(16)\n"
+        "Handle h2 = alloc(8)\n"
+        "function take(Handle p) {\n"
+        "    free(p)\n"
+        "}\n");
+    CHECK_CONTAINS(d, "AccessibleMemory true");
+    CHECK_CONTAINS(d, "Autofree h");
+    CHECK_CONTAINS(d, "TypedDecl Handle h2");
+    CHECK_CONTAINS(d, "Function take(Handle p)");
+    CHECK_CONTAINS(d, "Call free");
+
+    std::string dFalse = PARSE_OK("accessibleMemory = false\n");
+    CHECK_CONTAINS(dFalse, "AccessibleMemory false");
+
+    EXPECT_PARSE_ERROR("accessibleMemory = 1\n", 1, "expected 'true' or 'false'");
+    EXPECT_PARSE_ERROR("accessibleMemory true\n", 1, "'=' after accessibleMemory");
+    EXPECT_PARSE_ERROR("autofree h := alloc(4)\n", 1, "not ':='");
+    EXPECT_PARSE_ERROR("autofree h alloc(4)\n", 1, "alloc initializer");
+    EXPECT_PARSE_ERROR("autofree = alloc(4)\n", 1, "variable name after autofree");
+    EXPECT_PARSE_ERROR("Handle h\n", 1, "initializer");
+    EXPECT_PARSE_ERROR("Handle h := alloc(4)\n", 1, "not ':='");
+    EXPECT_PARSE_ERROR("function f(Handle) {\n}\n", 1, "parameter name");
 }
 
 TEST_CASE(parser_syntax_statement_shapes_and_literals) {

@@ -43,6 +43,7 @@ add_executable(raha_tests
     tests/test_risk_nn.cpp
     tests/test_cache.cpp
     tests/test_interpreter.cpp
+    tests/test_memory.cpp
     tests/test_examples.cpp
 )
 target_link_libraries(raha_tests PRIVATE raha_core)

@@ -75,7 +75,9 @@ struct RunOutcome {
 };
 
 inline RunOutcome runSource(const std::string& source, const std::string& cliStart = {},
-                            bool guardsEnabled = true, bool strict = false) {
+                            bool guardsEnabled = true, bool strict = false,
+                            bool accessibleMemory = false, bool gcEnabled = true,
+                            bool gcWarnOnly = false) {
     RunOutcome result;
     std::ostringstream warnings;
     try {
@@ -84,13 +86,15 @@ inline RunOutcome runSource(const std::string& source, const std::string& cliSta
         raha::Parser parser(std::move(tokens));
         raha::Program program = parser.parseProgram();
         raha::Analyzer analyzer;
-        analyzer.analyze(program, true);
+        analyzer.analyze(program, true, accessibleMemory);
         if (!cliStart.empty()) analyzer.validateCliStartTarget(cliStart);
         std::ostringstream out;
         raha::InterpreterOptions options;
         options.guardsEnabled = guardsEnabled;
         options.strict = strict;
         options.warnings = &warnings;
+        options.gcEnabled = gcEnabled;
+        options.gcWarnOnly = gcWarnOnly;
         raha::Interpreter interpreter(out, options);
         interpreter.run(program, cliStart);
         result.ok = true;
@@ -117,7 +121,7 @@ inline RunOutcome runSourceStrict(const std::string& source,
     return runSource(source, cliStart, guardsEnabled, true);
 }
 
-inline RunOutcome analyzeSource(const std::string& source) {
+inline RunOutcome analyzeSource(const std::string& source, bool accessibleMemory = false) {
     RunOutcome result;
     try {
         raha::Lexer lexer(source);
@@ -125,7 +129,7 @@ inline RunOutcome analyzeSource(const std::string& source) {
         raha::Parser parser(std::move(tokens));
         raha::Program program = parser.parseProgram();
         raha::Analyzer analyzer;
-        analyzer.analyze(program);
+        analyzer.analyze(program, false, accessibleMemory);
         raha::PreconditionAnalyzer preconditionAnalyzer;
         result.output = preconditionAnalyzer.analyze(program);
         result.ok = true;
@@ -139,7 +143,7 @@ inline RunOutcome analyzeSource(const std::string& source) {
     return result;
 }
 
-inline RunOutcome riskSource(const std::string& source) {
+inline RunOutcome riskSource(const std::string& source, bool accessibleMemory = false) {
     RunOutcome result;
     try {
         raha::Lexer lexer(source);
@@ -147,7 +151,7 @@ inline RunOutcome riskSource(const std::string& source) {
         raha::Parser parser(std::move(tokens));
         raha::Program program = parser.parseProgram();
         raha::Analyzer analyzer;
-        analyzer.analyze(program, true);
+        analyzer.analyze(program, true, accessibleMemory);
         raha::RiskAnalyzer riskAnalyzer;
         result.output = riskAnalyzer.analyze(program);
         result.ok = true;
@@ -168,7 +172,7 @@ struct DetailedRiskOutcome {
 
 inline DetailedRiskOutcome runRiskDetailed(
     const std::string& source, raha::RiskDebugMode debug = raha::RiskDebugMode::None,
-    const raha::RiskNnWeights* weights = nullptr) {
+    const raha::RiskNnWeights* weights = nullptr, bool accessibleMemory = false) {
     DetailedRiskOutcome result;
     std::ostringstream warnings;
     try {
@@ -177,7 +181,7 @@ inline DetailedRiskOutcome runRiskDetailed(
         raha::Parser parser(std::move(tokens));
         raha::Program program = parser.parseProgram();
         raha::Analyzer analyzer;
-        analyzer.analyze(program, true);
+        analyzer.analyze(program, true, accessibleMemory);
         raha::PreconditionAnalyzer preconditionAnalyzer;
         const std::vector<raha::FunctionPreconditions> preconditions =
             preconditionAnalyzer.collect(program);
@@ -235,7 +239,7 @@ inline CachedRunResult runSourceWithCache(
     const std::string& sourcePath, const std::string& source, bool guardsEnabled = true,
     bool strict = false, const std::string& cliStart = {}, bool noCache = false,
     const raha::CacheKeyInputs& keyInputs = raha::CacheKeyInputs(),
-    const raha::RiskNnWeights* riskWeights = nullptr) {
+    const raha::RiskNnWeights* riskWeights = nullptr, bool accessibleMemory = false) {
     CachedRunResult result;
     std::ostringstream warnings;
     try {
@@ -247,6 +251,7 @@ inline CachedRunResult runSourceWithCache(
         config.guardsEnabled = guardsEnabled;
         config.strict = strict;
         config.startName = cliStart;
+        config.accessibleMemory = accessibleMemory;
         std::vector<raha::FunctionPreconditions> preconditions;
         raha::RiskAnalysisOptions riskOptions;
         riskOptions.warnings = &warnings;
@@ -271,7 +276,7 @@ inline CachedRunResult runSourceWithCache(
         }
         if (!result.cacheHit) {
             raha::Analyzer analyzer;
-            analyzer.analyze(program, true);
+            analyzer.analyze(program, true, accessibleMemory);
             if (!cliStart.empty()) analyzer.validateCliStartTarget(cliStart);
             raha::PreconditionAnalyzer preconditionAnalyzer;
             preconditions = preconditionAnalyzer.collect(program);

@@ -1,6 +1,5 @@
 #include "test_util.hpp"
 
-#include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -75,6 +74,24 @@ raha_test::RunOutcome runFileRisk(const std::string& name) {
     return raha_test::riskSource(ss.str());
 }
 
+std::string readExampleSource(const std::string& name);
+
+raha_test::RunOutcome runFileWithMemory(const std::string& name, bool accessibleMemory = true,
+                                        bool gcEnabled = true, bool gcWarnOnly = false) {
+    return raha_test::runSource(readExampleSource(name), {}, true, false, accessibleMemory,
+                                gcEnabled, gcWarnOnly);
+}
+
+raha_test::RunOutcome analyzeFileWithMemory(const std::string& name,
+                                            bool accessibleMemory = true) {
+    return raha_test::analyzeSource(readExampleSource(name), accessibleMemory);
+}
+
+raha_test::RunOutcome riskFileWithMemory(const std::string& name,
+                                         bool accessibleMemory = true) {
+    return raha_test::riskSource(readExampleSource(name), accessibleMemory);
+}
+
 std::string readExampleSource(const std::string& name) {
     const std::string path = examplesDir() + "/" + name;
     std::ifstream in(path, std::ios::binary);
@@ -141,16 +158,13 @@ TEST_CASE(example_06_syntax_error) {
 }
 
 TEST_CASE(example_07_out_of_bounds) {
-    raha_test::RunOutcome r = runFile("07_out_of_bounds.rh");
-    raha_test::expectError(r, raha::ErrorPhase::Guard, 3, "array index guard failed at top level",
-                           __FILE__, __LINE__);
+    raha_test::RunOutcome r = runFileNoGuards("07_out_of_bounds.rh");
+    raha_test::expectError(r, raha::ErrorPhase::Runtime, 3, "out of bounds", __FILE__,
+                           __LINE__);
     if (!r.output.empty()) {
         raha_test::reportFailure(__FILE__, __LINE__,
-                                 "example 07 must not produce output before the guard error");
+                                 "example 07 must not produce output before the runtime error");
     }
-    raha_test::RunOutcome unguarded = runFileNoGuards("07_out_of_bounds.rh");
-    raha_test::expectError(unguarded, raha::ErrorPhase::Runtime, 3, "out of bounds", __FILE__,
-                           __LINE__);
 }
 
 TEST_CASE(example_08_goto_loop) {
@@ -173,29 +187,22 @@ TEST_CASE(example_11_pointer_write) {
 }
 
 TEST_CASE(example_12_invalid_pointer_deref) {
-    raha_test::RunOutcome r = runFile("12_invalid_pointer_deref.rh");
-    raha_test::expectError(r, raha::ErrorPhase::Guard, 6,
-                           "cannot dereference non-pointer value (got int)", __FILE__,
-                           __LINE__);
+    raha_test::RunOutcome r = runFileNoGuards("12_invalid_pointer_deref.rh");
+    raha_test::expectError(r, raha::ErrorPhase::Runtime, 6, "invalid pointer dereference",
+                           __FILE__, __LINE__);
     if (!r.output.empty()) {
         raha_test::reportFailure(__FILE__, __LINE__,
-                                 "example 12 must not produce output before the guard error");
+                                 "example 12 must not produce output before the runtime error");
     }
-    raha_test::RunOutcome unguarded = runFileNoGuards("12_invalid_pointer_deref.rh");
-    raha_test::expectError(unguarded, raha::ErrorPhase::Runtime, 6,
-                           "invalid pointer dereference", __FILE__, __LINE__);
 }
 
 TEST_CASE(example_13_dangling_pointer) {
-    raha_test::RunOutcome r = runFile("13_dangling_pointer.rh");
-    raha_test::expectError(r, raha::ErrorPhase::Guard, 7, "dangling pointer", __FILE__, __LINE__);
+    raha_test::RunOutcome r = runFileNoGuards("13_dangling_pointer.rh");
+    raha_test::expectError(r, raha::ErrorPhase::Runtime, 7, "dangling pointer", __FILE__, __LINE__);
     if (!r.output.empty()) {
         raha_test::reportFailure(__FILE__, __LINE__,
-                                 "example 13 must not produce output before the guard error");
+                                 "example 13 must not produce output before the runtime error");
     }
-    raha_test::RunOutcome unguarded = runFileNoGuards("13_dangling_pointer.rh");
-    raha_test::expectError(unguarded, raha::ErrorPhase::Runtime, 7, "dangling pointer",
-                           __FILE__, __LINE__);
 }
 
 TEST_CASE(example_14_startpoint_main) {
@@ -257,6 +264,25 @@ TEST_CASE(example_22_precondition_none) {
                             "function add(a, b):\n"
                             "  (no preconditions)\n",
                             __FILE__, __LINE__);
+}
+
+TEST_CASE(examples_stage4_guard_defaults) {
+    {
+        raha_test::RunOutcome r = runFile("07_out_of_bounds.rh");
+        raha_test::expectError(r, raha::ErrorPhase::Guard, 3,
+                               "array index guard failed at top level", __FILE__, __LINE__);
+    }
+    {
+        raha_test::RunOutcome r = runFile("12_invalid_pointer_deref.rh");
+        raha_test::expectError(r, raha::ErrorPhase::Guard, 6,
+                               "cannot dereference non-pointer value (got int)", __FILE__,
+                               __LINE__);
+    }
+    {
+        raha_test::RunOutcome r = runFile("13_dangling_pointer.rh");
+        raha_test::expectError(r, raha::ErrorPhase::Guard, 7, "dangling pointer", __FILE__,
+                               __LINE__);
+    }
 }
 
 TEST_CASE(examples_stage4_guard_array_bounds) {
@@ -767,6 +793,190 @@ TEST_CASE(examples_stage8_nn_acceptance) {
     CHECK_EQ(fatalSecond.run.output, fatalFirst.run.output);
 }
 
+TEST_CASE(example_46_memory_alloc_free) {
+    raha_test::RunOutcome r = runFile("46_memory_alloc_free.rh");
+    raha_test::expectOutputOnly(r, "3\n", __FILE__, __LINE__);
+    CHECK_EQ(r.warnings, std::string());
+}
+
+TEST_CASE(example_47_memory_leak) {
+    raha_test::RunOutcome r = runFile("47_memory_leak.rh");
+    raha_test::expectOutputOnly(r, "1\n", __FILE__, __LINE__);
+    CHECK_EQ(r.warnings,
+             "[leak] line 2: allocated 1024 bytes (variable 'h'), never freed; freed by cleanup\n"
+             "[leak] line 4: autofree variable 'y' (512 bytes) was not freed; freed by cleanup\n");
+    raha_test::RunOutcome noGc = runFileWithMemory("47_memory_leak.rh", false, false, false);
+    raha_test::expectOutputOnly(noGc, "1\n", __FILE__, __LINE__);
+    CHECK_EQ(noGc.warnings, std::string());
+    raha_test::RunOutcome warnOnly = runFileWithMemory("47_memory_leak.rh", false, true, true);
+    raha_test::expectOutputOnly(warnOnly, "1\n", __FILE__, __LINE__);
+    CHECK_EQ(warnOnly.warnings, r.warnings);
+}
+
+TEST_CASE(example_48_memory_block_scope) {
+    raha_test::RunOutcome r = runFile("48_memory_block_scope.rh");
+    raha_test::expectOutputOnly(r, "2\n", __FILE__, __LINE__);
+    CHECK_EQ(r.warnings, std::string());
+}
+
+TEST_CASE(example_49_memory_invalid_free) {
+    for (bool guards : {true, false}) {
+        raha_test::RunOutcome r = runFile("49_memory_invalid_free.rh", {}, guards);
+        raha_test::expectError(r, raha::ErrorPhase::Guard, 5,
+                               "free guard failed at top level: double free of handle",
+                               __FILE__, __LINE__);
+        CHECK_EQ(r.warnings, std::string());
+        CHECK_EQ(r.output, std::string());
+    }
+}
+
+TEST_CASE(example_50_memory_handle_type_error) {
+    raha_test::RunOutcome r = runFile("50_memory_handle_type_error.rh");
+    raha_test::expectError(r, raha::ErrorPhase::Analyze, 5,
+                           "cannot mix Handle and ptr values in assignment to 'p'", __FILE__,
+                           __LINE__);
+}
+
+TEST_CASE(example_51_memory_without_access) {
+    raha_test::RunOutcome r = runFile("51_memory_without_access.rh");
+    raha_test::expectError(r, raha::ErrorPhase::Analyze, 1,
+                           "alloc/free require accessibleMemory = true", __FILE__, __LINE__);
+    raha_test::RunOutcome withAccess = runFileWithMemory("51_memory_without_access.rh");
+    raha_test::expectOutputOnly(withAccess, "", __FILE__, __LINE__);
+    CHECK_EQ(withAccess.warnings, std::string());
+}
+
+TEST_CASE(example_52_memory_invalid_size) {
+    raha_test::RunOutcome r = runFile("52_memory_invalid_size.rh");
+    raha_test::expectError(r, raha::ErrorPhase::Runtime, 2,
+                           "alloc size must be greater than 0 (got: 0)", __FILE__, __LINE__);
+    CHECK_EQ(r.warnings, std::string());
+}
+
+TEST_CASE(example_53_memory_risk_excluded) {
+    raha_test::RunOutcome risk = runFileRisk("53_memory_risk_excluded.rh");
+    CHECK(risk.ok);
+    CHECK_EQ(risk.output, "top level:\n  line 6: values[1] risk=1 (low)\n");
+    CHECK(risk.output.find("alloc") == std::string::npos);
+    CHECK(risk.output.find("free") == std::string::npos);
+    raha_test::RunOutcome r = runFile("53_memory_risk_excluded.rh");
+    raha_test::expectOutputOnly(r, "20\n", __FILE__, __LINE__);
+    CHECK_EQ(r.warnings, std::string());
+}
+
+TEST_CASE(example_54_memory_cli_access) {
+    raha_test::RunOutcome noFlag = runFile("54_memory_cli_access.rh");
+    raha_test::expectError(noFlag, raha::ErrorPhase::Analyze, 1,
+                           "alloc/free require accessibleMemory = true", __FILE__, __LINE__);
+    raha_test::RunOutcome withFlag = runFileWithMemory("54_memory_cli_access.rh");
+    raha_test::expectOutputOnly(withFlag, "5\n", __FILE__, __LINE__);
+    CHECK_EQ(withFlag.warnings, std::string());
+    {
+        raha_test::RunOutcome analyze = analyzeFileWithMemory("54_memory_cli_access.rh");
+        CHECK(analyze.ok);
+    }
+    {
+        raha_test::RunOutcome risk = riskFileWithMemory("54_memory_cli_access.rh");
+        CHECK(risk.ok);
+        CHECK_EQ(risk.output, "(no risk points)\n");
+    }
+}
+
+TEST_CASE(examples_stage9_leak_cleanup_acceptance) {
+    const std::string source = readExampleSource("47_memory_leak.rh");
+    raha_test::RunOutcome normal =
+        raha_test::runSource(source, {}, true, false, true);
+    raha_test::expectOutputOnly(normal, "1\n", __FILE__, __LINE__);
+    CHECK_CONTAINS(normal.warnings, "[leak] line 2: allocated 1024 bytes");
+    raha_test::RunOutcome noGc =
+        raha_test::runSource(source, {}, true, false, true, false, false);
+    raha_test::expectOutputOnly(noGc, "1\n", __FILE__, __LINE__);
+    CHECK_EQ(noGc.warnings, std::string());
+    raha_test::RunOutcome warnOnly =
+        raha_test::runSource(source, {}, true, false, true, true, true);
+    raha_test::expectOutputOnly(warnOnly, "1\n", __FILE__, __LINE__);
+    CHECK_EQ(warnOnly.warnings, normal.warnings);
+}
+
+TEST_CASE(examples_stage1_and_stage2_analyze_successfully) {
+    const char* names[] = {
+        "01_while.rh", "02_factorial.rh", "03_array_forof.rh", "04_if_else_braces.rh",
+        "04b_if_else_colon.rh", "05_for_c.rh", "05b_for_range.rh", "07_out_of_bounds.rh",
+        "08_goto_loop.rh", "11_pointer_write.rh", "12_invalid_pointer_deref.rh",
+        "13_dangling_pointer.rh", "14_startpoint_main.rh", "15_startpoint_cli_override.rh",
+        "18_precondition_array_index.rh", "19_precondition_division.rh",
+        "20_precondition_pointer.rh", "21_precondition_loop.rh", "22_precondition_none.rh",
+        "23_guard_array_bounds.rh", "24_guard_division.rh", "25_guard_pointer.rh",
+        "26_guard_loop.rh", "27_guard_healthy.rh", "28_guard_analyze_unchanged.rh",
+        "30_recover_missing_return.rh", "32_recover_shared.rh", "33_recover_strict.rh",
+        "35_recover_healthy.rh", "36_risk_array_input.rh", "37_risk_array_constant.rh",
+        "38_risk_division_input.rh", "39_risk_deref_input.rh", "40_risk_goto.rh",
+        "41_risk_none.rh", "42_cache_healthy.rh", "43_cache_fatal_oob.rh",
+        "44_nn_cache_mix.rh", "45_nn_fatal_oob.rh",
+        "46_memory_alloc_free.rh", "47_memory_leak.rh", "48_memory_block_scope.rh",
+        "49_memory_invalid_free.rh", "52_memory_invalid_size.rh",
+        "53_memory_risk_excluded.rh"};
+    for (const char* name : names) {
+        raha_test::RunOutcome first = runFileAnalyze(name);
+        raha_test::RunOutcome second = runFileAnalyze(name);
+        if (!first.ok) {
+            raha_test::reportFailure(__FILE__, __LINE__,
+                                     std::string("analyze failed for ") + name + ": [" +
+                                         raha::phaseName(first.phase) + "] line " +
+                                         std::to_string(first.line) + ": " + first.message);
+        }
+        if (!second.ok || first.output != second.output) {
+            raha_test::reportFailure(__FILE__, __LINE__,
+                                     std::string("analyze output is not deterministic for ") + name);
+        }
+    }
+}
+
+TEST_CASE(examples_intentionally_invalid_still_fail_analyze) {
+    {
+        raha_test::RunOutcome r = runFileAnalyze("06_syntax_error.rh");
+        raha_test::expectError(r, raha::ErrorPhase::Syntax, 2, "mixing block styles", __FILE__,
+                               __LINE__);
+    }
+    {
+        raha_test::RunOutcome r = runFileAnalyze("09_duplicate_label.rh");
+        raha_test::expectError(r, raha::ErrorPhase::Analyze, 4, "duplicate label", __FILE__,
+                               __LINE__);
+    }
+    {
+        raha_test::RunOutcome r = runFileAnalyze("10_missing_label.rh");
+        raha_test::expectError(r, raha::ErrorPhase::Analyze, 2, "goto target label", __FILE__,
+                               __LINE__);
+    }
+    {
+        raha_test::RunOutcome r = runFileAnalyze("16_missing_start_target.rh");
+        raha_test::expectError(r, raha::ErrorPhase::Analyze, 1, "startPoint target", __FILE__,
+                               __LINE__);
+    }
+    {
+        raha_test::RunOutcome r = runFileAnalyze("17_parameterized_start_target.rh");
+        raha_test::expectError(r, raha::ErrorPhase::Analyze, 1, "parameterless function",
+                               __FILE__, __LINE__);
+    }
+    {
+        raha_test::RunOutcome r = runFileAnalyze("50_memory_handle_type_error.rh");
+        raha_test::expectError(r, raha::ErrorPhase::Analyze, 5,
+                               "cannot mix Handle and ptr values", __FILE__, __LINE__);
+    }
+    {
+        raha_test::RunOutcome r = runFileAnalyze("51_memory_without_access.rh");
+        raha_test::expectError(r, raha::ErrorPhase::Analyze, 1,
+                               "alloc/free require accessibleMemory = true", __FILE__,
+                               __LINE__);
+    }
+    {
+        raha_test::RunOutcome r = runFileAnalyze("54_memory_cli_access.rh");
+        raha_test::expectError(r, raha::ErrorPhase::Analyze, 1,
+                               "alloc/free require accessibleMemory = true", __FILE__,
+                               __LINE__);
+    }
+}
+
 TEST_CASE(examples_directory_contains_all_files) {
     const char* names[] = {
         "01_while.rh", "02_factorial.rh", "03_array_forof.rh", "04_if_else_braces.rh",
@@ -776,16 +986,20 @@ TEST_CASE(examples_directory_contains_all_files) {
         "13_dangling_pointer.rh", "14_startpoint_main.rh", "15_startpoint_cli_override.rh",
         "16_missing_start_target.rh", "17_parameterized_start_target.rh",
         "18_precondition_array_index.rh", "19_precondition_division.rh",
-        "20_precondition_pointer.rh", "21_precondition_loop.rh",
-        "22_precondition_none.rh", "23_guard_array_bounds.rh", "24_guard_division.rh",
-        "25_guard_pointer.rh", "26_guard_loop.rh", "27_guard_healthy.rh",
-        "28_guard_analyze_unchanged.rh", "29_recover_undefined.rh",
-        "30_recover_missing_return.rh", "31_recover_numeric.rh",
-        "32_recover_shared.rh", "33_recover_strict.rh", "34_recover_fatal_guard.rh",
-        "35_recover_healthy.rh", "36_risk_array_input.rh", "37_risk_array_constant.rh",
+        "20_precondition_pointer.rh", "21_precondition_loop.rh", "22_precondition_none.rh",
+        "23_guard_array_bounds.rh", "24_guard_division.rh", "25_guard_pointer.rh",
+        "26_guard_loop.rh", "27_guard_healthy.rh", "28_guard_analyze_unchanged.rh",
+        "29_recover_undefined.rh", "30_recover_missing_return.rh",
+        "31_recover_numeric.rh", "32_recover_shared.rh", "33_recover_strict.rh",
+        "34_recover_fatal_guard.rh", "35_recover_healthy.rh",
+        "36_risk_array_input.rh", "37_risk_array_constant.rh",
         "38_risk_division_input.rh", "39_risk_deref_input.rh", "40_risk_goto.rh",
         "41_risk_none.rh", "42_cache_healthy.rh", "43_cache_fatal_oob.rh",
-        "44_nn_cache_mix.rh", "45_nn_fatal_oob.rh"};
+        "44_nn_cache_mix.rh", "45_nn_fatal_oob.rh",
+        "46_memory_alloc_free.rh", "47_memory_leak.rh", "48_memory_block_scope.rh",
+        "49_memory_invalid_free.rh", "50_memory_handle_type_error.rh",
+        "51_memory_without_access.rh", "52_memory_invalid_size.rh",
+        "53_memory_risk_excluded.rh", "54_memory_cli_access.rh"};
     for (const char* name : names) {
         std::ifstream in(examplesDir() + "/" + name, std::ios::binary);
         if (!in) {

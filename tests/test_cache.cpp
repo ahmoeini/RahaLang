@@ -106,6 +106,21 @@ void checkSameAnalysis(const PreparedAnalysis& expected, const raha::CachedAnaly
         CHECK_EQ(b.col, a.col);
         CHECK_EQ(b.detail, a.detail);
     }
+    CHECK_EQ(actual.memoryAnalysis.size(), expected.analysis.memoryAnalysis.size());
+    const std::size_t memoryCount =
+        expected.analysis.memoryAnalysis.size() < actual.memoryAnalysis.size()
+            ? expected.analysis.memoryAnalysis.size()
+            : actual.memoryAnalysis.size();
+    for (std::size_t i = 0; i < memoryCount; ++i) {
+        const auto& a = expected.analysis.memoryAnalysis[i];
+        const auto& b = actual.memoryAnalysis[i];
+        CHECK_EQ(static_cast<int>(b.kind), static_cast<int>(a.kind));
+        CHECK_EQ(b.functionName, a.functionName);
+        CHECK_EQ(b.line, a.line);
+        CHECK_EQ(b.col, a.col);
+        CHECK_EQ(b.variable, a.variable);
+        CHECK_EQ(b.detail, a.detail);
+    }
 }
 
 std::string cacheFileFor(const std::string& sourcePath, const std::string& source,
@@ -910,4 +925,252 @@ TEST_CASE(cache_stage8_tampered_risk_records_are_rejected) {
         CHECK(raha::readCache(path, source, config, fresh).status ==
               raha::CacheStatus::Hit);
     }
+}
+
+TEST_CASE(cache_stage9_memory_analysis_roundtrip_and_config) {
+    CHECK_EQ(raha::kCacheFormatVersion, 3);
+    CHECK_EQ(std::string(raha::kInterpreterVersion), std::string("raha-0.9.0"));
+
+    raha_test::TempDirectory directory("cache_memory_records");
+    const std::string path = directory.file("memory.rh");
+    const std::string source =
+        "accessibleMemory = true\n"
+        "h = alloc(16)\n"
+        "function f() {\n"
+        "    autofree a = alloc(32)\n"
+        "    free(a)\n"
+        "}\n"
+        "f()\n"
+        "free(h)\n";
+    raha::Program program = parseProgram(source);
+    PreparedAnalysis prepared = prepareAnalysis(program, true);
+    CHECK_EQ(prepared.analysis.memoryAnalysis.size(), static_cast<std::size_t>(5));
+    if (prepared.analysis.memoryAnalysis.size() == 5) {
+        CHECK(prepared.analysis.memoryAnalysis[0].kind == raha::MemoryAnalysisKind::Alloc);
+        CHECK_EQ(static_cast<int>(prepared.analysis.memoryAnalysis[1].kind),
+                 static_cast<int>(raha::MemoryAnalysisKind::Autofree));
+        CHECK_EQ(prepared.analysis.memoryAnalysis[1].variable, std::string("a"));
+        CHECK_EQ(static_cast<int>(prepared.analysis.memoryAnalysis[4].kind),
+                 static_cast<int>(raha::MemoryAnalysisKind::Free));
+    }
+    raha::CacheConfig config;
+    config.accessibleMemory = false;
+    CHECK(raha::writeCache(path, source, config, prepared.analysis));
+    const std::string cacheFile = cacheFileFor(path, source, config);
+    const std::string bytes = readBytes(cacheFile);
+    CHECK(bytes.size() > 84);
+    if (bytes.size() >= 12) {
+        const unsigned char f0 = static_cast<unsigned char>(bytes[8]);
+        const unsigned char f1 = static_cast<unsigned char>(bytes[9]);
+        const unsigned char f2 = static_cast<unsigned char>(bytes[10]);
+        const unsigned char f3 = static_cast<unsigned char>(bytes[11]);
+        CHECK_EQ(static_cast<int>(f0), 3);
+        CHECK_EQ(static_cast<int>(f1), 0);
+        CHECK_EQ(static_cast<int>(f2), 0);
+        CHECK_EQ(static_cast<int>(f3), 0);
+    }
+    {
+        raha::Program fresh = parseProgram(source);
+        raha::CacheLoadResult loaded = raha::readCache(path, source, config, fresh);
+        CHECK(loaded.status == raha::CacheStatus::Hit);
+        checkSameAnalysis(prepared, loaded.analysis);
+    }
+
+    raha::CachedAnalysis changedDetail = prepared.analysis;
+    if (!changedDetail.memoryAnalysis.empty()) {
+        changedDetail.memoryAnalysis[0].detail = "tampered";
+    }
+    CHECK(raha::writeCache(path, source, config, changedDetail));
+    {
+        raha::Program fresh = parseProgram(source);
+        CHECK(raha::readCache(path, source, config, fresh).status ==
+              raha::CacheStatus::Invalid);
+    }
+
+    raha::CachedAnalysis changedLine = prepared.analysis;
+    if (!changedLine.memoryAnalysis.empty()) {
+        changedLine.memoryAnalysis[0].line += 1;
+    }
+    CHECK(raha::writeCache(path, source, config, changedLine));
+    {
+        raha::Program fresh = parseProgram(source);
+        CHECK(raha::readCache(path, source, config, fresh).status ==
+              raha::CacheStatus::Invalid);
+    }
+
+    raha::CachedAnalysis missing = prepared.analysis;
+    missing.memoryAnalysis.pop_back();
+    CHECK(raha::writeCache(path, source, config, missing));
+    {
+        raha::Program fresh = parseProgram(source);
+        CHECK(raha::readCache(path, source, config, fresh).status ==
+              raha::CacheStatus::Invalid);
+    }
+
+    CHECK(raha::writeCache(path, source, config, prepared.analysis));
+    raha::CacheKeyInputs oldInputs;
+    oldInputs.formatVersion = 2;
+    {
+        raha::Program fresh = parseProgram(source);
+        CHECK(raha::readCache(path, source, config, fresh, oldInputs).status ==
+              raha::CacheStatus::Miss);
+    }
+    const std::string oldKeyFile = cacheFileFor(path, source, config, oldInputs);
+    writeBytes(oldKeyFile, readBytes(cacheFile));
+    {
+        raha::Program fresh = parseProgram(source);
+        CHECK(raha::readCache(path, source, config, fresh, oldInputs).status ==
+              raha::CacheStatus::Invalid);
+    }
+
+    const std::string cliSource =
+        "h = alloc(16)\n"
+        "autofree a = alloc(8)\n"
+        "free(a)\n"
+        "free(h)\n"
+        "print(5)\n";
+    raha::Program cliProgram = parseProgram(cliSource);
+    raha::Analyzer analyzer;
+    analyzer.analyze(cliProgram, true, true);
+    raha::PreconditionAnalyzer preconditionAnalyzer;
+    const std::vector<raha::FunctionPreconditions> preconditions =
+        preconditionAnalyzer.collect(cliProgram);
+    raha::RiskAnalyzer riskAnalyzer;
+    const raha::RiskAnalysisResult risk =
+        riskAnalyzer.analyzeDetailed(cliProgram, preconditions);
+    raha::CachedAnalysis cliAnalysis =
+        raha::buildCachedAnalysis(cliProgram, preconditions, risk, true);
+    CHECK_EQ(cliAnalysis.memoryAnalysis.size(), static_cast<std::size_t>(5));
+    raha::CacheConfig cliConfig;
+    cliConfig.accessibleMemory = true;
+    raha::CacheConfig nonCliConfig;
+    CHECK(raha::computeCacheKey(cliSource, cliConfig) !=
+          raha::computeCacheKey(cliSource, nonCliConfig));
+    CHECK(raha::writeCache(path, cliSource, cliConfig, cliAnalysis));
+    {
+        raha::Program fresh = parseProgram(cliSource);
+        CHECK(raha::readCache(path, cliSource, nonCliConfig, fresh).status ==
+              raha::CacheStatus::Miss);
+    }
+    {
+        raha::Program fresh = parseProgram(cliSource);
+        CHECK(raha::readCache(path, cliSource, cliConfig, fresh).status ==
+              raha::CacheStatus::Hit);
+    }
+    raha::CachedAnalysis cliChanged = cliAnalysis;
+    if (!cliChanged.memoryAnalysis.empty()) {
+        cliChanged.memoryAnalysis[0].col += 1;
+    }
+    CHECK(raha::writeCache(path, cliSource, cliConfig, cliChanged));
+    {
+        raha::Program fresh = parseProgram(cliSource);
+        CHECK(raha::readCache(path, cliSource, cliConfig, fresh).status ==
+              raha::CacheStatus::Invalid);
+    }
+}
+
+TEST_CASE(cache_stage9_cleanup_and_cli_access_preserved_on_hit) {
+    raha_test::TempDirectory directory("cache_memory_runtime");
+    const std::string path = directory.file("leak.rh");
+    const std::string source =
+        "h = alloc(1024)\n"
+        "autofree y = alloc(512)\n"
+        "print(1)\n";
+    const std::string expectedWarnings =
+        "[leak] line 1: allocated 1024 bytes (variable 'h'), never freed; freed by cleanup\n"
+        "[leak] line 2: autofree variable 'y' (512 bytes) was not freed; freed by cleanup\n";
+    raha_test::RunOutcome baseline =
+        raha_test::runSource(source, {}, true, false, true);
+    raha_test::expectOutputOnly(baseline, "1\n", __FILE__, __LINE__);
+    CHECK_EQ(baseline.warnings, expectedWarnings);
+
+    raha_test::CachedRunResult first =
+        raha_test::runSourceWithCache(path, source, true, false, {}, false,
+                                      raha::CacheKeyInputs(), nullptr, true);
+    raha_test::expectOutputOnly(first.run, "1\n", __FILE__, __LINE__);
+    CHECK_EQ(first.run.warnings, expectedWarnings);
+    CHECK(first.cacheStatus == raha::CacheStatus::Miss);
+    CHECK(first.cacheWritten);
+    CHECK(!first.cacheHit);
+
+    raha_test::CachedRunResult second =
+        raha_test::runSourceWithCache(path, source, true, false, {}, false,
+                                      raha::CacheKeyInputs(), nullptr, true);
+    raha_test::expectOutputOnly(second.run, "1\n", __FILE__, __LINE__);
+    CHECK_EQ(second.run.warnings, expectedWarnings);
+    CHECK(second.cacheStatus == raha::CacheStatus::Hit);
+    CHECK(second.cacheHit);
+    CHECK(!second.cacheWritten);
+
+    raha::CacheConfig cliConfig;
+    cliConfig.accessibleMemory = true;
+    const std::string cacheFile = cacheFileFor(path, source, cliConfig);
+    std::string bytes = readBytes(cacheFile);
+    CHECK(!bytes.empty());
+    if (!bytes.empty()) {
+        bytes.back() = static_cast<char>(bytes.back() ^ 0x11);
+        writeBytes(cacheFile, bytes);
+    }
+    raha_test::CachedRunResult corrupt =
+        raha_test::runSourceWithCache(path, source, true, false, {}, false,
+                                      raha::CacheKeyInputs(), nullptr, true);
+    raha_test::expectOutputOnly(corrupt.run, "1\n", __FILE__, __LINE__);
+    CHECK_EQ(corrupt.run.warnings, expectedWarnings);
+    CHECK(corrupt.cacheStatus == raha::CacheStatus::Invalid);
+    CHECK(!corrupt.cacheHit);
+    CHECK(corrupt.cacheWritten);
+
+    raha_test::CachedRunResult repaired =
+        raha_test::runSourceWithCache(path, source, true, false, {}, false,
+                                      raha::CacheKeyInputs(), nullptr, true);
+    raha_test::expectOutputOnly(repaired.run, "1\n", __FILE__, __LINE__);
+    CHECK_EQ(repaired.run.warnings, expectedWarnings);
+    CHECK(repaired.cacheStatus == raha::CacheStatus::Hit);
+    CHECK(repaired.cacheHit);
+
+    const std::string fatalPath = directory.file("bad_free.rh");
+    const std::string fatalSource =
+        "accessibleMemory = true\n"
+        "h = alloc(4)\n"
+        "free(h)\n"
+        "free(h)\n";
+    raha_test::CachedRunResult fatalFirst =
+        raha_test::runSourceWithCache(fatalPath, fatalSource);
+    raha_test::expectError(fatalFirst.run, raha::ErrorPhase::Guard, 4,
+                           "double free of handle", __FILE__, __LINE__);
+    CHECK_EQ(fatalFirst.run.warnings, std::string());
+    CHECK(fatalFirst.cacheWritten);
+    CHECK(fatalFirst.cacheStatus == raha::CacheStatus::Miss);
+    raha_test::CachedRunResult fatalSecond =
+        raha_test::runSourceWithCache(fatalPath, fatalSource);
+    raha_test::expectError(fatalSecond.run, raha::ErrorPhase::Guard, 4,
+                           "double free of handle", __FILE__, __LINE__);
+    CHECK_EQ(fatalSecond.run.warnings, std::string());
+    CHECK(fatalSecond.cacheStatus == raha::CacheStatus::Hit);
+    CHECK(!fatalSecond.cacheWritten);
+}
+
+TEST_CASE(cache_entry_guard_uses_rebound_precondition_expression) {
+    raha_test::TempDirectory directory("cache_entry_guard");
+    const std::string path = directory.file("entry.rh");
+    const std::string source =
+        "function get(array arr, int i) {\n"
+        "    return arr[i]\n"
+        "}\n"
+        "values = [10, 20]\n"
+        "print(get(values, 5))\n";
+    raha_test::CachedRunResult first = raha_test::runSourceWithCache(path, source);
+    raha_test::expectError(first.run, raha::ErrorPhase::Guard, 5,
+                           "precondition guard failed at entry to function 'get'",
+                           __FILE__, __LINE__);
+    CHECK(first.cacheWritten);
+    CHECK(first.cacheStatus == raha::CacheStatus::Miss);
+    raha_test::CachedRunResult second = raha_test::runSourceWithCache(path, source);
+    raha_test::expectError(second.run, raha::ErrorPhase::Guard, 5,
+                           "precondition guard failed at entry to function 'get'",
+                           __FILE__, __LINE__);
+    CHECK(second.cacheStatus == raha::CacheStatus::Hit);
+    CHECK(!second.cacheWritten);
+    CHECK_EQ(second.run.message, first.run.message);
+    CHECK_EQ(second.run.line, first.run.line);
 }
