@@ -799,6 +799,37 @@ RiskAnalysisResult RiskAnalyzer::analyzeDetailed(
     return result;
 }
 
+RiskAnalysisResult RiskAnalyzer::analyzeWithCached(
+    const Program& program, const std::vector<FunctionPreconditions>& preconditions,
+    const std::vector<RiskPointRecord>& cachedPoints) const {
+    RiskAnalysisResult result;
+    const std::vector<RiskPointRecord> fresh = collectPoints(program, preconditions);
+    if (fresh.size() != cachedPoints.size()) {
+        result.cacheConsistent = false;
+        return result;
+    }
+    for (std::size_t i = 0; i < fresh.size(); ++i) {
+        const RiskPointRecord& cached = cachedPoints[i];
+        const RiskPointRecord& current = fresh[i];
+        if (cached.section != current.section || cached.kind != current.kind ||
+            cached.line != current.line || cached.col != current.col ||
+            cached.text != current.text ||
+            cached.features.values != current.features.values ||
+            cached.features.line != current.features.line ||
+            cached.features.col != current.features.col ||
+            cached.features.text != current.features.text ||
+            cached.heuristicScore != current.heuristicScore ||
+            cached.finalScore < 1 || cached.finalScore > 10 ||
+            cached.finalScore != cached.heuristicScore) {
+            result.cacheConsistent = false;
+            return result;
+        }
+    }
+    result.points = cachedPoints;
+    result.report = renderRiskReport(result.points);
+    return result;
+}
+
 std::string RiskAnalyzer::analyze(const Program& program) const {
     return analyzeDetailed(program).report;
 }

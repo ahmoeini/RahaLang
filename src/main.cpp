@@ -1,4 +1,5 @@
 #include "analyzer.hpp"
+#include "cache.hpp"
 #include "diagnostic.hpp"
 #include "interpreter.hpp"
 #include "lexer.hpp"
@@ -42,8 +43,10 @@ int main(int argc, char** argv) {
     bool noGuards = false;
     bool strictMode = false;
     bool hasStart = false;
+    bool noCache = false;
+    bool clearCache = false;
     const std::string usage =
-        "Usage: raha <file.rh> [--start <name>] [--no-guards] [--strict] | raha <file.rh> --analyze | raha <file.rh> --risk\n";
+        "Usage: raha <file.rh> [--start <name>] [--no-guards] [--strict] [--no-cache] | raha <file.rh> --clear-cache | raha <file.rh> --analyze | raha <file.rh> --risk\n";
     if (argc < 2) {
         std::cerr << usage;
         return 2;
@@ -75,6 +78,18 @@ int main(int argc, char** argv) {
                 return 2;
             }
             strictMode = true;
+        } else if (arg == "--no-cache") {
+            if (noCache) {
+                std::cerr << usage;
+                return 2;
+            }
+            noCache = true;
+        } else if (arg == "--clear-cache") {
+            if (clearCache) {
+                std::cerr << usage;
+                return 2;
+            }
+            clearCache = true;
         } else if (arg == "--start") {
             if (hasStart || i + 1 >= argc || argv[i + 1][0] == '\0' ||
                 (argv[i + 1][0] == '-' && argv[i + 1][1] == '-')) {
@@ -88,13 +103,22 @@ int main(int argc, char** argv) {
             return 2;
         }
     }
-    if (analyzeOnly && (noGuards || hasStart || strictMode)) {
+    if (analyzeOnly && (noGuards || hasStart || strictMode || noCache || clearCache)) {
         std::cerr << usage;
         return 2;
     }
-    if (riskOnly && (analyzeOnly || noGuards || hasStart || strictMode)) {
+    if (riskOnly && (analyzeOnly || noGuards || hasStart || strictMode || noCache ||
+                     clearCache)) {
         std::cerr << usage;
         return 2;
+    }
+    if (clearCache && (noGuards || hasStart || strictMode || noCache || analyzeOnly ||
+                       riskOnly)) {
+        std::cerr << usage;
+        return 2;
+    }
+    if (clearCache) {
+        return raha::clearCache(path) ? 0 : 1;
     }
     bool ok = false;
     std::string source = readFile(path, ok);
@@ -124,13 +148,43 @@ int main(int argc, char** argv) {
             std::cout << riskAnalyzer.analyze(program, preconditions);
             return 0;
         }
-        analyzer.analyze(program, true);
-        if (!cliStart.empty()) {
-            analyzer.validateCliStartTarget(cliStart);
+        raha::CacheConfig cacheConfig;
+        cacheConfig.guardsEnabled = !noGuards;
+        cacheConfig.strict = strictMode;
+        cacheConfig.startName = cliStart;
+        raha::RiskAnalyzer riskAnalyzer;
+        raha::RiskAnalysisResult risk;
+        bool cacheHit = false;
+        raha::CacheLoadResult loaded;
+        std::vector<raha::FunctionPreconditions> preconditions;
+        if (!noCache) {
+            loaded = raha::readCache(path, source, cacheConfig, program);
+            if (loaded.status == raha::CacheStatus::Hit) {
+                preconditions = loaded.analysis.preconditions;
+                risk = riskAnalyzer.analyzeWithCached(
+                    program, preconditions, loaded.analysis.riskPoints);
+                if (risk.cacheConsistent) {
+                    cacheHit = true;
+                } else {
+                    preconditions.clear();
+                    risk = raha::RiskAnalysisResult();
+                }
+            }
         }
-        raha::PreconditionAnalyzer preconditionAnalyzer;
-        const std::vector<raha::FunctionPreconditions> preconditions =
-            preconditionAnalyzer.collect(program);
+        if (!cacheHit) {
+            analyzer.analyze(program, true);
+            if (!cliStart.empty()) {
+                analyzer.validateCliStartTarget(cliStart);
+            }
+            raha::PreconditionAnalyzer preconditionAnalyzer;
+            preconditions = preconditionAnalyzer.collect(program);
+            risk = riskAnalyzer.analyzeDetailed(program, preconditions);
+            if (!noCache) {
+                raha::CachedAnalysis analysis =
+                    raha::buildCachedAnalysis(program, preconditions, risk, !noGuards);
+                raha::writeCache(path, source, cacheConfig, analysis);
+            }
+        }
         raha::InterpreterOptions options;
         options.guardsEnabled = !noGuards;
         options.strict = strictMode;

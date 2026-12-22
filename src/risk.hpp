@@ -57,6 +57,7 @@ struct RiskPointRecord {
 struct RiskAnalysisResult {
     std::string report;
     std::vector<RiskPointRecord> points;
+    bool cacheConsistent = true;
 };
 
 class RiskAnalyzer {
@@ -70,6 +71,9 @@ public:
     std::vector<RiskPointRecord> collectPoints(
         const Program& program,
         const std::vector<FunctionPreconditions>& preconditions) const;
+    RiskAnalysisResult analyzeWithCached(
+        const Program& program, const std::vector<FunctionPreconditions>& preconditions,
+        const std::vector<RiskPointRecord>& cachedPoints) const;
 };
 
 int riskHeuristicScoreFromFeatures(const RiskFeatures& features);
