@@ -2,8 +2,9 @@
 
 #include "ast.hpp"
 #include "precondition.hpp"
+#include "risk_nn.hpp"
 
-#include <array>
+#include <iosfwd>
 #include <string>
 #include <vector>
 
@@ -12,28 +13,6 @@ namespace raha {
 constexpr int kRiskHeuristicVersion = 1;
 constexpr int kRiskBoundaryThreshold = 7;
 constexpr int kRiskHighThreshold = 9;
-constexpr int kRiskFeatureCount = 13;
-
-constexpr int kRiskFeatureArray = 0;
-constexpr int kRiskFeatureDivision = 1;
-constexpr int kRiskFeatureDereference = 2;
-constexpr int kRiskFeatureCall = 3;
-constexpr int kRiskFeatureGoto = 4;
-constexpr int kRiskFeatureFromInput = 5;
-constexpr int kRiskFeatureInLoop = 6;
-constexpr int kRiskFeatureLoopDepth = 7;
-constexpr int kRiskFeatureInIf = 8;
-constexpr int kRiskFeatureKnownSafe = 9;
-constexpr int kRiskFeatureKnownUnsafe = 10;
-constexpr int kRiskFeatureDirectGuard = 11;
-constexpr int kRiskFeaturePrecondition = 12;
-
-struct RiskFeatures {
-    std::array<int, kRiskFeatureCount> values{};
-    int line = 0;
-    int col = 0;
-    std::string text;
-};
 
 enum class RiskPointKind : int {
     ArrayIndex = 0,
@@ -43,6 +22,8 @@ enum class RiskPointKind : int {
     Goto = 4
 };
 
+enum class RiskDebugMode { None, Nn, Heuristic, Both };
+
 struct RiskPointRecord {
     std::string section;
     RiskPointKind kind = RiskPointKind::ArrayIndex;
@@ -51,13 +32,23 @@ struct RiskPointRecord {
     std::string text;
     RiskFeatures features;
     int heuristicScore = 0;
+    int nnScore = 0;
     int finalScore = 0;
 };
 
 struct RiskAnalysisResult {
     std::string report;
     std::vector<RiskPointRecord> points;
+    int nnEvaluated = 0;
+    int nnSkippedCached = 0;
+    int fallbackCount = 0;
     bool cacheConsistent = true;
+};
+
+struct RiskAnalysisOptions {
+    RiskDebugMode debug = RiskDebugMode::None;
+    const RiskNnWeights* weights = nullptr;
+    std::ostream* warnings = nullptr;
 };
 
 class RiskAnalyzer {
@@ -65,20 +56,29 @@ public:
     std::string analyze(const Program& program) const;
     std::string analyze(const Program& program,
                         const std::vector<FunctionPreconditions>& preconditions) const;
-    RiskAnalysisResult analyzeDetailed(const Program& program) const;
+    RiskAnalysisResult analyzeDetailed(const Program& program,
+                                       const RiskAnalysisOptions& options = {}) const;
     RiskAnalysisResult analyzeDetailed(
-        const Program& program, const std::vector<FunctionPreconditions>& preconditions) const;
+        const Program& program, const std::vector<FunctionPreconditions>& preconditions,
+        const RiskAnalysisOptions& options = {}) const;
     std::vector<RiskPointRecord> collectPoints(
         const Program& program,
         const std::vector<FunctionPreconditions>& preconditions) const;
     RiskAnalysisResult analyzeWithCached(
         const Program& program, const std::vector<FunctionPreconditions>& preconditions,
-        const std::vector<RiskPointRecord>& cachedPoints) const;
+        const std::vector<RiskPointRecord>& cachedPoints,
+        const RiskAnalysisOptions& options = {}) const;
 };
 
 int riskHeuristicScoreFromFeatures(const RiskFeatures& features);
+int riskFinalScore(int heuristicScore, int nnScore);
 const char* riskZoneName(int score);
 const char* riskPointKindName(RiskPointKind kind);
-std::string renderRiskReport(const std::vector<RiskPointRecord>& points);
+std::string renderRiskReport(const std::vector<RiskPointRecord>& points,
+                             RiskDebugMode debug = RiskDebugMode::None);
+int combineRiskScores(const RiskFeatures& features, int heuristicScore,
+                      const RiskNnWeights& weights, std::ostream* warnings,
+                      int* nnScoreOut = nullptr, bool* fallbackOut = nullptr);
+void emitRiskNnFallback(std::ostream& out, int line, const std::string& reason);
 
 }

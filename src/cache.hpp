@@ -12,8 +12,8 @@
 
 namespace raha {
 
-constexpr int kCacheFormatVersion = 1;
-constexpr const char* kInterpreterVersion = "raha-0.7.0";
+constexpr int kCacheFormatVersion = 2;
+constexpr const char* kInterpreterVersion = "raha-0.8.0";
 
 using CacheKeyBytes = std::array<std::uint8_t, 32>;
 
@@ -26,6 +26,7 @@ struct CacheConfig {
 struct CacheKeyInputs {
     std::string interpreterVersion = kInterpreterVersion;
     int heuristicVersion = kRiskHeuristicVersion;
+    int nnVersion = kRiskNnVersion;
     int boundaryThreshold = kRiskBoundaryThreshold;
     int highThreshold = kRiskHighThreshold;
     int formatVersion = kCacheFormatVersion;

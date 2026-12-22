@@ -541,6 +541,7 @@ void appendRiskPoint(std::vector<std::uint8_t>& out, const RiskPointRecord& poin
         appendU8(out, static_cast<std::uint8_t>(value));
     }
     appendI32(out, point.heuristicScore);
+    appendI32(out, point.nnScore);
     appendI32(out, point.finalScore);
 }
 
@@ -624,7 +625,7 @@ bool readRiskPoint(BinaryReader& reader, RiskPointRecord& point) {
     if (!reader.readI32(point.line) || !reader.readI32(point.col)) return false;
     if (point.line <= 0 || point.col <= 0) return false;
     if (!reader.readString(point.text) || point.text.empty()) return false;
-    for (int i = 0; i < kRiskFeatureCount; ++i) {
+    for (int i = 0; i < kRiskNnInputCount; ++i) {
         std::uint8_t value = 0;
         if (!reader.readU8(value)) return false;
         point.features.values[static_cast<std::size_t>(i)] = static_cast<int>(value);
@@ -632,10 +633,12 @@ bool readRiskPoint(BinaryReader& reader, RiskPointRecord& point) {
     point.features.line = point.line;
     point.features.col = point.col;
     point.features.text = point.text;
-    if (!reader.readI32(point.heuristicScore) || !reader.readI32(point.finalScore)) {
+    if (!reader.readI32(point.heuristicScore) || !reader.readI32(point.nnScore) ||
+        !reader.readI32(point.finalScore)) {
         return false;
     }
     if (point.heuristicScore < 1 || point.heuristicScore > 10 ||
+        point.nnScore < 1 || point.nnScore > 10 ||
         point.finalScore < 1 || point.finalScore > 10) {
         return false;
     }
@@ -742,6 +745,7 @@ CacheKeyBytes computeCacheKey(const std::string& source, const CacheConfig& conf
     appendString(material, source);
     appendString(material, inputs.interpreterVersion);
     appendI32(material, inputs.heuristicVersion);
+    appendI32(material, inputs.nnVersion);
     appendI32(material, inputs.boundaryThreshold);
     appendI32(material, inputs.highThreshold);
     appendI32(material, inputs.formatVersion);
@@ -919,16 +923,13 @@ CacheLoadResult readCache(const std::string& sourcePath, const std::string& sour
                 cached.line != fresh.line || cached.col != fresh.col ||
                 cached.text != fresh.text ||
                 cached.features.values != fresh.features.values ||
-                cached.features.line != fresh.features.line ||
-                cached.features.col != fresh.features.col ||
-                cached.features.text != fresh.features.text ||
                 cached.heuristicScore != fresh.heuristicScore ||
-                cached.finalScore < 1 || cached.finalScore > 10 ||
-                cached.finalScore != cached.heuristicScore) {
+                cached.finalScore != riskFinalScore(cached.heuristicScore, cached.nnScore)) {
                 return result;
             }
         }
-        if (renderRiskReport(analysis.riskPoints) != analysis.riskReport) {
+        if (renderRiskReport(analysis.riskPoints, RiskDebugMode::None) !=
+            analysis.riskReport) {
             return result;
         }
         result.analysis = std::move(analysis);

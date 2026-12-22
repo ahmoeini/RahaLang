@@ -1,6 +1,7 @@
 #include "risk.hpp"
 
 #include "precondition.hpp"
+#include "risk_nn.hpp"
 
 #include <algorithm>
 #include <climits>
@@ -372,6 +373,8 @@ public:
                 record.text = point.text;
                 record.features = point.features;
                 record.heuristicScore = riskHeuristicScoreFromFeatures(point.features);
+                record.nnScore = 0;
+                record.finalScore = 0;
                 records.push_back(std::move(record));
             }
         }
@@ -732,6 +735,13 @@ int riskHeuristicScoreFromFeatures(const RiskFeatures& features) {
     return clampScore(kBaseGoto + context);
 }
 
+int riskFinalScore(int heuristicScore, int nnScore) {
+    int value = heuristicScore > nnScore ? heuristicScore : nnScore;
+    if (value < 1) return 1;
+    if (value > 10) return 10;
+    return value;
+}
+
 const char* riskZoneName(int score) {
     if (score >= kRiskHighThreshold) return "high";
     if (score >= kRiskBoundaryThreshold) return "boundary";
@@ -749,7 +759,12 @@ const char* riskPointKindName(RiskPointKind kind) {
     return "unknown";
 }
 
-std::string renderRiskReport(const std::vector<RiskPointRecord>& points) {
+void emitRiskNnFallback(std::ostream& out, int line, const std::string& reason) {
+    out << "[nn-fallback] line " << line << ": " << reason << "; heuristic used\n";
+}
+
+std::string renderRiskReport(const std::vector<RiskPointRecord>& points,
+                             RiskDebugMode debug) {
     if (points.empty()) return "(no risk points)\n";
     std::ostringstream out;
     std::size_t index = 0;
@@ -767,12 +782,40 @@ std::string renderRiskReport(const std::vector<RiskPointRecord>& points) {
         });
         for (std::size_t i : order) {
             const RiskPointRecord& point = points[i];
-            out << "  line " << point.line << ": " << point.text << " "
-                << formatZone("risk=", point.finalScore, true) << "\n";
+            out << "  line " << point.line << ": " << point.text << " ";
+            if (debug == RiskDebugMode::None) {
+                out << formatZone("risk=", point.finalScore, true);
+            } else if (debug == RiskDebugMode::Nn) {
+                out << formatZone("nn=", point.nnScore, true);
+            } else if (debug == RiskDebugMode::Heuristic) {
+                out << formatZone("heuristic=", point.heuristicScore, true);
+            } else {
+                out << formatZone("risk=", point.finalScore, true) << " "
+                    << formatZone("heuristic=", point.heuristicScore, true) << " "
+                    << formatZone("nn=", point.nnScore, true);
+            }
+            out << "\n";
         }
         index = end;
     }
     return out.str();
+}
+
+int combineRiskScores(const RiskFeatures& features, int heuristicScore,
+                      const RiskNnWeights& weights, std::ostream* warnings,
+                      int* nnScoreOut, bool* fallbackOut) {
+    RiskNnResult nn = evaluateRiskNn(features, weights);
+    if (!nn.ok) {
+        if (warnings != nullptr) {
+            emitRiskNnFallback(*warnings, features.line, nn.reason);
+        }
+        if (nnScoreOut != nullptr) *nnScoreOut = heuristicScore;
+        if (fallbackOut != nullptr) *fallbackOut = true;
+        return heuristicScore;
+    }
+    if (nnScoreOut != nullptr) *nnScoreOut = nn.score;
+    if (fallbackOut != nullptr) *fallbackOut = false;
+    return riskFinalScore(heuristicScore, nn.score);
 }
 
 std::vector<RiskPointRecord> RiskAnalyzer::collectPoints(
@@ -781,27 +824,54 @@ std::vector<RiskPointRecord> RiskAnalyzer::collectPoints(
     return scanner.collect();
 }
 
-RiskAnalysisResult RiskAnalyzer::analyzeDetailed(const Program& program) const {
+RiskAnalysisResult RiskAnalyzer::analyzeDetailed(const Program& program,
+                                                 const RiskAnalysisOptions& options) const {
     PreconditionAnalyzer preconditionAnalyzer;
     const std::vector<FunctionPreconditions> preconditions =
         preconditionAnalyzer.collect(program);
-    return analyzeDetailed(program, preconditions);
+    return analyzeDetailed(program, preconditions, options);
 }
 
 RiskAnalysisResult RiskAnalyzer::analyzeDetailed(
-    const Program& program, const std::vector<FunctionPreconditions>& preconditions) const {
+    const Program& program, const std::vector<FunctionPreconditions>& preconditions,
+    const RiskAnalysisOptions& options) const {
     RiskAnalysisResult result;
     result.points = collectPoints(program, preconditions);
-    for (auto& point : result.points) {
-        point.finalScore = point.heuristicScore;
+    const RiskNnWeights& weights =
+        options.weights != nullptr ? *options.weights : embeddedRiskNnWeights();
+    std::string reason;
+    if (!validateRiskNnWeights(weights, reason)) {
+        if (options.warnings != nullptr) emitRiskNnFallback(*options.warnings, 0, reason);
+        result.fallbackCount = 1;
+        for (auto& point : result.points) {
+            point.nnScore = point.heuristicScore;
+            point.finalScore = point.heuristicScore;
+        }
+        result.report = renderRiskReport(result.points, options.debug);
+        return result;
     }
-    result.report = renderRiskReport(result.points);
+    for (auto& point : result.points) {
+        int nnScore = 0;
+        bool fallback = false;
+        const int finalScore =
+            combineRiskScores(point.features, point.heuristicScore, weights,
+                              options.warnings, &nnScore, &fallback);
+        point.nnScore = nnScore;
+        point.finalScore = finalScore;
+        if (fallback) {
+            ++result.fallbackCount;
+        } else {
+            ++result.nnEvaluated;
+        }
+    }
+    result.report = renderRiskReport(result.points, options.debug);
     return result;
 }
 
 RiskAnalysisResult RiskAnalyzer::analyzeWithCached(
     const Program& program, const std::vector<FunctionPreconditions>& preconditions,
-    const std::vector<RiskPointRecord>& cachedPoints) const {
+    const std::vector<RiskPointRecord>& cachedPoints,
+    const RiskAnalysisOptions& options) const {
     RiskAnalysisResult result;
     const std::vector<RiskPointRecord> fresh = collectPoints(program, preconditions);
     if (fresh.size() != cachedPoints.size()) {
@@ -819,14 +889,54 @@ RiskAnalysisResult RiskAnalyzer::analyzeWithCached(
             cached.features.col != current.features.col ||
             cached.features.text != current.features.text ||
             cached.heuristicScore != current.heuristicScore ||
-            cached.finalScore < 1 || cached.finalScore > 10 ||
-            cached.finalScore != cached.heuristicScore) {
+            cached.nnScore < 1 || cached.nnScore > 10 ||
+            cached.finalScore != riskFinalScore(cached.heuristicScore, cached.nnScore)) {
             result.cacheConsistent = false;
             return result;
         }
     }
-    result.points = cachedPoints;
-    result.report = renderRiskReport(result.points);
+    const RiskNnWeights& weights =
+        options.weights != nullptr ? *options.weights : embeddedRiskNnWeights();
+    std::string reason;
+    if (!validateRiskNnWeights(weights, reason)) {
+        if (options.warnings != nullptr) emitRiskNnFallback(*options.warnings, 0, reason);
+        result.fallbackCount = 1;
+        for (const auto& cached : cachedPoints) {
+            RiskPointRecord record = cached;
+            record.nnScore = record.heuristicScore;
+            record.finalScore = record.heuristicScore;
+            result.points.push_back(std::move(record));
+        }
+        result.report = renderRiskReport(result.points, options.debug);
+        return result;
+    }
+    for (const auto& cached : cachedPoints) {
+        RiskPointRecord record = cached;
+        if (cached.finalScore >= kRiskBoundaryThreshold) {
+            int nnScore = 0;
+            bool fallback = false;
+            const int finalScore =
+                combineRiskScores(record.features, record.heuristicScore, weights,
+                                  options.warnings, &nnScore, &fallback);
+            if (fallback) {
+                ++result.fallbackCount;
+                record.nnScore = record.heuristicScore;
+                record.finalScore = record.heuristicScore;
+            } else {
+                ++result.nnEvaluated;
+                if (nnScore != cached.nnScore || finalScore != cached.finalScore) {
+                    result.cacheConsistent = false;
+                    return result;
+                }
+                record.nnScore = nnScore;
+                record.finalScore = finalScore;
+            }
+        } else {
+            ++result.nnSkippedCached;
+        }
+        result.points.push_back(std::move(record));
+    }
+    result.report = renderRiskReport(result.points, options.debug);
     return result;
 }
 
