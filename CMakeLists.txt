@@ -83,4 +83,12 @@ if(Python3_Interpreter_FOUND)
             -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/train_skeleton_test
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_train_script.cmake
     )
+    add_test(NAME raha_bench_script
+        COMMAND ${CMAKE_COMMAND}
+            -DRAHA_BIN=$<TARGET_FILE:raha>
+            -DPYTHON_EXECUTABLE=${Python3_EXECUTABLE}
+            -DSCRIPT_PATH=${CMAKE_CURRENT_SOURCE_DIR}/tools/bench_interpreter.py
+            -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/bench_script_test
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_bench_script.cmake
+    )
 endif()
