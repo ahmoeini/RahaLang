@@ -13,6 +13,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -33,6 +34,7 @@ class Interpreter {
 public:
     explicit Interpreter(std::ostream& out, bool guardsEnabled = true);
     Interpreter(std::ostream& out, InterpreterOptions options);
+    ~Interpreter();
 
     void run(const Program& program, const std::string& cliStart = "");
 
@@ -85,6 +87,8 @@ private:
         int scopeId = -1;
         int loopId = -1;
         int pathId = -1;
+        int varSlot = -1;
+        int varDepth = 0;
         std::string name;
         int line = 0;
         int col = 0;
@@ -155,8 +159,10 @@ private:
     };
 
     static constexpr int kMaxCallDepth = 100;
+    static constexpr std::size_t kOutputFlushThreshold = 64 * 1024;
 
     std::ostream& out_;
+    mutable std::string outBuffer_;
     bool guardsEnabled_ = true;
     GuardChecker guardChecker_;
     RecoveryPolicy recovery_;
@@ -179,6 +185,9 @@ private:
     auto withDataPoint(RiskPointKind kind, int line, int col, Fn&& fn) -> decltype(fn());
 
     [[noreturn]] void fail(int line, int col, const std::string& message) const;
+    void flushOutput() const;
+    void appendOutput(std::string_view text) const;
+    void appendFormattedValue(const Value& value) const;
     std::string currentFunctionName() const;
     PointerStatus pointerStatus(const Value& value) const;
     MemoryReservation* findReservation(const Value& handle);
@@ -191,10 +200,13 @@ private:
     std::uint64_t createCell(const std::string& name, const Value& value, bool fixed,
                              DeclaredTypeKind lock, bool initialized = true);
     Cell& cellForSymbol(const Symbol& sym, int line, int col);
+    Cell* cellForSlot(Environment* env, int depth, int slot,
+                      std::uint64_t* cellIdOut = nullptr);
+    void storeSlot(Environment& env, int slot, std::uint64_t cellId);
     Value readCellValue(Cell& cell, int line, int col);
     void declareVariable(const std::shared_ptr<Environment>& env, const std::string& name,
                          const Value& value, bool fixed = false,
-                         DeclaredTypeKind lock = DeclaredTypeKind::Int);
+                         DeclaredTypeKind lock = DeclaredTypeKind::Int, int slot = -1);
     void releaseEnvironmentCells(Environment& env);
     void assignCell(Cell& cell, const Value& value, int line, int col);
     Cell& derefCell(const Value& pointerValue, int line, int col);
@@ -228,10 +240,8 @@ private:
                             const std::string& name, int line, int col,
                             const char* entity = "variable");
     void assignPlain(const std::shared_ptr<Environment>& env, const std::string& name,
-                     const Value& value, int line, int col);
+                     const Value& value, int line, int col, int slot = -1, int depth = 0);
     bool validateArrayOperand(const Value& value, int line, int col, const std::string& op) const;
-
-    std::string formatValue(const Value& value) const;
 };
 
 }

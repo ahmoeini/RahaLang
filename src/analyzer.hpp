@@ -50,6 +50,7 @@ private:
 
     struct Symbol {
         bool isFunction = false;
+        int slot = -1;
         VarInfo var;
         FuncInfo func;
     };
@@ -59,6 +60,7 @@ private:
     struct Scope {
         ScopeKind kind = ScopeKind::Block;
         std::map<std::string, Symbol> symbols;
+        int nextSlot = 0;
     };
 
     struct StartPointRecord {
@@ -86,7 +88,7 @@ private:
 
     void pushScope(ScopeKind kind);
     void popScope();
-    Symbol* lookup(const std::string& name);
+    Symbol* lookup(const std::string& name, size_t* scopeIndex = nullptr);
     Symbol* lookupLocal(const std::string& name);
 
     void checkBuiltinName(const std::string& name, int line, int col) const;

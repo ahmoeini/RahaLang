@@ -39,6 +39,8 @@ struct BoolLitExpr : Expr {
 
 struct VarExpr : Expr {
     std::string name;
+    int slot = -1;
+    int depth = 0;
     std::string dump(int indent = 0) const override;
 };
 
@@ -115,6 +117,7 @@ struct TypedDeclStmt : Stmt {
     int pointerDepth = 0;
     std::string name;
     ExprPtr init;
+    int slot = -1;
     std::string dump(int indent = 0) const override;
 };
 
@@ -138,6 +141,9 @@ struct ForCStmt : Stmt {
     std::string updateVar;
     ExprPtr update;
     BlockPtr body;
+    int varSlot = -1;
+    int updateSlot = -1;
+    int updateDepth = 0;
     std::string dump(int indent = 0) const override;
 };
 
@@ -146,6 +152,7 @@ struct ForInStmt : Stmt {
     ExprPtr collection;
     ExprPtr rangeEnd;
     BlockPtr body;
+    int varSlot = -1;
     bool isRange() const { return rangeEnd != nullptr; }
     std::string dump(int indent = 0) const override;
 };
@@ -155,6 +162,7 @@ struct ForOfStmt : Stmt {
     ExprPtr collection;
     BlockPtr body;
     bool viaForeach = false;
+    int varSlot = -1;
     std::string dump(int indent = 0) const override;
 };
 
@@ -188,6 +196,7 @@ struct GotoStmt : Stmt {
 struct AutofreeDeclStmt : Stmt {
     std::string name;
     ExprPtr init;
+    int slot = -1;
     std::string dump(int indent = 0) const override;
 };
 

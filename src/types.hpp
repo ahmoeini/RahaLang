@@ -31,6 +31,7 @@ struct Param {
     int pointerDepth = 0;
     int line = 0;
     int col = 0;
+    int slot = -1;
 };
 
 

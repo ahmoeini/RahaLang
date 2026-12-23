@@ -54,6 +54,7 @@ public:
     std::shared_ptr<Environment> parent;
     std::map<std::string, Symbol> symbols;
     std::vector<std::uint64_t> cells;
+    std::vector<std::uint64_t> slots;
 
     Symbol* find(const std::string& name);
     const Symbol* find(const std::string& name) const;

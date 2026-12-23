@@ -4,7 +4,7 @@
 
 namespace raha {
 
-inline const RiskNnWeights& embeddedRiskNnWeights() {
+const RiskNnWeights& embeddedRiskNnWeights() {
     static const RiskNnWeights weights = {
         {{
             {-0.07899906771, -0.0688147575, 0.6684219414, 0.5559613632, -0.008779498488, -0.01550449432, 0.02457597977, 0.6323553854, 0.1524247066, -0.2979619996, 0.04688524558, -0.04798197534, 0.03555283073, 0.3596270088, 0.1597955742, 1.154454265},

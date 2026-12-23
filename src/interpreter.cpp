@@ -121,9 +121,114 @@ Interpreter::Interpreter(std::ostream& out, InterpreterOptions options)
       cachedPreconditions_(options.preconditions), gcEnabled_(options.gcEnabled),
       gcWarnOnly_(options.gcWarnOnly), warnings_(options.warnings),
       dataCollector_(options.dataCollector) {
+    outBuffer_.reserve(kOutputFlushThreshold + 1024);
     recovery_.setRecoverObserver([this](const std::string& reason) {
         if (dataCollector_ != nullptr) dataCollector_->noteRecovery(reason);
     });
+}
+
+Interpreter::~Interpreter() {
+    if (!outBuffer_.empty()) {
+        try {
+            flushOutput();
+        } catch (...) {
+        }
+    }
+}
+
+void Interpreter::flushOutput() const {
+    if (outBuffer_.empty()) return;
+    out_.write(outBuffer_.data(), static_cast<std::streamsize>(outBuffer_.size()));
+    out_.flush();
+    outBuffer_.clear();
+}
+
+void Interpreter::appendOutput(std::string_view text) const {
+    if (text.empty()) return;
+    outBuffer_.append(text.data(), text.size());
+    if (outBuffer_.size() >= kOutputFlushThreshold) flushOutput();
+}
+
+void Interpreter::appendFormattedValue(const Value& value) const {
+    if (value.isInt()) {
+        char buf[32];
+        auto res = std::to_chars(buf, buf + sizeof(buf), value.asInt());
+        if (res.ec == std::errc()) {
+            appendOutput(std::string_view(buf, static_cast<size_t>(res.ptr - buf)));
+            return;
+        }
+        appendOutput(std::to_string(value.asInt()));
+        return;
+    }
+    if (value.isUInt()) {
+        char buf[32];
+        auto res = std::to_chars(buf, buf + sizeof(buf), value.asUInt());
+        if (res.ec == std::errc()) {
+            appendOutput(std::string_view(buf, static_cast<size_t>(res.ptr - buf)));
+            return;
+        }
+        appendOutput(std::to_string(value.asUInt()));
+        return;
+    }
+    if (value.isFloat()) {
+        char buf[64];
+        auto res = std::to_chars(buf, buf + sizeof(buf), value.asFloat());
+        if (res.ec == std::errc()) {
+            appendOutput(std::string_view(buf, static_cast<size_t>(res.ptr - buf)));
+            return;
+        }
+        std::ostringstream os;
+        os << value.asFloat();
+        appendOutput(os.str());
+        return;
+    }
+    if (value.isBool()) {
+        appendOutput(value.asBool() ? "true" : "false");
+        return;
+    }
+    if (value.isArray()) {
+        const auto& arr = value.asArray();
+        appendOutput("[");
+        for (size_t i = 0; i < arr->elements.size(); ++i) {
+            if (i) appendOutput(", ");
+            appendFormattedValue(arr->elements[i]);
+        }
+        appendOutput("]");
+        return;
+    }
+    if (value.isPtr()) {
+        const PointerValue& p = value.asPtr();
+        appendOutput("ptr(");
+        char buf[32];
+        auto res = std::to_chars(buf, buf + sizeof(buf), p.id);
+        if (res.ec == std::errc()) {
+            appendOutput(std::string_view(buf, static_cast<size_t>(res.ptr - buf)));
+        } else {
+            appendOutput(std::to_string(p.id));
+        }
+        appendOutput(":");
+        res = std::to_chars(buf, buf + sizeof(buf), p.generation);
+        if (res.ec == std::errc()) {
+            appendOutput(std::string_view(buf, static_cast<size_t>(res.ptr - buf)));
+        } else {
+            appendOutput(std::to_string(p.generation));
+        }
+        appendOutput(")");
+        return;
+    }
+    if (value.isHandle()) {
+        appendOutput("handle(");
+        char buf[32];
+        auto res = std::to_chars(buf, buf + sizeof(buf), value.asHandle().id);
+        if (res.ec == std::errc()) {
+            appendOutput(std::string_view(buf, static_cast<size_t>(res.ptr - buf)));
+        } else {
+            appendOutput(std::to_string(value.asHandle().id));
+        }
+        appendOutput(")");
+        return;
+    }
+    appendOutput("?");
 }
 
 template <typename Fn>
@@ -135,25 +240,31 @@ auto Interpreter::withDataPoint(RiskPointKind kind, int line, int col, Fn&& fn)
         using Result = decltype(fn());
         if constexpr (std::is_void_v<Result>) {
             fn();
+            flushOutput();
             dataCollector_->completePoint();
         } else {
             Result result = fn();
+            flushOutput();
             dataCollector_->completePoint();
             return result;
         }
     } catch (const RahaError& error) {
+        flushOutput();
         dataCollector_->failPoint(error);
         throw;
     } catch (const std::exception& error) {
+        flushOutput();
         dataCollector_->failPointInternal(error.what());
         throw;
     } catch (...) {
+        flushOutput();
         dataCollector_->failPointInternal("unknown internal error");
         throw;
     }
 }
 
 void Interpreter::fail(int line, int col, const std::string& message) const {
+    flushOutput();
     throw RahaError(ErrorPhase::Runtime, line, col, message);
 }
 
@@ -319,10 +430,36 @@ std::uint64_t Interpreter::createCell(const std::string& name, const Value& valu
 
 void Interpreter::declareVariable(const std::shared_ptr<Environment>& env,
                                   const std::string& name, const Value& value, bool fixed,
-                                  DeclaredTypeKind lock) {
+                                  DeclaredTypeKind lock, int slot) {
     std::uint64_t id = createCell(name, value, fixed, lock);
     env->cells.push_back(id);
     env->symbols[name] = Symbol::makeVariable(id);
+    if (slot >= 0) storeSlot(*env, slot, id);
+}
+
+Interpreter::Cell* Interpreter::cellForSlot(Environment* env, int depth, int slot,
+                                            std::uint64_t* cellIdOut) {
+    if (env == nullptr || depth < 0 || slot < 0) return nullptr;
+    Environment* target = env;
+    for (int i = 0; i < depth; ++i) {
+        if (target->parent == nullptr) return nullptr;
+        target = target->parent.get();
+    }
+    if (static_cast<size_t>(slot) >= target->slots.size()) return nullptr;
+    const std::uint64_t id = target->slots[static_cast<size_t>(slot)];
+    if (id == 0 || id > cells_.size()) return nullptr;
+    Cell& cell = cells_[static_cast<size_t>(id - 1)];
+    if (!cell.alive) return nullptr;
+    if (cellIdOut != nullptr) *cellIdOut = id;
+    return &cell;
+}
+
+void Interpreter::storeSlot(Environment& env, int slot, std::uint64_t cellId) {
+    if (slot < 0) return;
+    if (static_cast<size_t>(slot) >= env.slots.size()) {
+        env.slots.resize(static_cast<size_t>(slot) + 1, 0);
+    }
+    env.slots[static_cast<size_t>(slot)] = cellId;
 }
 
 Interpreter::Cell& Interpreter::cellForSymbol(const Symbol& sym, int line, int col) {
@@ -358,6 +495,7 @@ void Interpreter::releaseEnvironmentCells(Environment& env) {
         }
     }
     env.cells.clear();
+    env.slots.clear();
 }
 
 void Interpreter::assignCell(Cell& cell, const Value& value, int line, int col) {
@@ -421,11 +559,17 @@ void Interpreter::run(const Program& program, const std::string& cliStart) {
         }
     }
     activeStartName_ = effectiveStartName(program, cliStart);
-    if (activeStartName_.empty()) {
-        runTopLevel(program);
-    } else {
-        runWithEntryPoint(program, activeStartName_);
+    try {
+        if (activeStartName_.empty()) {
+            runTopLevel(program);
+        } else {
+            runWithEntryPoint(program, activeStartName_);
+        }
+    } catch (...) {
+        flushOutput();
+        throw;
     }
+    flushOutput();
     cleanupLeaks();
 }
 
@@ -594,6 +738,7 @@ void Interpreter::Compiler::compileForC(ForCStmt& stmt) {
     enter.expr = stmt.init.get();
     enter.line = stmt.line;
     enter.col = stmt.col;
+    enter.varSlot = stmt.varSlot;
     emit(enter);
 
     path.push_back(loopScope);
@@ -613,6 +758,8 @@ void Interpreter::Compiler::compileForC(ForCStmt& stmt) {
     update.name = stmt.updateVar;
     update.line = stmt.update->line;
     update.col = stmt.update->col;
+    update.varSlot = stmt.updateSlot;
+    update.varDepth = stmt.updateDepth;
     emit(update);
 
     Instruction back;
@@ -648,6 +795,7 @@ void Interpreter::Compiler::compileForIn(ForInStmt& stmt) {
     enter.name = stmt.var;
     enter.line = stmt.line;
     enter.col = stmt.col;
+    enter.varSlot = stmt.varSlot;
     emit(enter);
 
     path.push_back(loopScope);
@@ -658,6 +806,7 @@ void Interpreter::Compiler::compileForIn(ForInStmt& stmt) {
     check.name = stmt.var;
     check.line = stmt.line;
     check.col = stmt.col;
+    check.varSlot = stmt.varSlot;
     int checkIndex = emit(check);
 
     compileScopedBlock(*stmt.body);
@@ -700,6 +849,7 @@ void Interpreter::Compiler::compileForOf(ForOfStmt& stmt) {
     enter.name = stmt.var;
     enter.line = stmt.line;
     enter.col = stmt.col;
+    enter.varSlot = stmt.varSlot;
     emit(enter);
 
     path.push_back(loopScope);
@@ -710,6 +860,7 @@ void Interpreter::Compiler::compileForOf(ForOfStmt& stmt) {
     check.name = stmt.var;
     check.line = stmt.line;
     check.col = stmt.col;
+    check.varSlot = stmt.varSlot;
     int checkIndex = emit(check);
 
     compileScopedBlock(*stmt.body);
@@ -883,13 +1034,15 @@ Interpreter::CallResult Interpreter::executeCompiledFunction(
                 auto env = std::make_shared<Environment>(ScopeKind::Block, currentEnv());
                 frame.envs.push_back(env);
                 frame.path.push_back(instr.scopeId);
-                declareVariable(env, instr.name, initValue);
+                declareVariable(env, instr.name, initValue, false, DeclaredTypeKind::Int,
+                                instr.varSlot);
                 ++pc;
                 break;
             }
             case Instruction::Op::ForCUpdate: {
                 Value value = eval(*instr.expr, currentEnv());
-                assignPlain(currentEnv(), instr.name, value, instr.expr->line, instr.expr->col);
+                assignPlain(currentEnv(), instr.name, value, instr.expr->line, instr.expr->col,
+                            instr.varSlot, instr.varDepth);
                 ++pc;
                 break;
             }
@@ -953,9 +1106,17 @@ Interpreter::CallResult Interpreter::executeCompiledFunction(
                     }
                 }
                 auto loopEnv = currentEnv();
+                if (instr.varSlot >= 0) {
+                    if (Cell* cell = cellForSlot(loopEnv.get(), 0, instr.varSlot)) {
+                        assignCell(*cell, value, instr.line, instr.col);
+                        ++pc;
+                        break;
+                    }
+                }
                 auto it = loopEnv->symbols.find(instr.name);
                 if (it == loopEnv->symbols.end()) {
-                    declareVariable(loopEnv, instr.name, value);
+                    declareVariable(loopEnv, instr.name, value, false, DeclaredTypeKind::Int,
+                                    instr.varSlot);
                 } else if (it->second.kind == Symbol::Kind::Function) {
                     fail(instr.line, instr.col, "cannot use function '" + instr.name +
                                                    "' as loop variable");
@@ -1053,9 +1214,11 @@ Interpreter::CallResult Interpreter::callUserFunction(const FunctionDef& def,
     for (size_t i = 0; i < def.params.size(); ++i) {
         const Param& param = def.params[i];
         if (param.hasType) {
-            declareVariable(callEnv, param.name, boundValues[i], param.fixed, param.type);
+            declareVariable(callEnv, param.name, boundValues[i], param.fixed, param.type,
+                            param.slot);
         } else {
-            declareVariable(callEnv, param.name, boundValues[i]);
+            declareVariable(callEnv, param.name, boundValues[i], false,
+                            DeclaredTypeKind::Int, param.slot);
         }
     }
 
@@ -1110,6 +1273,7 @@ Interpreter::Flow Interpreter::executeStmt(Stmt& stmt,
             std::uint64_t id = createCell(name, Value(0LL), false, DeclaredTypeKind::Int, false);
             target->cells.push_back(id);
             target->symbols[name] = Symbol::makeVariable(id);
+            if (targetVar->slot >= 0) storeSlot(*target, targetVar->slot, id);
             return Flow{};
         }
         Value rhs = eval(*s->value, env);
@@ -1133,12 +1297,14 @@ Interpreter::Flow Interpreter::executeStmt(Stmt& stmt,
                 std::uint64_t id = createCell(name, rhs, false, DeclaredTypeKind::Int);
                 target->cells.push_back(id);
                 target->symbols[name] = Symbol::makeVariable(id);
+                if (targetVar->slot >= 0) storeSlot(*target, targetVar->slot, id);
             } else {
                 bindAllocation(rhs, name, false);
                 if (it == target->symbols.end()) {
                     std::uint64_t id = createCell(name, rhs, false, DeclaredTypeKind::Int);
                     target->cells.push_back(id);
                     target->symbols[name] = Symbol::makeVariable(id);
+                    if (targetVar->slot >= 0) storeSlot(*target, targetVar->slot, id);
                 } else if (it->second.kind == Symbol::Kind::Function) {
                     fail(s->line, s->col, "cannot assign to function '" + name + "'");
                 } else {
@@ -1156,12 +1322,13 @@ Interpreter::Flow Interpreter::executeStmt(Stmt& stmt,
                                           "' in the same scope is not allowed");
             }
             bindAllocation(rhs, name, false);
-            declareVariable(env, name, rhs);
+            declareVariable(env, name, rhs, false, DeclaredTypeKind::Int, targetVar->slot);
             return Flow{};
         }
         if (auto* targetVar = dynamic_cast<VarExpr*>(s->target.get())) {
             bindAllocation(rhs, targetVar->name, false);
-            assignPlain(env, targetVar->name, rhs, s->line, s->col);
+            assignPlain(env, targetVar->name, rhs, s->line, s->col, targetVar->slot,
+                        targetVar->depth);
             return Flow{};
         }
         if (auto* deref = dynamic_cast<DerefExpr*>(s->target.get())) {
@@ -1199,7 +1366,7 @@ Interpreter::Flow Interpreter::executeStmt(Stmt& stmt,
         }
         Value converted = convertToDeclared(s->type, init, s->name, s->line, s->col);
         bindAllocation(converted, s->name, false);
-        declareVariable(env, s->name, converted, s->fixed, s->type);
+        declareVariable(env, s->name, converted, s->fixed, s->type, s->slot);
         return Flow{};
     }
 
@@ -1215,7 +1382,7 @@ Interpreter::Flow Interpreter::executeStmt(Stmt& stmt,
                          "' requires a Handle from alloc");
             }
             bindAllocation(init, s->name, true, s->line, s->col);
-            declareVariable(env, s->name, init, false, DeclaredTypeKind::Handle);
+            declareVariable(env, s->name, init, false, DeclaredTypeKind::Handle, s->slot);
             return Flow{};
         };
         if (auto* call = dynamic_cast<CallExpr*>(s->init.get());
@@ -1263,7 +1430,7 @@ Interpreter::Flow Interpreter::executeStmt(Stmt& stmt,
     if (auto* s = dynamic_cast<ForCStmt*>(&stmt)) {
         Value initVal = eval(*s->init, env);
         auto loopEnv = std::make_shared<Environment>(ScopeKind::Block, env);
-        declareVariable(loopEnv, s->var, initVal);
+        declareVariable(loopEnv, s->var, initVal, false, DeclaredTypeKind::Int, s->varSlot);
         while (true) {
             Value c = eval(*s->cond, loopEnv);
             if (!truthy(c, s->cond->line, s->cond->col)) break;
@@ -1273,7 +1440,8 @@ Interpreter::Flow Interpreter::executeStmt(Stmt& stmt,
                 return f;
             }
             Value upd = eval(*s->update, loopEnv);
-            assignPlain(loopEnv, s->updateVar, upd, s->update->line, s->update->col);
+            assignPlain(loopEnv, s->updateVar, upd, s->update->line, s->update->col,
+                        s->updateSlot, s->updateDepth);
         }
         releaseEnvironmentCells(*loopEnv);
         return Flow{};
@@ -1286,10 +1454,18 @@ Interpreter::Flow Interpreter::executeStmt(Stmt& stmt,
             long long start = rangeBound(startVal, s->collection->line, s->collection->col, "start");
             long long end = rangeBound(endVal, s->rangeEnd->line, s->rangeEnd->col, "end");
             auto loopEnv = std::make_shared<Environment>(ScopeKind::Block, env);
-            declareVariable(loopEnv, s->var, Value(0LL));
-            Symbol& loopSym = loopEnv->symbols[s->var];
+            declareVariable(loopEnv, s->var, Value(0LL), false, DeclaredTypeKind::Int,
+                            s->varSlot);
+            std::uint64_t loopCellId = 0;
+            if (cellForSlot(loopEnv.get(), 0, s->varSlot, &loopCellId) == nullptr) {
+                loopCellId = 0;
+            }
             for (long long i = start; i < end;) {
-                cellForSymbol(loopSym, s->line, s->col).value = Value(i);
+                if (loopCellId != 0) {
+                    cells_[static_cast<size_t>(loopCellId - 1)].value = Value(i);
+                } else {
+                    cellForSymbol(loopEnv->symbols[s->var], s->line, s->col).value = Value(i);
+                }
                 Flow f = executeBlock(*s->body, loopEnv);
                 if (f.kind == Flow::Kind::Return) {
                     releaseEnvironmentCells(*loopEnv);
@@ -1309,10 +1485,20 @@ Interpreter::Flow Interpreter::executeStmt(Stmt& stmt,
         }
         auto arr = coll.asArray();
         auto loopEnv = std::make_shared<Environment>(ScopeKind::Block, env);
-        declareVariable(loopEnv, s->var, Value(0LL));
-        Symbol& loopSym = loopEnv->symbols[s->var];
+        declareVariable(loopEnv, s->var, Value(0LL), false, DeclaredTypeKind::Int,
+                        s->varSlot);
+        std::uint64_t loopCellId = 0;
+        if (cellForSlot(loopEnv.get(), 0, s->varSlot, &loopCellId) == nullptr) {
+            loopCellId = 0;
+        }
         for (size_t i = 0; i < arr->elements.size(); ++i) {
-            cellForSymbol(loopSym, s->line, s->col).value = Value(static_cast<long long>(i));
+            if (loopCellId != 0) {
+                cells_[static_cast<size_t>(loopCellId - 1)].value =
+                    Value(static_cast<long long>(i));
+            } else {
+                cellForSymbol(loopEnv->symbols[s->var], s->line, s->col).value =
+                    Value(static_cast<long long>(i));
+            }
             Flow f = executeBlock(*s->body, loopEnv);
             if (f.kind == Flow::Kind::Return) {
                 releaseEnvironmentCells(*loopEnv);
@@ -1333,11 +1519,19 @@ Interpreter::Flow Interpreter::executeStmt(Stmt& stmt,
         }
         auto arr = coll.asArray();
         auto loopEnv = std::make_shared<Environment>(ScopeKind::Block, env);
-        declareVariable(loopEnv, s->var, Value(0LL));
-        Symbol& loopSym = loopEnv->symbols[s->var];
+        declareVariable(loopEnv, s->var, Value(0LL), false, DeclaredTypeKind::Int,
+                        s->varSlot);
+        std::uint64_t loopCellId = 0;
+        if (cellForSlot(loopEnv.get(), 0, s->varSlot, &loopCellId) == nullptr) {
+            loopCellId = 0;
+        }
         for (size_t i = 0; i < arr->elements.size(); ++i) {
             Value elem = arr->elements[i];
-            cellForSymbol(loopSym, s->line, s->col).value = elem;
+            if (loopCellId != 0) {
+                cells_[static_cast<size_t>(loopCellId - 1)].value = elem;
+            } else {
+                cellForSymbol(loopEnv->symbols[s->var], s->line, s->col).value = elem;
+            }
             Flow f = executeBlock(*s->body, loopEnv);
             if (f.kind == Flow::Kind::Return) {
                 releaseEnvironmentCells(*loopEnv);
@@ -1494,43 +1688,18 @@ Value Interpreter::convertToDeclared(DeclaredTypeKind type, const Value& value,
                         valueTypeName(value));
 }
 
-std::string Interpreter::formatValue(const Value& value) const {
-    if (value.isInt()) return std::to_string(value.asInt());
-    if (value.isUInt()) return std::to_string(value.asUInt());
-    if (value.isFloat()) {
-        std::array<char, 64> buf{};
-        auto res = std::to_chars(buf.data(), buf.data() + buf.size(), value.asFloat());
-        if (res.ec == std::errc()) return std::string(buf.data(), res.ptr);
-        std::ostringstream os;
-        os << value.asFloat();
-        return os.str();
-    }
-    if (value.isBool()) return value.asBool() ? "true" : "false";
-    if (value.isArray()) {
-        const auto& arr = value.asArray();
-        std::string s = "[";
-        for (size_t i = 0; i < arr->elements.size(); ++i) {
-            if (i) s += ", ";
-            s += formatValue(arr->elements[i]);
-        }
-        s += "]";
-        return s;
-    }
-    if (value.isPtr()) {
-        const PointerValue& p = value.asPtr();
-        return "ptr(" + std::to_string(p.id) + ":" + std::to_string(p.generation) + ")";
-    }
-    if (value.isHandle()) {
-        return "handle(" + std::to_string(value.asHandle().id) + ")";
-    }
-    return "?";
-}
-
 void Interpreter::assignPlain(const std::shared_ptr<Environment>& env, const std::string& name,
-                              const Value& value, int line, int col) {
+                              const Value& value, int line, int col, int slot, int depth) {
+    if (slot >= 0) {
+        if (Cell* cell = cellForSlot(env.get(), depth, slot)) {
+            assignCell(*cell, value, line, col);
+            return;
+        }
+    }
     Symbol* sym = env->find(name);
     if (!sym) {
-        declareVariable(env, name, value);
+        int declareSlot = (slot >= 0 && depth == 0) ? slot : -1;
+        declareVariable(env, name, value, false, DeclaredTypeKind::Int, declareSlot);
         return;
     }
     if (sym->kind == Symbol::Kind::Function) {
@@ -1567,10 +1736,10 @@ Interpreter::CallResult Interpreter::invokeCall(CallExpr& expr,
     if (expr.callee == "print") {
         for (size_t i = 0; i < expr.args.size(); ++i) {
             Value v = eval(*expr.args[i], env);
-            if (i) out_ << ' ';
-            out_ << formatValue(v);
+            if (i) appendOutput(" ");
+            appendFormattedValue(v);
         }
-        out_ << '\n';
+        appendOutput("\n");
         return CallResult{true, Value(0LL)};
     }
     if (expr.callee == "len") {
@@ -1612,6 +1781,11 @@ Value Interpreter::eval(Expr& expr, const std::shared_ptr<Environment>& env) {
     if (auto* e = dynamic_cast<FloatLitExpr*>(&expr)) return Value(e->value);
     if (auto* e = dynamic_cast<BoolLitExpr*>(&expr)) return Value(e->value);
     if (auto* e = dynamic_cast<VarExpr*>(&expr)) {
+        if (e->slot >= 0) {
+            if (Cell* cell = cellForSlot(env.get(), e->depth, e->slot)) {
+                return readCellValue(*cell, e->line, e->col);
+            }
+        }
         Symbol* sym = env->find(e->name);
         if (!sym) return recovery_.undefinedVariable(e->name, e->line, e->col);
         if (sym->kind == Symbol::Kind::Function) {
@@ -1656,14 +1830,25 @@ Value Interpreter::evalAddressOf(AddressOfExpr& expr,
     if (!var) {
         fail(expr.line, expr.col, "address-of (&) is only allowed on a local variable");
     }
-    Symbol* sym = env->find(var->name);
-    if (!sym) {
-        fail(var->line, var->col, "variable '" + var->name + "' is not defined");
+    Cell* fastCell = nullptr;
+    std::uint64_t fastCellId = 0;
+    if (var->slot >= 0) {
+        fastCell = cellForSlot(env.get(), var->depth, var->slot, &fastCellId);
     }
-    if (sym->kind != Symbol::Kind::Variable) {
-        fail(expr.line, expr.col, "cannot take address of function '" + var->name + "'");
+    Cell* cellPtr = fastCell;
+    std::uint64_t cellId = fastCellId;
+    if (cellPtr == nullptr) {
+        Symbol* sym = env->find(var->name);
+        if (!sym) {
+            fail(var->line, var->col, "variable '" + var->name + "' is not defined");
+        }
+        if (sym->kind != Symbol::Kind::Variable) {
+            fail(expr.line, expr.col, "cannot take address of function '" + var->name + "'");
+        }
+        cellPtr = &cellForSymbol(*sym, expr.line, expr.col);
+        cellId = sym->var.cell;
     }
-    Cell& cell = cellForSymbol(*sym, expr.line, expr.col);
+    Cell& cell = *cellPtr;
     if (cell.value.isArray()) {
         fail(expr.line, expr.col,
              "cannot take address of array variable '" + var->name +
@@ -1679,7 +1864,7 @@ Value Interpreter::evalAddressOf(AddressOfExpr& expr,
              "cannot take address of Handle variable '" + var->name +
                  "' (Handle is not a pointer target)");
     }
-    return Value(PointerValue{sym->var.cell, cell.generation});
+    return Value(PointerValue{cellId, cell.generation});
 }
 
 Value Interpreter::evalDeref(DerefExpr& expr, const std::shared_ptr<Environment>& env) {

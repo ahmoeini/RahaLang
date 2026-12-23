@@ -2,6 +2,7 @@
 
 #include "diagnostic.hpp"
 
+#include <algorithm>
 #include <iomanip>
 #include <set>
 #include <sstream>
@@ -120,10 +121,13 @@ void Analyzer::popScope() {
     if (scopes_.size() > 1) scopes_.pop_back();
 }
 
-Analyzer::Symbol* Analyzer::lookup(const std::string& name) {
+Analyzer::Symbol* Analyzer::lookup(const std::string& name, size_t* scopeIndex) {
     for (size_t i = scopes_.size(); i-- > 0;) {
         auto it = scopes_[i].symbols.find(name);
-        if (it != scopes_[i].symbols.end()) return &it->second;
+        if (it != scopes_[i].symbols.end()) {
+            if (scopeIndex != nullptr) *scopeIndex = i;
+            return &it->second;
+        }
     }
     return nullptr;
 }
@@ -240,6 +244,7 @@ void Analyzer::declareLocal(const std::string& name, const VarInfo& info, int li
     }
     Symbol sym;
     sym.isFunction = false;
+    sym.slot = scopes_.back().nextSlot++;
     sym.var = info;
     scopes_.back().symbols[name] = std::move(sym);
 }
@@ -293,11 +298,13 @@ Analyzer::Scopes Analyzer::mergeStates(const Scopes& a, const Scopes& b) {
                 if (v.fixed) v.type = canonicalDeclared(v.lock);
                 Symbol sym;
                 sym.isFunction = false;
+                sym.slot = (sa.slot == sb.slot) ? sa.slot : -1;
                 sym.var = v;
                 merged[name] = std::move(sym);
             }
         }
         out[i].symbols = std::move(merged);
+        out[i].nextSlot = std::max(a[i].nextSlot, b[i].nextSlot);
     }
     return out;
 }
@@ -438,7 +445,9 @@ bool Analyzer::analyzeForC(ForCStmt& stmt) {
     {
         Symbol loopVar;
         loopVar.isFunction = false;
+        loopVar.slot = scopes_.back().nextSlot++;
         loopVar.var.type = initType;
+        stmt.varSlot = loopVar.slot;
         scopes_.back().symbols[stmt.var] = std::move(loopVar);
     }
 
@@ -454,6 +463,13 @@ bool Analyzer::analyzeForC(ForCStmt& stmt) {
                   "free(...) does not return a value and cannot be used as a for update");
         }
         assignPlain(stmt.updateVar, updType, stmt.update->line, stmt.update->col);
+        size_t updateIdx = 0;
+        if (Symbol* updSym = lookup(stmt.updateVar, &updateIdx)) {
+            if (!updSym->isFunction) {
+                stmt.updateSlot = updSym->slot;
+                stmt.updateDepth = static_cast<int>((scopes_.size() - 1) - updateIdx);
+            }
+        }
     }
     Scopes postIter = scopes_;
     popScope();
@@ -500,7 +516,9 @@ bool Analyzer::analyzeForIn(ForInStmt& stmt) {
     {
         Symbol loopVar;
         loopVar.isFunction = false;
+        loopVar.slot = scopes_.back().nextSlot++;
         loopVar.var.type = typeOf(StaticTypeKind::Int);
+        stmt.varSlot = loopVar.slot;
         scopes_.back().symbols[stmt.var] = std::move(loopVar);
     }
     bool bodyTerm = analyzeBlock(*stmt.body);
@@ -528,7 +546,9 @@ bool Analyzer::analyzeForOf(ForOfStmt& stmt) {
     {
         Symbol loopVar;
         loopVar.isFunction = false;
+        loopVar.slot = scopes_.back().nextSlot++;
         loopVar.var.type = unknownType();
+        stmt.varSlot = loopVar.slot;
         scopes_.back().symbols[stmt.var] = std::move(loopVar);
     }
     bool bodyTerm = analyzeBlock(*stmt.body);
@@ -573,9 +593,12 @@ bool Analyzer::analyzeFunction(FuncDeclStmt& stmt) {
     fnScopes.push_back(saved[0]);
     Scope fnScope;
     fnScope.kind = ScopeKind::Function;
-    for (const auto& p : stmt.params) {
+    for (size_t i = 0; i < stmt.params.size(); ++i) {
+        Param& p = stmt.params[i];
         Symbol param;
         param.isFunction = false;
+        param.slot = fnScope.nextSlot++;
+        p.slot = param.slot;
         if (p.hasType) {
             param.var.type = canonicalDeclared(p.type);
             param.var.fixed = p.fixed;
@@ -663,6 +686,9 @@ bool Analyzer::analyzeAssign(AssignStmt& stmt) {
         }
         Symbol sym;
         sym.isFunction = false;
+        sym.slot = target.nextSlot++;
+        targetVar->slot = sym.slot;
+        targetVar->depth = static_cast<int>((scopes_.size() - 1) - targetIdx);
         sym.var.type = unknownType();
         target.symbols[name] = std::move(sym);
         return false;
@@ -683,6 +709,7 @@ bool Analyzer::analyzeAssign(AssignStmt& stmt) {
         size_t targetIdx = scopes_.size() - 1;
         while (targetIdx > 0 && scopes_[targetIdx].kind == ScopeKind::Block) --targetIdx;
         Scope& target = scopes_[targetIdx];
+        const int targetDepth = static_cast<int>((scopes_.size() - 1) - targetIdx);
 
         auto it = target.symbols.find(name);
         if (stmt.kind == AssignKind::SharedDeclare) {
@@ -696,18 +723,26 @@ bool Analyzer::analyzeAssign(AssignStmt& stmt) {
             }
             Symbol sym;
             sym.isFunction = false;
+            sym.slot = target.nextSlot++;
             sym.var.type = rhs;
+            targetVar->slot = sym.slot;
+            targetVar->depth = targetDepth;
             target.symbols[name] = std::move(sym);
         } else {
             if (it == target.symbols.end()) {
                 checkBuiltinName(name, stmt.line, stmt.col);
                 Symbol sym;
                 sym.isFunction = false;
+                sym.slot = target.nextSlot++;
                 sym.var.type = rhs;
+                targetVar->slot = sym.slot;
+                targetVar->depth = targetDepth;
                 target.symbols[name] = std::move(sym);
             } else if (it->second.isFunction) {
                 error(stmt.line, stmt.col, "cannot assign to function '" + name + "'");
             } else {
+                targetVar->slot = it->second.slot;
+                targetVar->depth = targetDepth;
                 assignToVar(it->second.var, name, rhs, stmt.line, stmt.col);
             }
         }
@@ -722,11 +757,22 @@ bool Analyzer::analyzeAssign(AssignStmt& stmt) {
         VarInfo info;
         info.type = rhs;
         declareLocal(targetVar->name, info, stmt.line, stmt.col);
+        if (Symbol* local = lookupLocal(targetVar->name)) {
+            targetVar->slot = local->slot;
+            targetVar->depth = 0;
+        }
         return false;
     }
 
     if (auto* targetVar = dynamic_cast<VarExpr*>(stmt.target.get())) {
         assignPlain(targetVar->name, rhs, stmt.line, stmt.col);
+        size_t targetIdx = 0;
+        if (Symbol* sym = lookup(targetVar->name, &targetIdx)) {
+            if (!sym->isFunction) {
+                targetVar->slot = sym->slot;
+                targetVar->depth = static_cast<int>((scopes_.size() - 1) - targetIdx);
+            }
+        }
         return false;
     }
     if (auto* deref = dynamic_cast<DerefExpr*>(stmt.target.get())) {
@@ -764,6 +810,8 @@ bool Analyzer::analyzeTypedDecl(TypedDeclStmt& stmt) {
 
     Symbol sym;
     sym.isFunction = false;
+    sym.slot = scopes_.back().nextSlot++;
+    stmt.slot = sym.slot;
     sym.var.fixed = stmt.fixed;
     sym.var.lock = stmt.type;
     sym.var.type = canonicalDeclared(stmt.type);
@@ -787,6 +835,8 @@ bool Analyzer::analyzeAutofree(AutofreeDeclStmt& stmt) {
     analyzeExpr(*stmt.init);
     Symbol sym;
     sym.isFunction = false;
+    sym.slot = scopes_.back().nextSlot++;
+    stmt.slot = sym.slot;
     sym.var.fixed = false;
     sym.var.lock = DeclaredTypeKind::Handle;
     sym.var.type = typeOf(StaticTypeKind::Handle);
@@ -860,13 +910,16 @@ StaticType Analyzer::analyzeAddressOf(AddressOfExpr& expr) {
         error(expr.line, expr.col,
               "address-of (&) is only allowed on a local variable (not arrays, array elements, or functions)");
     }
-    Symbol* sym = lookup(var->name);
+    size_t scopeIdx = 0;
+    Symbol* sym = lookup(var->name, &scopeIdx);
     if (!sym) {
         error(var->line, var->col, "variable '" + var->name + "' is not defined");
     }
     if (sym->isFunction) {
         error(expr.line, expr.col, "cannot take address of function '" + var->name + "'");
     }
+    var->slot = sym->slot;
+    var->depth = static_cast<int>((scopes_.size() - 1) - scopeIdx);
     StaticType t = sym->var.type;
     if (t.kind == StaticTypeKind::Array) {
         error(expr.line, expr.col,
@@ -907,7 +960,8 @@ StaticType Analyzer::analyzeDeref(DerefExpr& expr) {
 }
 
 StaticType Analyzer::analyzeVar(VarExpr& expr) {
-    Symbol* sym = lookup(expr.name);
+    size_t scopeIdx = 0;
+    Symbol* sym = lookup(expr.name, &scopeIdx);
     if (!sym) {
         if (deferRecoverable_) return unknownType();
         error(expr.line, expr.col, "variable '" + expr.name + "' is not defined");
@@ -916,6 +970,8 @@ StaticType Analyzer::analyzeVar(VarExpr& expr) {
         error(expr.line, expr.col,
               "function '" + expr.name + "' is not a first-class value and cannot be used as a value");
     }
+    expr.slot = sym->slot;
+    expr.depth = static_cast<int>((scopes_.size() - 1) - scopeIdx);
     return sym->var.type;
 }
 
