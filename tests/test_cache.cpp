@@ -1292,3 +1292,76 @@ TEST_CASE(cache_entry_guard_uses_rebound_precondition_expression) {
     CHECK_EQ(second.run.message, first.run.message);
     CHECK_EQ(second.run.line, first.run.line);
 }
+
+TEST_CASE(cache_stage12_slot_fallback_and_partial_output) {
+    raha_test::TempDirectory directory("cache_stage12");
+    const std::string path = directory.file("slots.rh");
+    const std::string source =
+        "x = 1\n"
+        "shared sharedTotal = 0\n"
+        "function combine(int a, int b) {\n"
+        "    total = a + b\n"
+        "    if true {\n"
+        "        total = total + x\n"
+        "        k := total * 2\n"
+        "        return k\n"
+        "    }\n"
+        "    return 0\n"
+        "}\n"
+        "for i = 0; i < 4; i = i + 1 {\n"
+        "    sharedTotal = sharedTotal + i\n"
+        "}\n"
+        "ptr px = &x\n"
+        "*px = 4\n"
+        "print(combine(2, 3), combine(1, 1), sharedTotal)\n";
+    raha_test::RunOutcome baseline = raha_test::runSource(source);
+    raha_test::expectOutput(baseline, "18 12 6\n", __FILE__, __LINE__);
+
+    raha_test::CachedRunResult first = raha_test::runSourceWithCache(path, source);
+    raha_test::expectOutput(first.run, "18 12 6\n", __FILE__, __LINE__);
+    CHECK(first.cacheStatus == raha::CacheStatus::Miss);
+    CHECK(first.cacheWritten);
+    CHECK(!first.cacheHit);
+    CHECK_EQ(first.run.output, baseline.output);
+
+    raha_test::CachedRunResult second = raha_test::runSourceWithCache(path, source);
+    raha_test::expectOutput(second.run, "18 12 6\n", __FILE__, __LINE__);
+    CHECK(second.cacheStatus == raha::CacheStatus::Hit);
+    CHECK(second.cacheHit);
+    CHECK(!second.cacheWritten);
+    CHECK_EQ(second.run.output, baseline.output);
+
+    raha_test::CachedRunResult noCache =
+        raha_test::runSourceWithCache(path, source, true, false, {}, true);
+    raha_test::expectOutput(noCache.run, "18 12 6\n", __FILE__, __LINE__);
+    CHECK(!noCache.cacheHit);
+    CHECK(!noCache.cacheWritten);
+    CHECK_EQ(noCache.run.output, baseline.output);
+
+    const std::string fatalPath = directory.file("fatal_slots.rh");
+    const std::string fatal =
+        "function failAfter() {\n"
+        "    return 1 / 0\n"
+        "}\n"
+        "i = 0\n"
+        "while i < 3 {\n"
+        "    print(i)\n"
+        "    i = i + 1\n"
+        "}\n"
+        "print(9, failAfter())\n";
+    raha_test::CachedRunResult fatalFirst = raha_test::runSourceWithCache(fatalPath, fatal);
+    raha_test::expectError(fatalFirst.run, raha::ErrorPhase::Guard, 2,
+                           "division guard failed", __FILE__, __LINE__);
+    CHECK_EQ(fatalFirst.run.output, std::string("0\n1\n2\n9"));
+    CHECK(fatalFirst.cacheStatus == raha::CacheStatus::Miss);
+    CHECK(fatalFirst.cacheWritten);
+
+    raha_test::CachedRunResult fatalSecond = raha_test::runSourceWithCache(fatalPath, fatal);
+    raha_test::expectError(fatalSecond.run, raha::ErrorPhase::Guard, 2,
+                           "division guard failed", __FILE__, __LINE__);
+    CHECK_EQ(fatalSecond.run.output, fatalFirst.run.output);
+    CHECK_EQ(fatalSecond.run.message, fatalFirst.run.message);
+    CHECK(fatalSecond.cacheStatus == raha::CacheStatus::Hit);
+    CHECK(fatalSecond.cacheHit);
+    CHECK(!fatalSecond.cacheWritten);
+}

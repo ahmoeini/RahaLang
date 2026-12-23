@@ -80,6 +80,7 @@ inline RunOutcome runSource(const std::string& source, const std::string& cliSta
                             bool gcWarnOnly = false) {
     RunOutcome result;
     std::ostringstream warnings;
+    std::ostringstream out;
     try {
         raha::Lexer lexer(source);
         std::vector<raha::Token> tokens = lexer.tokenize();
@@ -88,7 +89,6 @@ inline RunOutcome runSource(const std::string& source, const std::string& cliSta
         raha::Analyzer analyzer;
         analyzer.analyze(program, true, accessibleMemory);
         if (!cliStart.empty()) analyzer.validateCliStartTarget(cliStart);
-        std::ostringstream out;
         raha::InterpreterOptions options;
         options.guardsEnabled = guardsEnabled;
         options.strict = strict;
@@ -98,7 +98,6 @@ inline RunOutcome runSource(const std::string& source, const std::string& cliSta
         raha::Interpreter interpreter(out, options);
         interpreter.run(program, cliStart);
         result.ok = true;
-        result.output = out.str();
     } catch (const raha::RahaError& error) {
         result.hasError = true;
         result.phase = error.phase();
@@ -106,6 +105,7 @@ inline RunOutcome runSource(const std::string& source, const std::string& cliSta
         result.col = error.col();
         result.message = error.message();
     }
+    result.output = out.str();
     result.warnings = warnings.str();
     return result;
 }
@@ -242,6 +242,7 @@ inline CachedRunResult runSourceWithCache(
     const raha::RiskNnWeights* riskWeights = nullptr, bool accessibleMemory = false) {
     CachedRunResult result;
     std::ostringstream warnings;
+    std::ostringstream out;
     try {
         raha::Lexer lexer(source);
         std::vector<raha::Token> tokens = lexer.tokenize();
@@ -288,7 +289,6 @@ inline CachedRunResult runSourceWithCache(
                     raha::writeCache(sourcePath, source, config, analysis, keyInputs);
             }
         }
-        std::ostringstream out;
         raha::InterpreterOptions options;
         options.guardsEnabled = guardsEnabled;
         options.strict = strict;
@@ -298,7 +298,6 @@ inline CachedRunResult runSourceWithCache(
         raha::Interpreter interpreter(out, options);
         interpreter.run(program, cliStart);
         result.run.ok = true;
-        result.run.output = out.str();
     } catch (const raha::RahaError& error) {
         result.run.hasError = true;
         result.run.phase = error.phase();
@@ -306,6 +305,7 @@ inline CachedRunResult runSourceWithCache(
         result.run.col = error.col();
         result.run.message = error.message();
     }
+    result.run.output = out.str();
     result.run.warnings = warnings.str();
     return result;
 }

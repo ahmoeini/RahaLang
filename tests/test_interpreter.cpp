@@ -1252,3 +1252,342 @@ print(read(id(5)))
 )",
         ErrorPhase::Runtime, 7, "parameter 'p'");
 }
+
+TEST_CASE(interpreter_stage12_print_buffering_parity) {
+    std::ostringstream expected;
+    for (int i = 0; i < 12000; ++i) {
+        expected << i << ' ' << -i << " [1, -2, 3.5, true, false]\n";
+    }
+    raha_test::RunOutcome bulk = raha_test::runSource(
+        R"(arr = [1, -2, 3.5, true, false]
+i = 0
+while i < 12000 {
+    print(i, -i, arr)
+    i = i + 1
+}
+)");
+    raha_test::expectOutput(bulk, expected.str(), __FILE__, __LINE__);
+    CHECK(bulk.output.size() > 64 * 1024);
+}
+
+TEST_CASE(interpreter_stage12_print_partial_output_on_error) {
+    std::ostringstream expected;
+    for (int i = 0; i < 1000; ++i) expected << i << "\n";
+    expected << "10 20";
+    const std::string source =
+        "i = 0\n"
+        "while i < 1000 {\n"
+        "    print(i)\n"
+        "    i = i + 1\n"
+        "}\n"
+        "print(10, 20, 1 / 0)\n";
+    {
+        raha_test::RunOutcome r = raha_test::runSource(source);
+        raha_test::expectError(r, ErrorPhase::Guard, 6, "division guard failed", __FILE__,
+                               __LINE__);
+        CHECK_EQ(r.output, expected.str());
+    }
+    {
+        raha_test::RunOutcome r = raha_test::runSourceNoGuards(source);
+        raha_test::expectError(r, ErrorPhase::Runtime, 6, "division by zero", __FILE__,
+                               __LINE__);
+        CHECK_EQ(r.output, expected.str());
+    }
+    {
+        raha_test::RunOutcome r = raha_test::runSource(
+            "function boom() {\n"
+            "    return 1 / 0\n"
+            "}\n"
+            "print(7, 8, boom())\n");
+        raha_test::expectError(r, ErrorPhase::Guard, 2, "division guard failed", __FILE__,
+                               __LINE__);
+        CHECK_EQ(r.output, std::string("7 8"));
+    }
+    {
+        raha_test::RunOutcome r = raha_test::runSourceNoGuards("print(1, 2 / 0)\n");
+        raha_test::expectError(r, ErrorPhase::Runtime, 1, "division by zero", __FILE__,
+                               __LINE__);
+        CHECK_EQ(r.output, std::string("1"));
+    }
+}
+
+TEST_CASE(interpreter_stage12_slots_scopes_and_globals) {
+    EXPECT_OUTPUT(
+        R"(x = 1
+g = 100
+function bump(n) {
+    g = g + n
+    total = 0
+    i = 0
+    while i < 4 {
+        total = total + i
+        i = i + 1
+    }
+    if true {
+        g = g + 1
+        k := total + g
+        print(k, x, g)
+    }
+    return total
+}
+print(bump(5))
+print(g)
+if true {
+    x = 2
+    local := x + 10
+    print(x, local)
+    if true {
+        x = 3
+        local := 99
+        print(x, local)
+    }
+    print(x, local)
+}
+print(x)
+)",
+        "112 1 106\n"
+        "6\n"
+        "106\n"
+        "2 12\n"
+        "3 99\n"
+        "3 12\n"
+        "3\n");
+}
+
+TEST_CASE(interpreter_stage12_shared_declarations_and_recovery) {
+    EXPECT_OUTPUT(
+        R"(shared total = 2
+print(total)
+if true {
+    total = 5
+    print(total)
+    total := 9
+    print(total)
+    if true {
+        total = total + 1
+        print(total)
+    }
+    print(total)
+}
+print(total)
+function sharedInFunction() {
+    shared count := 10
+    if true {
+        count = count + 5
+    }
+    return count
+}
+print(sharedInFunction())
+print(sharedInFunction())
+)",
+        "2\n5\n9\n10\n10\n5\n15\n15\n");
+
+    const std::string uninitialized =
+        "shared pending\n"
+        "if true {\n"
+        "    print(pending)\n"
+        "}\n"
+        "pending = 7\n"
+        "print(pending)\n";
+    raha_test::RunOutcome recovered = raha_test::runSource(uninitialized);
+    raha_test::expectOutputOnly(recovered, "0\n7\n", __FILE__, __LINE__);
+    CHECK_CONTAINS(recovered.warnings, "shared variable 'pending' has no value");
+
+    raha_test::RunOutcome strict = raha_test::runSourceStrict(uninitialized);
+    raha_test::expectError(strict, ErrorPhase::Strict, 3,
+                           "shared variable 'pending' has no value", __FILE__, __LINE__);
+    CHECK_EQ(strict.output, std::string());
+}
+
+TEST_CASE(interpreter_stage12_slot_loop_variants) {
+    EXPECT_OUTPUT(
+        R"(i = 99
+sum = 0
+for i = 0; i < 4; i = i + 1 {
+    sum = sum + i
+}
+print(i, sum)
+j = 7
+rsum = 0
+for j in 2..5 {
+    rsum = rsum + j
+}
+print(j, rsum)
+arr = [10, 20]
+v = 5
+osum = 0
+for v of arr {
+    osum = osum + v
+}
+print(v, osum)
+foreach w in arr {
+    osum = osum + w
+}
+print(osum)
+function loops() {
+    i = 99
+    sum = 0
+    for i = 0; i < 4; i = i + 1 {
+        sum = sum + i
+    }
+    print(i, sum)
+    j = 7
+    rsum = 0
+    for j in 2..5 {
+        rsum = rsum + j
+    }
+    print(j, rsum)
+    arr = [10, 20]
+    v = 5
+    osum = 0
+    for v of arr {
+        osum = osum + v
+    }
+    print(v, osum)
+    foreach w in arr {
+        osum = osum + w
+    }
+    print(osum)
+}
+loops()
+)",
+        "99 6\n"
+        "7 9\n"
+        "5 30\n"
+        "60\n"
+        "99 6\n"
+        "7 9\n"
+        "5 30\n"
+        "60\n");
+}
+
+TEST_CASE(interpreter_stage12_slots_with_goto_and_missing_cell_fallback) {
+    EXPECT_OUTPUT(
+        R"(function f() {
+    total = 0
+    i = 0
+label loop:
+    if i >= 3 {
+        goto done
+    }
+    total = total + i
+    i = i + 1
+    goto loop
+label done:
+    return total
+}
+print(f())
+function g() {
+    x = 10
+    if true {
+        x = 20
+        goto out
+    }
+    x = 30
+label out:
+    print(x)
+}
+g()
+)",
+        "3\n20\n");
+
+    raha_test::RunOutcome skipped = raha_test::runSource(
+        R"(function h() {
+    goto skip
+    y := 42
+label skip:
+    print(y)
+}
+h()
+)");
+    raha_test::expectOutputOnly(skipped, "0\n", __FILE__, __LINE__);
+    CHECK_CONTAINS(skipped.warnings, "undefined variable 'y'");
+}
+
+TEST_CASE(interpreter_stage12_slots_params_recursion_and_pointers) {
+    EXPECT_OUTPUT(
+        R"(g = 10
+function touch(int g, ptr p) {
+    g = g + 1
+    if true {
+        *p = *p + g
+        q = &g
+        *q = *q + 5
+    }
+    return g
+}
+function fact(int n) {
+    if n <= 1 {
+        return 1
+    }
+    return n * fact(n - 1)
+}
+x = 1
+print(touch(100, &x), x)
+print(fact(6))
+function bump() {
+    g = g + 1
+    if true {
+        while g < 15 {
+            g = g + 1
+        }
+    }
+    return g
+}
+print(bump(), bump())
+print(g)
+)",
+        "106 102\n"
+        "720\n"
+        "15 16\n"
+        "16\n");
+}
+
+TEST_CASE(interpreter_stage12_slots_typed_autofree_and_shadowing) {
+    raha_test::RunOutcome result = raha_test::runSource(
+        R"(accessibleMemory = true
+function scoped(int n) {
+    autofree outer = alloc(32)
+    total := 0
+    if true {
+        Handle inner = alloc(16)
+        arr = [1, 2, 3]
+        p := &n
+        *p = *p + 1
+        total = total + arr[1] + n
+        free(inner)
+    }
+    free(outer)
+    return total
+}
+n = 5
+print(scoped(n), n)
+x = 1
+if true {
+    x = 2
+    if true {
+        x = x + 3
+        y := 10
+        print(x, y)
+    }
+}
+print(x)
+)");
+    raha_test::expectOutput(result, "8 5\n5 10\n5\n", __FILE__, __LINE__);
+}
+
+TEST_CASE(interpreter_stage12_slots_preserve_error_names) {
+    raha_test::RunOutcome mismatch = raha_test::runSource(
+        "fixed bool flag = true\n"
+        "p = &flag\n"
+        "*p = 2\n");
+    raha_test::expectError(mismatch, ErrorPhase::Runtime, 3, "'flag'", __FILE__,
+                           __LINE__);
+
+    raha_test::RunOutcome fixed = raha_test::runSourceStrict(
+        "fixed int keepName = 1\n"
+        "p = &keepName\n"
+        "*p = 2.5\n");
+    raha_test::expectError(fixed, ErrorPhase::Strict, 3, "implicit conversion",
+                           __FILE__, __LINE__);
+}
