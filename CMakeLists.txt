@@ -5,7 +5,38 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+set(RAHA_PLATFORM "auto" CACHE STRING "Target platform layer: auto, win32, or posix")
+set_property(CACHE RAHA_PLATFORM PROPERTY STRINGS auto win32 posix)
+if(RAHA_PLATFORM STREQUAL "auto")
+    if(WIN32)
+        set(RAHA_PLATFORM_EFFECTIVE "win32")
+    elseif(UNIX)
+        set(RAHA_PLATFORM_EFFECTIVE "posix")
+    else()
+        message(FATAL_ERROR "RAHA_PLATFORM=auto cannot detect this platform; use win32 or posix")
+    endif()
+elseif(RAHA_PLATFORM STREQUAL "win32")
+    if(NOT WIN32)
+        message(FATAL_ERROR "RAHA_PLATFORM=win32 requires a Windows host/toolchain")
+    endif()
+    set(RAHA_PLATFORM_EFFECTIVE "win32")
+elseif(RAHA_PLATFORM STREQUAL "posix")
+    if(NOT UNIX)
+        message(FATAL_ERROR "RAHA_PLATFORM=posix requires a POSIX host/toolchain")
+    endif()
+    set(RAHA_PLATFORM_EFFECTIVE "posix")
+else()
+    message(FATAL_ERROR "Unknown RAHA_PLATFORM '${RAHA_PLATFORM}' (expected auto, win32, or posix)")
+endif()
+
+if(RAHA_PLATFORM_EFFECTIVE STREQUAL "win32")
+    set(RAHA_PLATFORM_SOURCE src/platform_win32.cpp)
+else()
+    set(RAHA_PLATFORM_SOURCE src/platform_posix.cpp)
+endif()
+
 add_library(raha_core STATIC
+    ${RAHA_PLATFORM_SOURCE}
     src/diagnostic.cpp
     src/lexer.cpp
     src/ast.cpp
@@ -70,6 +101,11 @@ add_test(NAME raha_data_cli
         -DEXAMPLES_DIR=${CMAKE_CURRENT_SOURCE_DIR}/examples
         -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/data_cli_test
         -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_data_cli.cmake
+)
+add_test(NAME raha_platform_separation
+    COMMAND ${CMAKE_COMMAND}
+        -DSRC_DIR=${CMAKE_CURRENT_SOURCE_DIR}/src
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_platform_separation.cmake
 )
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)

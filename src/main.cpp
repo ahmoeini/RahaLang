@@ -5,6 +5,7 @@
 #include "interpreter.hpp"
 #include "lexer.hpp"
 #include "parser.hpp"
+#include "platform.hpp"
 #include "precondition.hpp"
 #include "risk.hpp"
 
@@ -14,10 +15,6 @@
 #include <sstream>
 #include <string>
 #include <vector>
-
-#ifdef _WIN32
-#include <windows.h>
-#endif
 
 namespace {
 
@@ -36,9 +33,7 @@ std::string readFile(const std::string& path, bool& ok) {
 }
 
 int main(int argc, char** argv) {
-#ifdef _WIN32
-    SetConsoleOutputCP(CP_UTF8);
-#endif
+    raha::platform::initializeConsole();
     std::string path;
     std::string cliStart;
     bool analyzeOnly = false;
