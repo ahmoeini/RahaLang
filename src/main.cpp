@@ -8,6 +8,7 @@
 #include "platform.hpp"
 #include "precondition.hpp"
 #include "risk.hpp"
+#include "stdlib.hpp"
 
 #include <fstream>
 #include <iostream>
@@ -44,6 +45,7 @@ int main(int argc, char** argv) {
     bool noCache = false;
     bool clearCache = false;
     bool accessibleMemory = false;
+    bool sysAccess = false;
     bool noGc = false;
     bool gcWarnOnly = false;
     bool collectData = false;
@@ -52,7 +54,7 @@ int main(int argc, char** argv) {
     bool riskDebugSet = false;
     raha::RiskDebugMode riskDebugMode = raha::RiskDebugMode::None;
     const std::string usage =
-        "Usage: raha <file.rh> [--start <name>] [--no-guards] [--strict] [--no-cache] [--accessibleMemory] [--no-gc | --gc-warn-only] [--collect-data [--data-out=<path>]] | raha <file.rh> --clear-cache | raha <file.rh> --analyze [--accessibleMemory] | raha <file.rh> --risk [--accessibleMemory] [--risk-debug=nn|heuristic|both]\n";
+        "Usage: raha <file.rh> [--start <name>] [--no-guards] [--strict] [--no-cache] [--accessibleMemory] [--sys-access] [--no-gc | --gc-warn-only] [--collect-data [--data-out=<path>]] | raha <file.rh> --clear-cache | raha <file.rh> --analyze [--accessibleMemory] [--sys-access] | raha <file.rh> --risk [--accessibleMemory] [--sys-access] [--risk-debug=nn|heuristic|both]\n";
     if (argc < 2) {
         std::cerr << usage;
         return 2;
@@ -102,6 +104,12 @@ int main(int argc, char** argv) {
                 return 2;
             }
             accessibleMemory = true;
+        } else if (arg == "--sys-access") {
+            if (sysAccess) {
+                std::cerr << usage;
+                return 2;
+            }
+            sysAccess = true;
         } else if (arg == "--no-gc") {
             if (noGc) {
                 std::cerr << usage;
@@ -189,7 +197,7 @@ int main(int argc, char** argv) {
         return 2;
     }
     if (clearCache && (noGuards || hasStart || strictMode || noCache || analyzeOnly ||
-                       riskOnly || accessibleMemory || noGc || gcWarnOnly)) {
+                       riskOnly || accessibleMemory || sysAccess || noGc || gcWarnOnly)) {
         std::cerr << usage;
         return 2;
     }
@@ -204,21 +212,23 @@ int main(int argc, char** argv) {
     }
     std::unique_ptr<raha::DataCollector> collector;
     int exitCode = 0;
+    int programExitCode = 0;
     try {
         raha::Lexer lexer(source);
         std::vector<raha::Token> tokens = lexer.tokenize();
         raha::Parser parser(std::move(tokens));
         raha::Program program = parser.parseProgram();
+        raha::injectStdlib(program);
         if (analyzeOnly) {
             raha::Analyzer analyzer;
-            analyzer.analyze(program, false, accessibleMemory);
+            analyzer.analyze(program, false, accessibleMemory, sysAccess);
             raha::PreconditionAnalyzer preconditionAnalyzer;
             std::cout << preconditionAnalyzer.analyze(program);
             return 0;
         }
         if (riskOnly) {
             raha::Analyzer analyzer;
-            analyzer.analyze(program, true, accessibleMemory);
+            analyzer.analyze(program, true, accessibleMemory, sysAccess);
             raha::PreconditionAnalyzer preconditionAnalyzer;
             const std::vector<raha::FunctionPreconditions> preconditions =
                 preconditionAnalyzer.collect(program);
@@ -236,6 +246,7 @@ int main(int argc, char** argv) {
         cacheConfig.strict = strictMode;
         cacheConfig.startName = cliStart;
         cacheConfig.accessibleMemory = accessibleMemory;
+        cacheConfig.sysAccess = sysAccess || raha::programRequestsSysAccess(program);
         raha::RiskAnalysisOptions riskOptions;
         riskOptions.warnings = &std::cerr;
         raha::RiskAnalyzer riskAnalyzer;
@@ -259,7 +270,7 @@ int main(int argc, char** argv) {
         }
         if (!cacheHit) {
             raha::Analyzer analyzer;
-            analyzer.analyze(program, true, accessibleMemory);
+            analyzer.analyze(program, true, accessibleMemory, sysAccess);
             if (!cliStart.empty()) {
                 analyzer.validateCliStartTarget(cliStart);
             }
@@ -288,9 +299,11 @@ int main(int argc, char** argv) {
         options.preconditions = &preconditions;
         options.gcEnabled = !noGc;
         options.gcWarnOnly = gcWarnOnly;
+        options.sysAccess = sysAccess;
         options.dataCollector = collector.get();
         raha::Interpreter interpreter(std::cout, options);
         interpreter.run(program, cliStart);
+        programExitCode = interpreter.exitCode();
     } catch (const raha::RahaError& error) {
         std::cerr << path << ": " << raha::formatError(error) << "\n";
         exitCode = 1;
@@ -298,11 +311,12 @@ int main(int argc, char** argv) {
         std::cerr << "Internal interpreter error: " << error.what() << "\n";
         exitCode = 2;
     }
+    if (exitCode == 0) exitCode = programExitCode;
     if (collector) {
         collector->close();
         if (collector->failed()) {
             std::cerr << "Error: " << collector->error() << "\n";
-            if (exitCode == 0) exitCode = 1;
+            exitCode = 1;
         }
     }
     return exitCode;

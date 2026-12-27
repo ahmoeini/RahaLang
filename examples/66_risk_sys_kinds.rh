@@ -1,0 +1,10 @@
+function save(string path) {
+    return write_file(path, "data")
+}
+function run(string command) {
+    return run_command(command)
+}
+print(file_exists("raha_stage13_missing.txt"))
+print(read_file("raha_stage13_missing.txt") == "")
+print(current_time() > 0)
+print(get_env("RAHA_STAGE13_EXAMPLE_MISSING") == "")

@@ -1,9 +1,12 @@
 #include "interpreter.hpp"
 
 #include "diagnostic.hpp"
+#include "platform.hpp"
+#include "risk.hpp"
+#include "stdlib.hpp"
 
-#include <array>
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <climits>
 #include <cmath>
@@ -15,6 +18,13 @@
 namespace raha {
 
 namespace {
+
+// Control-flow signal raised by sys_exit.  It unwinds through ordinary C++
+// cleanup (cells, environment guards, output buffers) without being reported
+// as a runtime failure.
+struct SysExitSignal {
+    int code = 0;
+};
 
 bool isNumeric(const Value& v) { return v.isInt() || v.isUInt() || v.isFloat(); }
 
@@ -121,7 +131,8 @@ Interpreter::Interpreter(std::ostream& out, InterpreterOptions options)
       recovery_(options.strict, options.warnings, std::move(options.sourcePath)),
       cachedPreconditions_(options.preconditions), gcEnabled_(options.gcEnabled),
       gcWarnOnly_(options.gcWarnOnly), warnings_(options.warnings),
-      dataCollector_(options.dataCollector) {
+      dataCollector_(options.dataCollector), sysAccessCli_(options.sysAccess),
+      sysAccessEnabled_(options.sysAccess) {
     outBuffer_.reserve(kOutputFlushThreshold + 1024);
     recovery_.setRecoverObserver([this](const std::string& reason) {
         if (dataCollector_ != nullptr) dataCollector_->noteRecovery(reason);
@@ -253,6 +264,9 @@ auto Interpreter::withDataPoint(RiskPointKind kind, int line, int col, Fn&& fn)
             dataCollector_->completePoint();
             return result;
         }
+    } catch (const SysExitSignal&) {
+        flushOutput();
+        throw;
     } catch (const RahaError& error) {
         flushOutput();
         dataCollector_->failPoint(error);
@@ -400,6 +414,29 @@ void Interpreter::cleanupLeaks() {
     }
 }
 
+void Interpreter::closeOpenFileHandles() {
+    for (const auto& entry : fileHandles_) {
+        platform::sysClose(entry.first);
+    }
+    fileHandles_.clear();
+}
+
+[[noreturn]] void Interpreter::sysGuardFail(const std::string& operation,
+                                            const std::string& reason, int line,
+                                            int col) const {
+    flushOutput();
+    std::string where = "at top level";
+    if (!functionStack_.empty()) {
+        where = "in function '" + functionStack_.back() + "'";
+    }
+    throw RahaError(ErrorPhase::Guard, line, col,
+                    operation + " guard failed " + where + ": " + reason);
+}
+
+void Interpreter::noteEffect(const std::string& effect) {
+    if (dataCollector_ != nullptr) dataCollector_->recordEffect(effect);
+}
+
 std::string Interpreter::effectiveStartName(const Program& program,
                                             const std::string& cliStart) {
     if (!cliStart.empty()) return cliStart;
@@ -544,6 +581,9 @@ Interpreter::Cell& Interpreter::derefCell(const Value& pointerValue, int line, i
 }
 
 void Interpreter::run(const Program& program, const std::string& cliStart) {
+    closeOpenFileHandles();
+    fileHandles_.clear();
+    processHandles_.clear();
     cells_.clear();
     freeCells_.clear();
     reservations_.clear();
@@ -552,6 +592,9 @@ void Interpreter::run(const Program& program, const std::string& cliStart) {
     preconditions_.clear();
     functionStack_.clear();
     callDepth_ = 0;
+    inTrustedStdlib_ = false;
+    exitCode_ = 0;
+    sysAccessEnabled_ = sysAccessCli_ || programRequestsSysAccess(program);
     if (dataCollector_ != nullptr) dataCollector_->beginRun();
     if (cachedPreconditions_ != nullptr) {
         for (const auto& report : *cachedPreconditions_) {
@@ -570,12 +613,24 @@ void Interpreter::run(const Program& program, const std::string& cliStart) {
         } else {
             runWithEntryPoint(program, activeStartName_);
         }
+    } catch (const SysExitSignal& signal) {
+        flushOutput();
+        cleanupLeaks();
+        if (dataCollector_ != nullptr) dataCollector_->beginRun();
+        closeOpenFileHandles();
+        processHandles_.clear();
+        exitCode_ = signal.code;
+        return;
     } catch (...) {
         flushOutput();
+        closeOpenFileHandles();
+        processHandles_.clear();
         throw;
     }
     flushOutput();
     cleanupLeaks();
+    closeOpenFileHandles();
+    processHandles_.clear();
 }
 
 void Interpreter::registerFunction(FuncDeclStmt& stmt,
@@ -587,6 +642,7 @@ void Interpreter::registerFunction(FuncDeclStmt& stmt,
     def->name = stmt.name;
     def->params = stmt.params;
     def->body = stmt.body.get();
+    def->trustedStdlib = stmt.trustedStdlib;
     def->closure = env;
     env->symbols[stmt.name] = Symbol::makeFunction(std::move(def));
 }
@@ -1208,7 +1264,7 @@ Interpreter::CallResult Interpreter::callUserFunction(const FunctionDef& def,
         pointerStatuses[param.name] = pointerStatus(bound);
     }
 
-    if (guardsEnabled_) {
+    if (guardsEnabled_ && !def.trustedStdlib) {
         auto preconditionIt = preconditions_.find(def.name);
         if (preconditionIt != preconditions_.end()) {
             guardChecker_.checkEntry(preconditionIt->second, argumentValues, pointerStatuses,
@@ -1236,6 +1292,15 @@ Interpreter::CallResult Interpreter::callUserFunction(const FunctionDef& def,
         }
         ~FunctionNameGuard() { stack.pop_back(); }
     } functionNameGuard{functionStack_, def.name};
+
+    struct TrustedGuard {
+        bool& flag;
+        bool previous;
+        TrustedGuard(bool& target, bool trusted) : flag(target), previous(target) {
+            if (trusted) flag = true;
+        }
+        ~TrustedGuard() { flag = previous; }
+    } trustedGuard{inTrustedStdlib_, def.trustedStdlib};
 
     return executeCompiledFunction(def, callEnv);
 }
@@ -1617,8 +1682,8 @@ Interpreter::Flow Interpreter::executeStmt(Stmt& stmt,
 
     if (auto* s = dynamic_cast<ExprStmt*>(&stmt)) {
         if (auto* call = dynamic_cast<CallExpr*>(s->expr.get())) {
-            withDataPoint(RiskPointKind::Call, call->line, call->col,
-                          [&]() { invokeCall(*call, env); });
+            const RiskPointKind kind = callRiskKind(*call, env);
+            withDataPoint(kind, call->line, call->col, [&]() { invokeCall(*call, env); });
         } else {
             eval(*s->expr, env);
         }
@@ -1774,6 +1839,18 @@ void Interpreter::assignPlain(const std::shared_ptr<Environment>& env, const std
     assignCell(cellForSymbol(*sym, line, col), value, line, col);
 }
 
+RiskPointKind Interpreter::callRiskKind(const CallExpr& expr,
+                                        const std::shared_ptr<Environment>& env) const {
+    Symbol* sym = env->find(expr.callee);
+    const bool userDefined = sym != nullptr && sym->kind == Symbol::Kind::Function &&
+                             !sym->func->trustedStdlib;
+    if (!inTrustedStdlib_ && userDefined) return RiskPointKind::Call;
+    RiskPointKind kind = RiskPointKind::Call;
+    if (riskKindForBuiltinCallee(expr.callee, kind)) return kind;
+    if (riskKindForStdlibCallee(expr.callee, kind)) return kind;
+    return RiskPointKind::Call;
+}
+
 Value Interpreter::addValues(const Value& a, const Value& b, int line, int col) const {
     if (a.isPtr() || b.isPtr()) {
         fail(line, col, "operator '+' is not allowed on pointer values");
@@ -1817,6 +1894,314 @@ Value Interpreter::addValues(const Value& a, const Value& b, int line, int col) 
     return Value(out);
 }
 
+Interpreter::CallResult Interpreter::invokeSysBuiltin(
+    CallExpr& expr, const std::shared_ptr<Environment>& env) {
+    const std::string& callee = expr.callee;
+    auto ensureArgs = [&](size_t count) {
+        if (expr.args.size() != count) {
+            fail(expr.line, expr.col,
+                 "built-in " + callee + " expects " + std::to_string(count) +
+                     (count == 1 ? " argument, but got " : " arguments, but got ") +
+                     std::to_string(expr.args.size()));
+        }
+    };
+    auto stringArg = [&](size_t index) -> std::string {
+        Value v = eval(*expr.args[index], env);
+        if (!v.isString()) {
+            fail(expr.line, expr.col,
+                 "built-in " + callee + " expects a string argument (got: " +
+                     std::string(valueTypeName(v)) + ")");
+        }
+        return v.asString();
+    };
+    auto intArg = [&](size_t index) -> Value {
+        Value v = eval(*expr.args[index], env);
+        if (!v.isInteger()) {
+            fail(expr.line, expr.col,
+                 "built-in " + callee + " expects an int argument (got: " +
+                     std::string(valueTypeName(v)) + ")");
+        }
+        return v;
+    };
+    auto handleFrom = [](const Value& v) -> long long {
+        if (v.isInt()) return v.asInt();
+        if (v.asUInt() > static_cast<unsigned long long>(LLONG_MAX)) return -1;
+        return static_cast<long long>(v.asUInt());
+    };
+    auto invalid = [&](const std::string& reason) {
+        if (guardsEnabled_) sysGuardFail(callee, reason, expr.line, expr.col);
+    };
+    auto isSafeOsText = [](const std::string& text) {
+        return !text.empty() && platform::isValidOsText(text);
+    };
+
+    if (callee == "sys_open") {
+        ensureArgs(2);
+        std::string path = stringArg(0);
+        std::string mode = stringArg(1);
+        if (!isSafeOsText(path)) {
+            invalid("invalid path (empty or not valid UTF-8 / contains NUL)");
+            return CallResult{true, Value(-1LL)};
+        }
+        if (mode != "r" && mode != "w" && mode != "a") {
+            invalid("invalid mode '" + mode + "' (expected 'r', 'w', or 'a')");
+            return CallResult{true, Value(-1LL)};
+        }
+        platform::SysResult result = platform::sysOpen(path, mode);
+        if (!result.ok()) {
+            if (result.status == platform::SystemStatus::InvalidArgument) {
+                invalid("invalid path or mode");
+            }
+            return CallResult{true, Value(-1LL)};
+        }
+        fileHandles_[result.value] = path;
+        noteEffect("file_open:" + path);
+        return CallResult{true, Value(result.value)};
+    }
+    if (callee == "sys_read") {
+        ensureArgs(2);
+        Value handleValue = intArg(0);
+        Value sizeValue = intArg(1);
+        long long handle = handleFrom(handleValue);
+        if (handle < 0 || fileHandles_.find(handle) == fileHandles_.end()) {
+            invalid("invalid or unknown file handle " + std::to_string(handle));
+            return CallResult{true, Value(std::string{})};
+        }
+        bool badSize = false;
+        unsigned long long size = 0;
+        if (sizeValue.isInt()) {
+            long long s = sizeValue.asInt();
+            if (s < 0 || static_cast<unsigned long long>(s) > platform::kMaxReadSize) {
+                badSize = true;
+            } else {
+                size = static_cast<unsigned long long>(s);
+            }
+        } else if (sizeValue.asUInt() > platform::kMaxReadSize) {
+            badSize = true;
+        } else {
+            size = sizeValue.asUInt();
+        }
+        if (badSize) {
+            invalid("read size must be between 0 and " +
+                    std::to_string(platform::kMaxReadSize) + " bytes");
+            return CallResult{true, Value(std::string{})};
+        }
+        platform::TextResult result = platform::sysRead(handle, size);
+        if (!result.ok()) {
+            if (result.status == platform::SystemStatus::InvalidHandle) {
+                invalid("invalid or unknown file handle " + std::to_string(handle));
+            }
+            return CallResult{true, Value(std::string{})};
+        }
+        return CallResult{true, Value(result.value)};
+    }
+    if (callee == "sys_write") {
+        ensureArgs(2);
+        Value handleValue = intArg(0);
+        std::string data = stringArg(1);
+        long long handle = handleFrom(handleValue);
+        auto handleIt = handle < 0 ? fileHandles_.end() : fileHandles_.find(handle);
+        if (handle < 0 || handleIt == fileHandles_.end()) {
+            invalid("invalid or unknown file handle " + std::to_string(handle));
+            return CallResult{true, Value(-1LL)};
+        }
+        platform::SysResult result = platform::sysWrite(handle, data);
+        if (!result.ok()) {
+            if (result.status == platform::SystemStatus::InvalidHandle) {
+                invalid("invalid or unknown file handle " + std::to_string(handle));
+            }
+            return CallResult{true, Value(-1LL)};
+        }
+        noteEffect("file_write:" + handleIt->second);
+        return CallResult{true, Value(result.value)};
+    }
+    if (callee == "sys_close") {
+        ensureArgs(1);
+        Value handleValue = intArg(0);
+        long long handle = handleFrom(handleValue);
+        if (handle < 0 || fileHandles_.find(handle) == fileHandles_.end()) {
+            invalid("invalid or unknown file handle " + std::to_string(handle));
+            return CallResult{true, Value(-1LL)};
+        }
+        platform::SysResult result = platform::sysClose(handle);
+        fileHandles_.erase(handle);
+        if (!result.ok()) {
+            if (result.status == platform::SystemStatus::InvalidHandle) {
+                invalid("invalid or unknown file handle " + std::to_string(handle));
+            }
+            return CallResult{true, Value(-1LL)};
+        }
+        return CallResult{true, Value(0LL)};
+    }
+    if (callee == "sys_file_exists") {
+        ensureArgs(1);
+        std::string path = stringArg(0);
+        if (!isSafeOsText(path)) {
+            invalid("invalid path (empty or not valid UTF-8 / contains NUL)");
+            return CallResult{true, Value(false)};
+        }
+        platform::SysResult result = platform::sysFileExists(path);
+        if (!result.ok()) {
+            if (result.status == platform::SystemStatus::InvalidArgument) {
+                invalid("invalid path");
+            }
+            return CallResult{true, Value(false)};
+        }
+        return CallResult{true, Value(result.value != 0)};
+    }
+    if (callee == "sys_file_size") {
+        ensureArgs(1);
+        std::string path = stringArg(0);
+        if (!isSafeOsText(path)) {
+            invalid("invalid path (empty or not valid UTF-8 / contains NUL)");
+            return CallResult{true, Value(-1LL)};
+        }
+        platform::SysResult result = platform::sysFileSize(path);
+        if (!result.ok()) {
+            if (result.status == platform::SystemStatus::InvalidArgument) {
+                invalid("invalid path");
+            }
+            return CallResult{true, Value(-1LL)};
+        }
+        return CallResult{true, Value(result.value)};
+    }
+    if (callee == "sys_exec" || callee == "sys_spawn") {
+        ensureArgs(1);
+        std::string command = stringArg(0);
+        if (!isSafeOsText(command)) {
+            invalid("invalid command (empty or not valid UTF-8 / contains NUL)");
+            return CallResult{true, Value(-1LL)};
+        }
+        std::string dangerReason;
+        if (isDangerousCommand(command, dangerReason)) {
+            if (guardsEnabled_) {
+                sysGuardFail(callee, "dangerous command detected (" + dangerReason + ")",
+                             expr.line, expr.col);
+            }
+            return CallResult{true, Value(-1LL)};
+        }
+        platform::SysResult result =
+            callee == "sys_exec" ? platform::sysExec(command) : platform::sysSpawn(command);
+        if (!result.ok()) {
+            if (result.status == platform::SystemStatus::InvalidArgument) {
+                invalid("invalid command");
+            }
+            return CallResult{true, Value(-1LL)};
+        }
+        if (callee == "sys_spawn") processHandles_.insert(result.value);
+        noteEffect("process_exec:" + command);
+        return CallResult{true, Value(result.value)};
+    }
+    if (callee == "sys_wait") {
+        ensureArgs(1);
+        Value handleValue = intArg(0);
+        long long handle = handleFrom(handleValue);
+        if (handle < 0 || processHandles_.find(handle) == processHandles_.end()) {
+            invalid("invalid or unknown process handle " + std::to_string(handle));
+            return CallResult{true, Value(-1LL)};
+        }
+        platform::SysResult result = platform::sysWait(handle);
+        processHandles_.erase(handle);
+        if (!result.ok()) {
+            if (result.status == platform::SystemStatus::InvalidHandle) {
+                invalid("invalid or unknown process handle " + std::to_string(handle));
+            }
+            return CallResult{true, Value(-1LL)};
+        }
+        return CallResult{true, Value(result.value)};
+    }
+    if (callee == "sys_time") {
+        ensureArgs(0);
+        platform::SysResult result = platform::sysTime();
+        if (!result.ok()) return CallResult{true, Value(-1LL)};
+        return CallResult{true, Value(result.value)};
+    }
+    if (callee == "sys_sleep") {
+        ensureArgs(1);
+        Value msValue = intArg(0);
+        bool bad = false;
+        long long ms = 0;
+        if (msValue.isInt()) {
+            ms = msValue.asInt();
+            if (ms < 0 || ms > 2147483647LL) bad = true;
+        } else if (msValue.asUInt() > 2147483647ULL) {
+            bad = true;
+        } else {
+            ms = static_cast<long long>(msValue.asUInt());
+        }
+        if (bad) {
+            invalid("sleep duration must be between 0 and 2147483647 milliseconds");
+            return CallResult{true, Value(-1LL)};
+        }
+        platform::SysResult result = platform::sysSleep(ms);
+        if (!result.ok()) {
+            if (result.status == platform::SystemStatus::InvalidArgument) {
+                invalid("invalid sleep duration");
+            }
+            return CallResult{true, Value(-1LL)};
+        }
+        return CallResult{true, Value(0LL)};
+    }
+    if (callee == "sys_get_env") {
+        ensureArgs(1);
+        std::string name = stringArg(0);
+        if (name.empty() || !platform::isValidOsText(name) ||
+            name.find('=') != std::string::npos) {
+            invalid("invalid environment variable name");
+            return CallResult{true, Value(std::string{})};
+        }
+        platform::TextResult result = platform::sysGetEnv(name);
+        if (!result.ok()) {
+            if (result.status == platform::SystemStatus::InvalidArgument) {
+                invalid("invalid environment variable name");
+            }
+            return CallResult{true, Value(std::string{})};
+        }
+        return CallResult{true, Value(result.value)};
+    }
+    if (callee == "sys_set_env") {
+        ensureArgs(2);
+        std::string name = stringArg(0);
+        std::string value = stringArg(1);
+        if (name.empty() || !platform::isValidOsText(name) ||
+            name.find('=') != std::string::npos) {
+            invalid("invalid environment variable name");
+            return CallResult{true, Value(-1LL)};
+        }
+        if (!platform::isValidOsText(value)) {
+            invalid("invalid environment variable value (not valid UTF-8 / contains NUL)");
+            return CallResult{true, Value(-1LL)};
+        }
+        platform::SysResult result = platform::sysSetEnv(name, value);
+        if (!result.ok()) {
+            if (result.status == platform::SystemStatus::InvalidArgument) {
+                invalid("invalid environment variable name or value");
+            }
+            return CallResult{true, Value(-1LL)};
+        }
+        return CallResult{true, Value(0LL)};
+    }
+    if (callee == "sys_exit") {
+        ensureArgs(1);
+        Value codeValue = intArg(0);
+        long long code = 0;
+        if (codeValue.isInt()) {
+            code = codeValue.asInt();
+        } else if (codeValue.asUInt() > static_cast<unsigned long long>(INT_MAX)) {
+            invalid("exit code is outside the int range");
+            return CallResult{false, Value()};
+        } else {
+            code = static_cast<long long>(codeValue.asUInt());
+        }
+        if (code < INT_MIN || code > INT_MAX) {
+            invalid("exit code is outside the int range");
+            return CallResult{false, Value()};
+        }
+        throw SysExitSignal{static_cast<int>(code)};
+    }
+    fail(expr.line, expr.col, "unknown built-in '" + callee + "'");
+}
+
 Interpreter::CallResult Interpreter::invokeCall(CallExpr& expr,
                                                 const std::shared_ptr<Environment>& env) {
     if (expr.callee == "alloc") {
@@ -1851,11 +2236,13 @@ Interpreter::CallResult Interpreter::invokeCall(CallExpr& expr,
         appendOutput("\n");
         return CallResult{true, Value(0LL)};
     }
+
     Symbol* sym = env->find(expr.callee);
     const bool userFunction =
         sym != nullptr && sym->kind == Symbol::Kind::Function && !sym->func->trustedStdlib;
+    const bool forceBuiltin = inTrustedStdlib_;
 
-    if (expr.callee == "len" && !userFunction) {
+    if (expr.callee == "len" && (forceBuiltin || !userFunction)) {
         if (expr.args.size() != 1) {
             fail(expr.line, expr.col, "built-in len expects 1 argument, but got " +
                                           std::to_string(expr.args.size()));
@@ -1870,6 +2257,20 @@ Interpreter::CallResult Interpreter::invokeCall(CallExpr& expr,
         }
         fail(expr.line, expr.col, "built-in len is only allowed on arrays or strings (got: " +
                                       std::string(valueTypeName(v)) + ")");
+    }
+
+    static const std::set<std::string> kSysBuiltins = {
+        "sys_open", "sys_read", "sys_write", "sys_close", "sys_file_exists",
+        "sys_file_size", "sys_exec", "sys_spawn", "sys_wait", "sys_time",
+        "sys_sleep", "sys_get_env", "sys_set_env", "sys_exit"};
+    if (kSysBuiltins.find(expr.callee) != kSysBuiltins.end() &&
+        (forceBuiltin || !userFunction)) {
+        if (!forceBuiltin && !sysAccessEnabled_) {
+            fail(expr.line, expr.col,
+                 "direct access to built-in '" + expr.callee +
+                     "' requires sysAccess = true or --sys-access");
+        }
+        return invokeSysBuiltin(expr, env);
     }
 
     if (!sym) {
@@ -1930,7 +2331,7 @@ Value Interpreter::eval(Expr& expr, const std::shared_ptr<Environment>& env) {
     }
     if (auto* e = dynamic_cast<IndexExpr*>(&expr)) return evalIndex(*e, env);
     if (auto* e = dynamic_cast<CallExpr*>(&expr)) {
-        return withDataPoint(RiskPointKind::Call, e->line, e->col, [&]() -> Value {
+        return withDataPoint(callRiskKind(*e, env), e->line, e->col, [&]() -> Value {
             CallResult r = invokeCall(*e, env);
             if (!r.hasValue) {
                 return recovery_.missingReturnValue(e->callee, e->line, e->col);

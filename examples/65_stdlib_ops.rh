@@ -1,0 +1,7 @@
+print(current_time() > 0)
+print(sleep(1))
+print(get_env("RAHA_STAGE13_EXAMPLE_MISSING") == "")
+print(set_env("RAHA_STAGE13_EXAMPLE_VAR", "ok"))
+print(get_env("RAHA_STAGE13_EXAMPLE_VAR"))
+print(file_exists("raha_stage13_missing_example.txt"))
+print(read_file("raha_stage13_missing_example.txt") == "")
