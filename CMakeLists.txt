@@ -91,6 +91,7 @@ add_executable(raha_tests
     tests/test_interpreter.cpp
     tests/test_memory.cpp
     tests/test_examples.cpp
+    tests/test_stage13.cpp
 )
 target_link_libraries(raha_tests PRIVATE raha_core)
 target_include_directories(raha_tests PRIVATE tests)
@@ -114,6 +115,13 @@ add_test(NAME raha_data_cli
         -DEXAMPLES_DIR=${CMAKE_CURRENT_SOURCE_DIR}/examples
         -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/data_cli_test
         -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_data_cli.cmake
+)
+add_test(NAME raha_stage13_cli
+    COMMAND ${CMAKE_COMMAND}
+        -DRAHA_BIN=$<TARGET_FILE:raha>
+        -DEXAMPLES_DIR=${CMAKE_CURRENT_SOURCE_DIR}/examples
+        -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/stage13_cli_test
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_stage13_cli.cmake
 )
 add_test(NAME raha_platform_separation
     COMMAND ${CMAKE_COMMAND}
