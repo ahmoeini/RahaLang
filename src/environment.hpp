@@ -17,6 +17,7 @@ struct FunctionDef {
     std::string name;
     std::vector<Param> params;
     const Block* body = nullptr;
+    bool trustedStdlib = false;
     std::shared_ptr<Environment> closure;
 };
 

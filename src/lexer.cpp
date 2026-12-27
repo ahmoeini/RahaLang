@@ -10,6 +10,7 @@ const char* tokenKindName(TokenKind kind) {
     switch (kind) {
         case TokenKind::IntLit: return "INT";
         case TokenKind::FloatLit: return "FLOAT";
+        case TokenKind::StringLit: return "STRING";
         case TokenKind::Ident: return "IDENT";
         case TokenKind::KwIf: return "if";
         case TokenKind::KwElse: return "else";
@@ -39,7 +40,10 @@ const char* tokenKindName(TokenKind kind) {
         case TokenKind::KwHandle: return "Handle";
         case TokenKind::KwAccessibleMemory: return "accessibleMemory";
         case TokenKind::KwAutofree: return "autofree";
+        case TokenKind::KwString: return "string";
+        case TokenKind::KwSysAccess: return "sysAccess";
         case TokenKind::Plus: return "+";
+        case TokenKind::PlusEq: return "+=";
         case TokenKind::Minus: return "-";
         case TokenKind::Star: return "*";
         case TokenKind::Slash: return "/";
@@ -86,6 +90,7 @@ bool isIdentPart(char c) { return isIdentStart(c) || isDigit(c); }
 bool isContinuationOp(TokenKind kind) {
     switch (kind) {
         case TokenKind::Plus:
+        case TokenKind::PlusEq:
         case TokenKind::Minus:
         case TokenKind::Star:
         case TokenKind::Slash:
@@ -133,6 +138,8 @@ bool lookupWord(const std::string& word, TokenKind& kind, std::string& err) {
     if (word == "Handle") { kind = TokenKind::KwHandle; return true; }
     if (word == "accessibleMemory") { kind = TokenKind::KwAccessibleMemory; return true; }
     if (word == "autofree") { kind = TokenKind::KwAutofree; return true; }
+    if (word == "string") { kind = TokenKind::KwString; return true; }
+    if (word == "sysAccess") { kind = TokenKind::KwSysAccess; return true; }
 
     if (word == "struct") { err = "struct is not supported in this stage"; return true; }
     if (word == "enum") {
@@ -141,10 +148,6 @@ bool lookupWord(const std::string& word, TokenKind& kind, std::string& err) {
     }
     if (word == "char") {
         err = "char type is not supported in this version (planned for a later version)";
-        return true;
-    }
-    if (word == "string") {
-        err = "string type is not supported in this version (planned for a later version)";
         return true;
     }
     if (word == "startFrom") {
@@ -374,8 +377,67 @@ std::vector<Token> Lexer::tokenize() {
         if (c == '<' && peek(1) == '=') { pushSimple(TokenKind::Le, 2, sl, sc); continue; }
         if (c == '>' && peek(1) == '=') { pushSimple(TokenKind::Ge, 2, sl, sc); continue; }
         if (c == '.' && peek(1) == '.') { pushSimple(TokenKind::DotDot, 2, sl, sc); continue; }
+        if (c == '+' && peek(1) == '=') { pushSimple(TokenKind::PlusEq, 2, sl, sc); continue; }
         if (c == '-' && peek(1) == '>') {
             fail(sl, sc, "pointer operator '->' is not supported in this stage");
+        }
+
+        if (c == '"') {
+            advanceRaw();
+            std::string value;
+            bool closed = false;
+            while (!atEnd()) {
+                char ch = cur();
+                if (ch == '"') {
+                    advanceRaw();
+                    closed = true;
+                    break;
+                }
+                if (ch == '\n' || ch == '\r') {
+                    fail(sl, sc, "unclosed string literal");
+                }
+                if (ch == '\\') {
+                    advanceRaw();
+                    if (atEnd()) fail(sl, sc, "unclosed string literal");
+                    char esc = cur();
+                    advanceRaw();
+                    switch (esc) {
+                        case 'n': value.push_back('\n'); break;
+                        case 'r': value.push_back('\r'); break;
+                        case 't': value.push_back('\t'); break;
+                        case '0': value.push_back('\0'); break;
+                        case '\\': value.push_back('\\'); break;
+                        case '"': value.push_back('"'); break;
+                        case '\'': value.push_back('\''); break;
+                        case 'x': {
+                            auto hexVal = [](char h) -> int {
+                                if (h >= '0' && h <= '9') return h - '0';
+                                if (h >= 'a' && h <= 'f') return h - 'a' + 10;
+                                if (h >= 'A' && h <= 'F') return h - 'A' + 10;
+                                return -1;
+                            };
+                            int hi = hexVal(cur());
+                            int lo = hexVal(peek(1));
+                            if (hi < 0 || lo < 0) {
+                                fail(sl, sc, "invalid \\x escape in string literal (expected two hex digits)");
+                            }
+                            advanceRaw();
+                            advanceRaw();
+                            value.push_back(static_cast<char>((hi << 4) | lo));
+                            break;
+                        }
+                        default:
+                            fail(sl, sc, std::string("unsupported escape sequence '\\") + esc +
+                                              "' in string literal");
+                    }
+                    continue;
+                }
+                value.push_back(ch);
+                advanceRaw();
+            }
+            if (!closed) fail(sl, sc, "unclosed string literal");
+            makeToken(out, TokenKind::StringLit, value, sl, sc);
+            continue;
         }
 
         switch (c) {
@@ -403,8 +465,6 @@ std::vector<Token> Lexer::tokenize() {
                 fail(sl, sc, "operator '|' is not supported in this stage; use or for logical or");
             case '!':
                 fail(sl, sc, "operator '!' is not supported in this stage; use not for negation");
-            case '"':
-                fail(sl, sc, "string type is not supported in this version (planned for a later version)");
             case '\'':
                 fail(sl, sc, "char type is not supported in this version (planned for a later version)");
             case '#':

@@ -170,27 +170,26 @@ TEST_CASE(analyzer_first_class_functions_rejected) {
 
 TEST_CASE(analyzer_builtin_names_reserved) {
     EXPECT_ERROR("print = 1\n", ErrorPhase::Analyze, 1, "reserved");
-    EXPECT_ERROR("len = 1\n", ErrorPhase::Analyze, 1, "reserved");
     EXPECT_ERROR("print := 1\n", ErrorPhase::Analyze, 1, "reserved");
-    EXPECT_ERROR("int len = 1\n", ErrorPhase::Analyze, 1, "reserved");
     EXPECT_ERROR("function print() {\n    return 1\n}\n", ErrorPhase::Analyze, 1, "reserved");
-    EXPECT_ERROR("function len() {\n    return 1\n}\n", ErrorPhase::Analyze, 1, "reserved");
     EXPECT_ERROR("function f(print) {\n    return 1\n}\n", ErrorPhase::Analyze, 1, "reserved");
-    EXPECT_ERROR("for len = 0; len < 1; len = len + 1 {\n    print(len)\n}\n",
-                 ErrorPhase::Analyze, 1, "reserved");
     EXPECT_ERROR("for print in 0..2 {\n    print(print)\n}\n", ErrorPhase::Analyze, 1,
                  "reserved");
-    EXPECT_ERROR("for len of [1, 2] {\n    print(len)\n}\n", ErrorPhase::Analyze, 1,
-                 "reserved");
+    // Stage 13: public `len` yields to user definitions for backward compatibility.
+    EXPECT_OK("len = 3\nprint(len)\n");
+    EXPECT_OK("int len = 3\nprint(len)\n");
+    EXPECT_OK("function len(x) {\n    return x\n}\nprint(len(1))\n");
+    EXPECT_OK("for len = 0; len < 1; len = len + 1 {\n    print(len)\n}\n");
+    EXPECT_OK("for len of [1, 2] {\n    print(len)\n}\n");
 }
 
 TEST_CASE(analyzer_builtin_calls) {
     EXPECT_OK("print()\nprint(1, 2.5, true, [1, 2])\nlen([1, 2])\n");
     EXPECT_ERROR("len()\n", ErrorPhase::Analyze, 1, "len");
     EXPECT_ERROR("len([1], [2])\n", ErrorPhase::Analyze, 1, "len");
-    EXPECT_ERROR("len(5)\n", ErrorPhase::Analyze, 1, "only allowed on arrays");
-    EXPECT_ERROR("len(true)\n", ErrorPhase::Analyze, 1, "only allowed on arrays");
-    EXPECT_ERROR("x = 1.5\nlen(x)\n", ErrorPhase::Analyze, 2, "only allowed on arrays");
+    EXPECT_ERROR("len(5)\n", ErrorPhase::Analyze, 1, "only allowed on arrays or strings");
+    EXPECT_ERROR("len(true)\n", ErrorPhase::Analyze, 1, "only allowed on arrays or strings");
+    EXPECT_ERROR("x = 1.5\nlen(x)\n", ErrorPhase::Analyze, 2, "only allowed on arrays or strings");
 }
 
 TEST_CASE(analyzer_condition_rules) {
@@ -238,9 +237,9 @@ TEST_CASE(analyzer_index_checks) {
     EXPECT_ERROR("x = 5\nprint(x[0])\n", ErrorPhase::Analyze, 2, "only allowed on arrays");
     EXPECT_ERROR("print(true[0])\n", ErrorPhase::Analyze, 1, "only allowed on arrays");
     EXPECT_ERROR("arr = [1, 2]\nprint(arr[1.5])\n", ErrorPhase::Analyze, 2,
-                 "array index must be int");
+                 "array or string index must be int");
     EXPECT_ERROR("arr = [1, 2]\nprint(arr[true])\n", ErrorPhase::Analyze, 2,
-                 "array index must be int");
+                 "array or string index must be int");
     EXPECT_ERROR("arr = [1, 2]\nx = arr[0] + true\n", ErrorPhase::Analyze, 2, "numeric");
 }
 

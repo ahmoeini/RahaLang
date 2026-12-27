@@ -48,6 +48,31 @@ std::string exprText(const Expr& expr) {
     if (auto* e = dynamic_cast<const BoolLitExpr*>(&expr)) {
         return e->value ? "true" : "false";
     }
+    if (auto* e = dynamic_cast<const StringLitExpr*>(&expr)) {
+        std::string s = "\"";
+        static const char* hex = "0123456789abcdef";
+        for (unsigned char c : e->value) {
+            switch (c) {
+                case '\\': s += "\\\\"; break;
+                case '"': s += "\\\""; break;
+                case '\n': s += "\\n"; break;
+                case '\r': s += "\\r"; break;
+                case '\t': s += "\\t"; break;
+                case '\0': s += "\\0"; break;
+                default:
+                    if (c < 0x20 || c >= 0x7f) {
+                        s += "\\x";
+                        s.push_back(hex[(c >> 4) & 0x0f]);
+                        s.push_back(hex[c & 0x0f]);
+                    } else {
+                        s.push_back(static_cast<char>(c));
+                    }
+                    break;
+            }
+        }
+        s += "\"";
+        return s;
+    }
     if (auto* e = dynamic_cast<const VarExpr*>(&expr)) {
         return e->name;
     }
@@ -149,6 +174,7 @@ bool isPureEntryExpr(const Expr& expr, const std::set<std::string>& active) {
     if (dynamic_cast<const IntLitExpr*>(&expr) != nullptr) return true;
     if (dynamic_cast<const FloatLitExpr*>(&expr) != nullptr) return true;
     if (dynamic_cast<const BoolLitExpr*>(&expr) != nullptr) return true;
+    if (dynamic_cast<const StringLitExpr*>(&expr) != nullptr) return true;
     if (auto* e = dynamic_cast<const VarExpr*>(&expr)) {
         return active.count(e->name) != 0;
     }
@@ -466,6 +492,7 @@ std::vector<FunctionPreconditions> PreconditionAnalyzer::collect(const Program& 
     std::vector<FunctionPreconditions> reports;
     for (const auto& stmt : program.statements) {
         if (auto* fn = dynamic_cast<const FuncDeclStmt*>(stmt.get())) {
+            if (fn->trustedStdlib) continue;
             FunctionCollector collector(*fn);
             reports.push_back(collector.run());
         }

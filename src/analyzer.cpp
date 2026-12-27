@@ -23,6 +23,7 @@ bool isDeclaredCompatible(DeclaredTypeKind declared, const StaticType& rhs) {
         case DeclaredTypeKind::Array: return rhs.kind == StaticTypeKind::Array;
         case DeclaredTypeKind::Ptr: return rhs.kind == StaticTypeKind::Ptr;
         case DeclaredTypeKind::Handle: return rhs.kind == StaticTypeKind::Handle;
+        case DeclaredTypeKind::String: return rhs.kind == StaticTypeKind::String;
     }
     return false;
 }
@@ -37,15 +38,19 @@ bool isRecoverableNumericMismatch(DeclaredTypeKind declared, const StaticType& r
         case DeclaredTypeKind::Bool:
         case DeclaredTypeKind::Array:
         case DeclaredTypeKind::Ptr:
-        case DeclaredTypeKind::Handle: return false;
+        case DeclaredTypeKind::Handle:
+        case DeclaredTypeKind::String: return false;
     }
     return false;
 }
 }
 
-void Analyzer::analyze(const Program& program, bool deferRecoverable, bool accessibleMemoryCli) {
+void Analyzer::analyze(const Program& program, bool deferRecoverable, bool accessibleMemoryCli,
+                       bool sysAccessCli) {
     deferRecoverable_ = deferRecoverable;
     accessibleMemoryCli_ = accessibleMemoryCli;
+    sysAccessCli_ = sysAccessCli;
+    currentTrustedStdlib_ = false;
     scopes_.clear();
     inFunction_ = false;
     returnTypes_.clear();
@@ -67,6 +72,19 @@ void Analyzer::analyze(const Program& program, bool deferRecoverable, bool acces
         sourceValue = decl->value;
     }
     accessibleMemory_ = accessibleMemoryCli_ ? true : (sourceDeclSeen ? sourceValue : false);
+
+    bool sysDeclSeen = false;
+    bool sysSourceValue = false;
+    for (const auto& stmt : program.statements) {
+        auto* decl = dynamic_cast<const SysAccessDecl*>(stmt.get());
+        if (decl == nullptr) continue;
+        if (sysDeclSeen) {
+            error(decl->line, decl->col, "duplicate sysAccess declaration");
+        }
+        sysDeclSeen = true;
+        sysSourceValue = decl->value;
+    }
+    sysAccess_ = sysAccessCli_ ? true : (sysDeclSeen ? sysSourceValue : false);
 
     Scope top;
     top.kind = ScopeKind::TopLevel;
@@ -140,7 +158,7 @@ Analyzer::Symbol* Analyzer::lookupLocal(const std::string& name) {
 }
 
 void Analyzer::checkBuiltinName(const std::string& name, int line, int col) const {
-    if (name == "print" || name == "len" || name == "alloc" || name == "free") {
+    if (name == "print" || name == "alloc" || name == "free") {
         error(line, col, "name '" + name + "' is reserved for a built-in function and cannot be used as a variable or parameter name");
     }
 }
@@ -162,6 +180,7 @@ StaticType Analyzer::canonicalDeclared(DeclaredTypeKind declared) {
         case DeclaredTypeKind::Array: return typeOf(StaticTypeKind::Array);
         case DeclaredTypeKind::Ptr: return typeOf(StaticTypeKind::Ptr);
         case DeclaredTypeKind::Handle: return typeOf(StaticTypeKind::Handle);
+        case DeclaredTypeKind::String: return typeOf(StaticTypeKind::String);
     }
     return unknownType();
 }
@@ -213,6 +232,7 @@ void Analyzer::checkFixedCompatible(const VarInfo& info, const StaticType& rhs,
         case DeclaredTypeKind::Array: ok = (rhs.kind == StaticTypeKind::Array); break;
         case DeclaredTypeKind::Ptr: ok = (rhs.kind == StaticTypeKind::Ptr); break;
         case DeclaredTypeKind::Handle: ok = (rhs.kind == StaticTypeKind::Handle); break;
+        case DeclaredTypeKind::String: ok = (rhs.kind == StaticTypeKind::String); break;
     }
     if (!ok && deferRecoverable_ && isRecoverableNumericMismatch(info.lock, rhs)) return;
     if (!ok) {
@@ -359,6 +379,7 @@ bool Analyzer::analyzeStmt(Stmt& stmt) {
     if (auto* s = dynamic_cast<TypedDeclStmt*>(&stmt)) return analyzeTypedDecl(*s);
     if (auto* s = dynamic_cast<AutofreeDeclStmt*>(&stmt)) return analyzeAutofree(*s);
     if (auto* s = dynamic_cast<AccessibleMemoryDecl*>(&stmt)) return analyzeAccessibleMemory(*s);
+    if (auto* s = dynamic_cast<SysAccessDecl*>(&stmt)) return analyzeSysAccess(*s);
     if (auto* s = dynamic_cast<ExprStmt*>(&stmt)) return analyzeExprStmt(*s);
     if (auto* s = dynamic_cast<LabelStmt*>(&stmt)) return analyzeLabel(*s);
     if (auto* s = dynamic_cast<GotoStmt*>(&stmt)) return analyzeGoto(*s);
@@ -612,6 +633,8 @@ bool Analyzer::analyzeFunction(FuncDeclStmt& stmt) {
     scopes_ = std::move(fnScopes);
 
     bool oldInFunction = inFunction_;
+    bool oldTrusted = currentTrustedStdlib_;
+    currentTrustedStdlib_ = stmt.trustedStdlib;
     auto oldReturnTypes = returnTypes_;
     bool oldBare = hasBareReturn_;
     inFunction_ = true;
@@ -635,6 +658,7 @@ bool Analyzer::analyzeFunction(FuncDeclStmt& stmt) {
     }
 
     inFunction_ = oldInFunction;
+    currentTrustedStdlib_ = oldTrusted;
     returnTypes_ = std::move(oldReturnTypes);
     hasBareReturn_ = oldBare;
     currentLabels_ = std::move(oldLabels);
@@ -698,6 +722,58 @@ bool Analyzer::analyzeAssign(AssignStmt& stmt) {
     if (rhs.kind == StaticTypeKind::Void) {
         error(stmt.value->line, stmt.value->col,
               "free(...) does not return a value and cannot be used in an assignment");
+    }
+
+    if (stmt.kind == AssignKind::AddAssign) {
+        auto addTypes = [&](const StaticType& lhs) -> StaticType {
+            if (lhs.kind == StaticTypeKind::String || rhs.kind == StaticTypeKind::String) {
+                if ((!isUnknownType(lhs) && lhs.kind != StaticTypeKind::String) ||
+                    (!isUnknownType(rhs) && rhs.kind != StaticTypeKind::String)) {
+                    error(stmt.line, stmt.col,
+                          "operator += requires both operands to be strings when either is a string");
+                }
+                return typeOf(StaticTypeKind::String);
+            }
+            if ((!isUnknownType(lhs) && !isNumericType(lhs)) ||
+                (!isUnknownType(rhs) && !isNumericType(rhs))) {
+                error(stmt.line, stmt.col,
+                      "operator += is only allowed on numeric values or strings");
+            }
+            if (isUnknownType(lhs) || isUnknownType(rhs)) return unknownType();
+            if (lhs.kind == StaticTypeKind::Float || rhs.kind == StaticTypeKind::Float) {
+                return typeOf(StaticTypeKind::Float);
+            }
+            if (lhs.kind == StaticTypeKind::UnsignedInt || rhs.kind == StaticTypeKind::UnsignedInt) {
+                return typeOf(StaticTypeKind::UnsignedInt);
+            }
+            return typeOf(StaticTypeKind::Int);
+        };
+        if (auto* targetVar = dynamic_cast<VarExpr*>(stmt.target.get())) {
+            size_t targetIdx = 0;
+            Symbol* sym = lookup(targetVar->name, &targetIdx);
+            if (!sym) {
+                if (deferRecoverable_) {
+                    targetVar->slot = -1;
+                    targetVar->depth = 0;
+                    return false;
+                }
+                error(stmt.line, stmt.col, "variable '" + targetVar->name + "' is not defined");
+            }
+            if (sym->isFunction) {
+                error(stmt.line, stmt.col, "cannot assign to function '" + targetVar->name + "'");
+            }
+            targetVar->slot = sym->slot;
+            targetVar->depth = static_cast<int>((scopes_.size() - 1) - targetIdx);
+            StaticType resultType = addTypes(sym->var.type);
+            assignPlain(targetVar->name, resultType, stmt.line, stmt.col);
+            return false;
+        }
+        if (auto* deref = dynamic_cast<DerefExpr*>(stmt.target.get())) {
+            analyzeDeref(*deref);
+            addTypes(unknownType());
+            return false;
+        }
+        error(stmt.line, stmt.col, "invalid += assignment target (expected a variable or *pointer)");
     }
 
     if (stmt.kind == AssignKind::SharedAssign || stmt.kind == AssignKind::SharedDeclare) {
@@ -851,6 +927,13 @@ bool Analyzer::analyzeAccessibleMemory(AccessibleMemoryDecl& stmt) {
     return false;
 }
 
+bool Analyzer::analyzeSysAccess(SysAccessDecl& stmt) {
+    if (inFunction_ || scopes_.size() != 1) {
+        error(stmt.line, stmt.col, "sysAccess is only allowed at top level");
+    }
+    return false;
+}
+
 bool Analyzer::analyzeExprStmt(ExprStmt& stmt) {
     analyzeExpr(*stmt.expr);
     return false;
@@ -890,6 +973,7 @@ StaticType Analyzer::analyzeExpr(Expr& expr) {
     if (auto* e = dynamic_cast<IntLitExpr*>(&expr)) { (void)e; return typeOf(StaticTypeKind::Int); }
     if (auto* e = dynamic_cast<FloatLitExpr*>(&expr)) { (void)e; return typeOf(StaticTypeKind::Float); }
     if (auto* e = dynamic_cast<BoolLitExpr*>(&expr)) { (void)e; return typeOf(StaticTypeKind::Bool); }
+    if (auto* e = dynamic_cast<StringLitExpr*>(&expr)) { (void)e; return typeOf(StaticTypeKind::String); }
     if (auto* e = dynamic_cast<VarExpr*>(&expr)) return analyzeVar(*e);
     if (auto* e = dynamic_cast<ArrayLitExpr*>(&expr)) {
         for (const auto& el : e->elements) analyzeExpr(*el);
@@ -1019,6 +1103,43 @@ StaticType Analyzer::analyzeBinary(BinaryExpr& expr) {
                   "' is not allowed on Handle values");
     }
 
+    if (l.kind == StaticTypeKind::String || r.kind == StaticTypeKind::String) {
+        auto isStrOrUnknown = [](const StaticType& t) {
+            return isUnknownType(t) || t.kind == StaticTypeKind::String;
+        };
+        if (expr.op == BinaryOp::Eq || expr.op == BinaryOp::Ne) {
+            if (!isStrOrUnknown(l) || !isStrOrUnknown(r)) {
+                error(expr.line, expr.col,
+                      "string comparison with == or != requires both operands to be strings (got: " +
+                          std::string(staticTypeName(l.kind)) + " and " +
+                          staticTypeName(r.kind) + ")");
+            }
+            return typeOf(StaticTypeKind::Bool);
+        }
+        if (expr.op == BinaryOp::Lt || expr.op == BinaryOp::Gt ||
+            expr.op == BinaryOp::Le || expr.op == BinaryOp::Ge) {
+            if (!isStrOrUnknown(l) || !isStrOrUnknown(r)) {
+                error(expr.line, expr.col,
+                      "ordered string comparison requires both operands to be strings (got: " +
+                          std::string(staticTypeName(l.kind)) + " and " +
+                          staticTypeName(r.kind) + ")");
+            }
+            return typeOf(StaticTypeKind::Bool);
+        }
+        if (expr.op == BinaryOp::Add) {
+            if (!isStrOrUnknown(l) || !isStrOrUnknown(r)) {
+                error(expr.line, expr.col,
+                      "operator + cannot mix strings with non-string values (got: " +
+                          std::string(staticTypeName(l.kind)) + " and " +
+                          staticTypeName(r.kind) + ")");
+            }
+            return typeOf(StaticTypeKind::String);
+        }
+        error(expr.line, expr.col,
+              "operator '" + std::string(binaryOpName(expr.op)) +
+                  "' is not allowed on string values");
+    }
+
     if (expr.op == BinaryOp::And || expr.op == BinaryOp::Or) {
         if (!isUnknownType(l) && !isBoolOrNumeric(l)) {
             error(expr.line, expr.col, "operator " + std::string(binaryOpName(expr.op)) +
@@ -1116,16 +1237,18 @@ StaticType Analyzer::analyzeIndex(IndexExpr& expr) {
         error(expr.target->line, expr.target->col,
               "index access on Handle values is not supported");
     }
-    if (!isUnknownType(targetT) && targetT.kind != StaticTypeKind::Array) {
+    if (!isUnknownType(targetT) && targetT.kind != StaticTypeKind::Array &&
+        targetT.kind != StaticTypeKind::String) {
         error(expr.target->line, expr.target->col,
-              "index access is only allowed on arrays (got: " +
+              "index access is only allowed on arrays or strings (got: " +
                   std::string(staticTypeName(targetT.kind)) + ")");
     }
     if (!isUnknownType(indexT) && !isIntegerType(indexT)) {
         error(expr.index->line, expr.index->col,
-              "array index must be int (got: " +
+              "array or string index must be int (got: " +
                   std::string(staticTypeName(indexT.kind)) + ")");
     }
+    if (targetT.kind == StaticTypeKind::String) return typeOf(StaticTypeKind::String);
     return unknownType();
 }
 
@@ -1170,20 +1293,135 @@ StaticType Analyzer::analyzeCall(CallExpr& expr) {
         }
         return typeOf(StaticTypeKind::Int);
     }
-    if (expr.callee == "len") {
+
+    Symbol* sym = lookup(expr.callee);
+    bool userFunction = sym != nullptr && sym->isFunction;
+
+    if (expr.callee == "len" && (currentTrustedStdlib_ || !userFunction)) {
         if (expr.args.size() != 1) {
             error(expr.line, expr.col, "built-in len expects 1 argument, but got " +
                                            std::to_string(expr.args.size()));
         }
         StaticType t = analyzeExpr(*expr.args[0]);
-        if (!isUnknownType(t) && t.kind != StaticTypeKind::Array) {
-            error(expr.line, expr.col, "built-in len is only allowed on arrays (got: " +
+        if (t.kind == StaticTypeKind::Void) {
+            error(expr.args[0]->line, expr.args[0]->col,
+                  "free(...) does not return a value and cannot be used as a len argument");
+        }
+        if (!isUnknownType(t) && t.kind != StaticTypeKind::Array &&
+            t.kind != StaticTypeKind::String) {
+            error(expr.line, expr.col, "built-in len is only allowed on arrays or strings (got: " +
                                            std::string(staticTypeName(t.kind)) + ")");
         }
         return typeOf(StaticTypeKind::Int);
     }
 
-    Symbol* sym = lookup(expr.callee);
+    static const std::set<std::string> kSysBuiltins = {
+        "sys_open", "sys_read", "sys_write", "sys_close", "sys_file_exists",
+        "sys_file_size", "sys_exec", "sys_spawn", "sys_wait", "sys_time",
+        "sys_sleep", "sys_get_env", "sys_set_env", "sys_exit"};
+
+    if (kSysBuiltins.find(expr.callee) != kSysBuiltins.end() &&
+        (currentTrustedStdlib_ || !userFunction)) {
+        if (!currentTrustedStdlib_ && !sysAccess_) {
+            error(expr.line, expr.col,
+                  "direct access to built-in '" + expr.callee +
+                      "' requires sysAccess = true or --sys-access");
+        }
+        auto expectArgs = [&](size_t count) {
+            if (expr.args.size() != count) {
+                error(expr.line, expr.col, "built-in " + expr.callee + " expects " +
+                                               std::to_string(count) +
+                                               (count == 1 ? " argument, but got " : " arguments, but got ") +
+                                               std::to_string(expr.args.size()));
+            }
+        };
+        auto requireString = [&](size_t index) {
+            StaticType t = analyzeExpr(*expr.args[index]);
+            if (t.kind == StaticTypeKind::Void) {
+                error(expr.args[index]->line, expr.args[index]->col,
+                      "free(...) does not return a value and cannot be used as an argument");
+            }
+            if (!isUnknownType(t) && t.kind != StaticTypeKind::String) {
+                error(expr.args[index]->line, expr.args[index]->col,
+                      "type mismatch: argument " + std::to_string(index + 1) + " of " +
+                          expr.callee + " must be string (got: " +
+                          staticTypeName(t.kind) + ")");
+            }
+        };
+        auto requireInt = [&](size_t index) {
+            StaticType t = analyzeExpr(*expr.args[index]);
+            if (t.kind == StaticTypeKind::Void) {
+                error(expr.args[index]->line, expr.args[index]->col,
+                      "free(...) does not return a value and cannot be used as an argument");
+            }
+            if (!isUnknownType(t) && !isIntegerType(t)) {
+                error(expr.args[index]->line, expr.args[index]->col,
+                      "type mismatch: argument " + std::to_string(index + 1) + " of " +
+                          expr.callee + " must be int (got: " +
+                          staticTypeName(t.kind) + ")");
+            }
+        };
+        if (expr.callee == "sys_open") {
+            expectArgs(2);
+            requireString(0);
+            requireString(1);
+            return typeOf(StaticTypeKind::Int);
+        }
+        if (expr.callee == "sys_read") {
+            expectArgs(2);
+            requireInt(0);
+            requireInt(1);
+            return typeOf(StaticTypeKind::String);
+        }
+        if (expr.callee == "sys_write") {
+            expectArgs(2);
+            requireInt(0);
+            requireString(1);
+            return typeOf(StaticTypeKind::Int);
+        }
+        if (expr.callee == "sys_close" || expr.callee == "sys_wait" ||
+            expr.callee == "sys_sleep") {
+            expectArgs(1);
+            requireInt(0);
+            return typeOf(StaticTypeKind::Int);
+        }
+        if (expr.callee == "sys_file_exists") {
+            expectArgs(1);
+            requireString(0);
+            return typeOf(StaticTypeKind::Bool);
+        }
+        if (expr.callee == "sys_file_size") {
+            expectArgs(1);
+            requireString(0);
+            return typeOf(StaticTypeKind::Int);
+        }
+        if (expr.callee == "sys_exec" || expr.callee == "sys_spawn") {
+            expectArgs(1);
+            requireString(0);
+            return typeOf(StaticTypeKind::Int);
+        }
+        if (expr.callee == "sys_time") {
+            expectArgs(0);
+            return typeOf(StaticTypeKind::Int);
+        }
+        if (expr.callee == "sys_get_env") {
+            expectArgs(1);
+            requireString(0);
+            return typeOf(StaticTypeKind::String);
+        }
+        if (expr.callee == "sys_set_env") {
+            expectArgs(2);
+            requireString(0);
+            requireString(1);
+            return typeOf(StaticTypeKind::Int);
+        }
+        if (expr.callee == "sys_exit") {
+            expectArgs(1);
+            requireInt(0);
+            return typeOf(StaticTypeKind::Void);
+        }
+    }
+
     if (!sym) {
         error(expr.line, expr.col, "function '" + expr.callee +
                                        "' is not defined (or was called before its definition)");
@@ -1327,6 +1565,7 @@ private:
             return;
         }
         if (auto* s = dynamic_cast<const FuncDeclStmt*>(&stmt)) {
+            if (s->trustedStdlib) return;
             std::string saved = functionName_;
             functionName_ = s->name;
             scanStmt(*s->body);

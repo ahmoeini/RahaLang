@@ -12,6 +12,7 @@
 #include <iosfwd>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -27,6 +28,7 @@ struct InterpreterOptions {
     const std::vector<FunctionPreconditions>* preconditions = nullptr;
     bool gcEnabled = true;
     bool gcWarnOnly = false;
+    bool sysAccess = false;
     DataCollector* dataCollector = nullptr;
 };
 
@@ -42,6 +44,7 @@ public:
                                           const std::string& cliStart);
 
     const std::string& activeStartName() const { return activeStartName_; }
+    int exitCode() const { return exitCode_; }
 
 private:
     struct Cell {
@@ -171,7 +174,13 @@ private:
     bool gcWarnOnly_ = false;
     std::ostream* warnings_ = nullptr;
     DataCollector* dataCollector_ = nullptr;
+    bool sysAccessCli_ = false;
+    bool sysAccessEnabled_ = false;
+    bool inTrustedStdlib_ = false;
+    int exitCode_ = 0;
     int callDepth_ = 0;
+    std::map<long long, std::string> fileHandles_;
+    std::set<long long> processHandles_;
     std::vector<Cell> cells_;
     std::vector<std::size_t> freeCells_;
     std::map<std::uint64_t, MemoryReservation> reservations_;
@@ -196,6 +205,15 @@ private:
     Value allocateHandle(const Value& sizeValue, int line, int col);
     void freeHandle(const Value& handleValue, int line, int col);
     void cleanupLeaks();
+    void closeOpenFileHandles();
+    [[noreturn]] void sysGuardFail(const std::string& operation, const std::string& reason,
+                                   int line, int col) const;
+    void noteEffect(const std::string& effect);
+    CallResult invokeSysBuiltin(CallExpr& expr,
+                                const std::shared_ptr<Environment>& env);
+    RiskPointKind callRiskKind(const CallExpr& expr,
+                               const std::shared_ptr<Environment>& env) const;
+    Value addValues(const Value& a, const Value& b, int line, int col) const;
 
     std::uint64_t createCell(const std::string& name, const Value& value, bool fixed,
                              DeclaredTypeKind lock, bool initialized = true);

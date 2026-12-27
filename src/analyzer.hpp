@@ -27,7 +27,7 @@ std::vector<MemoryAnalysisRecord> collectMemoryAnalysis(const Program& program);
 class Analyzer {
 public:
     void analyze(const Program& program, bool deferRecoverable = false,
-                 bool accessibleMemoryCli = false);
+                 bool accessibleMemoryCli = false, bool sysAccessCli = false);
 
     void validateCliStartTarget(const std::string& name) const;
 
@@ -76,6 +76,9 @@ private:
     bool inFunction_ = false;
     bool accessibleMemoryCli_ = false;
     bool accessibleMemory_ = false;
+    bool sysAccessCli_ = false;
+    bool sysAccess_ = false;
+    bool currentTrustedStdlib_ = false;
     std::vector<MemoryAnalysisRecord> memoryAnalysis_;
     std::vector<StaticType> returnTypes_;
     bool hasBareReturn_ = false;
@@ -129,6 +132,7 @@ private:
     bool analyzeTypedDecl(TypedDeclStmt& stmt);
     bool analyzeAutofree(AutofreeDeclStmt& stmt);
     bool analyzeAccessibleMemory(AccessibleMemoryDecl& stmt);
+    bool analyzeSysAccess(SysAccessDecl& stmt);
     bool analyzeExprStmt(ExprStmt& stmt);
     bool analyzeLabel(LabelStmt& stmt);
     bool analyzeGoto(GotoStmt& stmt);

@@ -3,6 +3,7 @@
 #include "diagnostic.hpp"
 
 #include <array>
+#include <algorithm>
 #include <charconv>
 #include <climits>
 #include <cmath>
@@ -184,6 +185,10 @@ void Interpreter::appendFormattedValue(const Value& value) const {
     }
     if (value.isBool()) {
         appendOutput(value.asBool() ? "true" : "false");
+        return;
+    }
+    if (value.isString()) {
+        appendOutput(value.asString());
         return;
     }
     if (value.isArray()) {
@@ -928,6 +933,7 @@ void Interpreter::Compiler::compileStmt(Stmt& stmt) {
     }
     if (dynamic_cast<StartPointDecl*>(&stmt)) return;
     if (dynamic_cast<AccessibleMemoryDecl*>(&stmt)) return;
+    if (dynamic_cast<SysAccessDecl*>(&stmt)) return;
     if (auto* s = dynamic_cast<FuncDeclStmt*>(&stmt)) {
         interp.fail(s->line, s->col, "function definitions are only allowed at top level");
     }
@@ -1277,6 +1283,58 @@ Interpreter::Flow Interpreter::executeStmt(Stmt& stmt,
             return Flow{};
         }
         Value rhs = eval(*s->value, env);
+        if (s->kind == AssignKind::AddAssign) {
+            if (auto* targetVar = dynamic_cast<VarExpr*>(s->target.get())) {
+                Cell* targetCell = nullptr;
+                if (targetVar->slot >= 0) {
+                    targetCell = cellForSlot(env.get(), targetVar->depth, targetVar->slot);
+                }
+                if (targetCell == nullptr) {
+                    Symbol* sym = env->find(targetVar->name);
+                    if (sym != nullptr) {
+                        if (sym->kind == Symbol::Kind::Function) {
+                            fail(s->line, s->col,
+                                 "cannot assign to function '" + targetVar->name + "'");
+                        }
+                        targetCell = &cellForSymbol(*sym, s->line, s->col);
+                    }
+                }
+                if (targetCell == nullptr) {
+                    assignPlain(env, targetVar->name, rhs, s->line, s->col, targetVar->slot,
+                                targetVar->depth);
+                    return Flow{};
+                }
+                Value current = readCellValue(*targetCell, s->line, s->col);
+                Value sum = addValues(current, rhs, s->line, s->col);
+                bindAllocation(sum, targetVar->name, false);
+                assignCell(*targetCell, sum, s->line, s->col);
+                return Flow{};
+            }
+            if (auto* deref = dynamic_cast<DerefExpr*>(s->target.get())) {
+                return withDataPoint(RiskPointKind::Dereference, deref->line, deref->col,
+                                     [&]() -> Flow {
+                    Value pointer = eval(*deref->operand, env);
+                    Cell& cell = derefCell(pointer, deref->line, deref->col);
+                    if (rhs.isPtr()) {
+                        fail(s->line, s->col,
+                             "type mismatch: cannot assign a pointer through dereference (pointer-to-pointer is not supported)");
+                    }
+                    if (rhs.isArray()) {
+                        fail(s->line, s->col,
+                             "type mismatch: cannot assign an array through pointer dereference (pointers refer to scalar variables)");
+                    }
+                    if (rhs.isHandle()) {
+                        fail(s->line, s->col,
+                             "type mismatch: cannot assign a Handle through pointer dereference (Handle is not a pointer target)");
+                    }
+                    Value current = readCellValue(cell, s->line, s->col);
+                    Value sum = addValues(current, rhs, s->line, s->col);
+                    assignCell(cell, sum, s->line, s->col);
+                    return Flow{};
+                });
+            }
+            fail(s->line, s->col, "invalid += assignment target (expected a variable or *pointer)");
+        }
         if (s->kind == AssignKind::SharedAssign || s->kind == AssignKind::SharedDeclare) {
             auto* targetVar = dynamic_cast<VarExpr*>(s->target.get());
             if (!targetVar) {
@@ -1569,6 +1627,7 @@ Interpreter::Flow Interpreter::executeStmt(Stmt& stmt,
 
     if (dynamic_cast<StartPointDecl*>(&stmt)) return Flow{};
     if (dynamic_cast<AccessibleMemoryDecl*>(&stmt)) return Flow{};
+    if (dynamic_cast<SysAccessDecl*>(&stmt)) return Flow{};
 
     if (auto* s = dynamic_cast<LabelStmt*>(&stmt)) {
         fail(s->line, s->col, "label is only allowed inside a function");
@@ -1591,6 +1650,10 @@ bool Interpreter::truthy(const Value& value, int line, int col) const {
     if (value.isHandle()) {
         fail(line, col,
              "handle value cannot be used in a condition/logical context (got: handle)");
+    }
+    if (value.isString()) {
+        fail(line, col,
+             "string value cannot be used in a condition/logical context (got: string)");
     }
     fail(line, col, "array in condition/logical context is not allowed (got: array)");
 }
@@ -1678,6 +1741,9 @@ Value Interpreter::convertToDeclared(DeclaredTypeKind type, const Value& value,
         case DeclaredTypeKind::Handle:
             if (value.isHandle()) return value;
             break;
+        case DeclaredTypeKind::String:
+            if (value.isString()) return value;
+            break;
     }
     Value recovered;
     if (recovery_.recoverNumericConversion(type, value, recovered, line, col)) {
@@ -1706,6 +1772,49 @@ void Interpreter::assignPlain(const std::shared_ptr<Environment>& env, const std
         fail(line, col, "cannot assign to function '" + name + "'");
     }
     assignCell(cellForSymbol(*sym, line, col), value, line, col);
+}
+
+Value Interpreter::addValues(const Value& a, const Value& b, int line, int col) const {
+    if (a.isPtr() || b.isPtr()) {
+        fail(line, col, "operator '+' is not allowed on pointer values");
+    }
+    if (a.isHandle() || b.isHandle()) {
+        fail(line, col, "operator '+' is not allowed on Handle values");
+    }
+    if (a.isString() || b.isString()) {
+        if (!a.isString() || !b.isString()) {
+            fail(line, col, "operator + cannot mix strings with non-string values");
+        }
+        return Value(a.asString() + b.asString());
+    }
+    if (!isNumeric(a) || !isNumeric(b)) {
+        fail(line, col, "operator + is only allowed on numeric values or strings (got: " +
+                            std::string(valueTypeName(a)) + " and " +
+                            valueTypeName(b) + ")");
+    }
+    if (a.isFloat() || b.isFloat()) {
+        return Value(toDouble(a) + toDouble(b));
+    }
+    if (a.isUInt() || b.isUInt()) {
+        long long sa = a.isInt() ? a.asInt() : 0;
+        long long sb = b.isInt() ? b.asInt() : 0;
+        if ((a.isInt() && sa < 0) || (b.isInt() && sb < 0)) {
+            fail(line, col,
+                 "mixing negative numbers and unsigned int in operator + is not allowed");
+        }
+        unsigned long long ua = a.isUInt() ? a.asUInt() : static_cast<unsigned long long>(sa);
+        unsigned long long ub = b.isUInt() ? b.asUInt() : static_cast<unsigned long long>(sb);
+        unsigned long long out = 0;
+        if (!addULL(ua, ub, out)) {
+            fail(line, col, "overflow or underflow in unsigned int arithmetic");
+        }
+        return Value(out);
+    }
+    long long out = 0;
+    if (!addLL(a.asInt(), b.asInt(), out)) {
+        fail(line, col, "overflow in int addition");
+    }
+    return Value(out);
 }
 
 Interpreter::CallResult Interpreter::invokeCall(CallExpr& expr,
@@ -1742,20 +1851,27 @@ Interpreter::CallResult Interpreter::invokeCall(CallExpr& expr,
         appendOutput("\n");
         return CallResult{true, Value(0LL)};
     }
-    if (expr.callee == "len") {
+    Symbol* sym = env->find(expr.callee);
+    const bool userFunction =
+        sym != nullptr && sym->kind == Symbol::Kind::Function && !sym->func->trustedStdlib;
+
+    if (expr.callee == "len" && !userFunction) {
         if (expr.args.size() != 1) {
             fail(expr.line, expr.col, "built-in len expects 1 argument, but got " +
                                           std::to_string(expr.args.size()));
         }
         Value v = eval(*expr.args[0], env);
-        if (!v.isArray()) {
-            fail(expr.line, expr.col, "built-in len is only allowed on arrays (got: " +
-                                          std::string(valueTypeName(v)) + ")");
+        if (v.isArray()) {
+            return CallResult{true,
+                              Value(static_cast<long long>(v.asArray()->elements.size()))};
         }
-        return CallResult{true, Value(static_cast<long long>(v.asArray()->elements.size()))};
+        if (v.isString()) {
+            return CallResult{true, Value(static_cast<long long>(v.asString().size()))};
+        }
+        fail(expr.line, expr.col, "built-in len is only allowed on arrays or strings (got: " +
+                                      std::string(valueTypeName(v)) + ")");
     }
 
-    Symbol* sym = env->find(expr.callee);
     if (!sym) {
         fail(expr.line, expr.col, "function '" + expr.callee + "' is not defined");
     }
@@ -1780,6 +1896,7 @@ Value Interpreter::eval(Expr& expr, const std::shared_ptr<Environment>& env) {
     if (auto* e = dynamic_cast<IntLitExpr*>(&expr)) return Value(e->value);
     if (auto* e = dynamic_cast<FloatLitExpr*>(&expr)) return Value(e->value);
     if (auto* e = dynamic_cast<BoolLitExpr*>(&expr)) return Value(e->value);
+    if (auto* e = dynamic_cast<StringLitExpr*>(&expr)) return Value(e->value);
     if (auto* e = dynamic_cast<VarExpr*>(&expr)) {
         if (e->slot >= 0) {
             if (Cell* cell = cellForSlot(env.get(), e->depth, e->slot)) {
@@ -1933,6 +2050,42 @@ Value Interpreter::evalBinary(BinaryExpr& expr, const std::shared_ptr<Environmen
         }
     };
 
+    if (a.isString() || b.isString()) {
+        if (!a.isString() || !b.isString()) {
+            fail(expr.line, expr.col, "operator '" + std::string(opName) +
+                                          "' cannot mix strings with non-string values");
+        }
+        const std::string& as = a.asString();
+        const std::string& bs = b.asString();
+        if (expr.op == BinaryOp::Add) return Value(as + bs);
+        if (expr.op == BinaryOp::Eq) return Value(as == bs);
+        if (expr.op == BinaryOp::Ne) return Value(as != bs);
+        if (expr.op == BinaryOp::Lt || expr.op == BinaryOp::Gt ||
+            expr.op == BinaryOp::Le || expr.op == BinaryOp::Ge) {
+            int cmp = 0;
+            const size_t common = std::min(as.size(), bs.size());
+            for (size_t i = 0; i < common; ++i) {
+                unsigned char ac = static_cast<unsigned char>(as[i]);
+                unsigned char bc = static_cast<unsigned char>(bs[i]);
+                if (ac != bc) {
+                    cmp = ac < bc ? -1 : 1;
+                    break;
+                }
+            }
+            if (cmp == 0) {
+                if (as.size() != bs.size()) cmp = as.size() < bs.size() ? -1 : 1;
+            }
+            bool result = false;
+            if (expr.op == BinaryOp::Lt) result = cmp < 0;
+            else if (expr.op == BinaryOp::Gt) result = cmp > 0;
+            else if (expr.op == BinaryOp::Le) result = cmp <= 0;
+            else result = cmp >= 0;
+            return Value(result);
+        }
+        fail(expr.line, expr.col, "operator '" + std::string(opName) +
+                                      "' is not supported on string values");
+    }
+
     if (expr.op == BinaryOp::Eq || expr.op == BinaryOp::Ne) {
         bool eq = false;
         if (a.isBool() && b.isBool()) {
@@ -2063,12 +2216,17 @@ Value Interpreter::evalIndex(IndexExpr& expr, const std::shared_ptr<Environment>
             fail(expr.target->line, expr.target->col,
                  "index access on Handle values is not supported");
         }
-        if (!target.isArray()) {
+        if (!target.isArray() && !target.isString()) {
             fail(expr.target->line, expr.target->col,
-                 "index access is only allowed on arrays (got: " +
+                 "index access is only allowed on arrays or strings (got: " +
                      std::string(valueTypeName(target)) + ")");
         }
         Value index = eval(*expr.index, env);
+        if (target.isString()) {
+            const std::string& text = target.asString();
+            unsigned long long idx = arrayIndex(index, text.size(), expr.line, expr.col);
+            return Value(text.substr(static_cast<size_t>(idx), 1));
+        }
         auto arr = target.asArray();
         unsigned long long idx = arrayIndex(index, arr->elements.size(), expr.line, expr.col);
         return arr->elements[static_cast<size_t>(idx)];

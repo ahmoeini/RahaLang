@@ -341,13 +341,13 @@ TEST_CASE(parser_syntax_unsupported_return_type_and_for) {
 }
 
 TEST_CASE(parser_syntax_source_level_constructs) {
-    EXPECT_PARSE_ERROR("x = \"hello\"\n", 1, "string");
+    EXPECT_OK("x = \"hello\"\n");
     EXPECT_PARSE_ERROR("x = 'a'\n", 1, "char");
     EXPECT_PARSE_ERROR("p = a->b\n", 1, "'->'");
     EXPECT_PARSE_ERROR("struct S { int x = 1 }\n", 1, "struct");
     EXPECT_PARSE_ERROR("enum E { A }\n", 1, "enum");
     EXPECT_PARSE_ERROR("char c = 1\n", 1, "char");
-    EXPECT_PARSE_ERROR("string s = 1\n", 1, "string");
+    EXPECT_OK("string s = \"ok\"\n");
     EXPECT_PARSE_ERROR("x = new int\n", 1, "new");
     EXPECT_PARSE_ERROR("delete x\n", 1, "delete");
     EXPECT_PARSE_ERROR("x = malloc(4)\n", 1, "malloc");

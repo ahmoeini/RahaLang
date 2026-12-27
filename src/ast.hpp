@@ -37,6 +37,11 @@ struct BoolLitExpr : Expr {
     std::string dump(int indent = 0) const override;
 };
 
+struct StringLitExpr : Expr {
+    std::string value;
+    std::string dump(int indent = 0) const override;
+};
+
 struct VarExpr : Expr {
     std::string name;
     int slot = -1;
@@ -102,7 +107,7 @@ struct Block : Stmt {
 };
 using BlockPtr = std::unique_ptr<Block>;
 
-enum class AssignKind { Assign, Declare, SharedAssign, SharedDeclare, SharedUninitialized };
+enum class AssignKind { Assign, AddAssign, Declare, SharedAssign, SharedDeclare, SharedUninitialized };
 
 struct AssignStmt : Stmt {
     AssignKind kind = AssignKind::Assign;
@@ -170,6 +175,7 @@ struct FuncDeclStmt : Stmt {
     std::string name;
     std::vector<Param> params;
     BlockPtr body;
+    bool trustedStdlib = false;
     std::string dump(int indent = 0) const override;
 };
 
@@ -202,6 +208,11 @@ struct AutofreeDeclStmt : Stmt {
 
 struct AccessibleMemoryDecl : Stmt {
     bool value = true;
+    std::string dump(int indent = 0) const override;
+};
+
+struct SysAccessDecl : Stmt {
+    bool value = false;
     std::string dump(int indent = 0) const override;
 };
 

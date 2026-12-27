@@ -8,6 +8,29 @@ namespace {
 std::string pad(int n) { return std::string(static_cast<size_t>(n) * 2, ' '); }
 std::string loc(int line) { return " (line " + std::to_string(line) + ")"; }
 std::string boolStr(bool v) { return v ? "true" : "false"; }
+std::string quoteString(const std::string& value) {
+    std::string out = "\"";
+    static const char* hex = "0123456789abcdef";
+    for (unsigned char c : value) {
+        switch (c) {
+            case '\\': out += "\\\\"; break;
+            case '"': out += "\\\""; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default:
+                if (c < 0x20 || c == 0x7f) {
+                    out += "\\x";
+                    out.push_back(hex[(c >> 4) & 0x0f]);
+                    out.push_back(hex[c & 0x0f]);
+                } else {
+                    out.push_back(static_cast<char>(c));
+                }
+        }
+    }
+    out.push_back('"');
+    return out;
+}
 }
 
 const char* binaryOpName(BinaryOp op) {
@@ -50,6 +73,9 @@ std::string FloatLitExpr::dump(int indent) const {
 }
 std::string BoolLitExpr::dump(int indent) const {
     return pad(indent) + "Bool " + boolStr(value) + loc(line) + "\n";
+}
+std::string StringLitExpr::dump(int indent) const {
+    return pad(indent) + "String " + quoteString(value) + loc(line) + "\n";
 }
 std::string VarExpr::dump(int indent) const {
     return pad(indent) + "Var " + name + loc(line) + "\n";
@@ -103,6 +129,7 @@ std::string AssignStmt::dump(int indent) const {
     std::string label;
     switch (kind) {
         case AssignKind::Assign: label = "Assign \"=\""; break;
+        case AssignKind::AddAssign: label = "AddAssign \"+=\""; break;
         case AssignKind::Declare: label = "Declare \":=\""; break;
         case AssignKind::SharedAssign: label = "SharedAssign \"=\""; break;
         case AssignKind::SharedDeclare: label = "SharedDeclare \":=\""; break;
@@ -232,6 +259,10 @@ std::string AutofreeDeclStmt::dump(int indent) const {
 
 std::string AccessibleMemoryDecl::dump(int indent) const {
     return pad(indent) + "AccessibleMemory " + boolStr(value) + loc(line) + "\n";
+}
+
+std::string SysAccessDecl::dump(int indent) const {
+    return pad(indent) + "SysAccess " + boolStr(value) + loc(line) + "\n";
 }
 
 std::string Program::dump() const {

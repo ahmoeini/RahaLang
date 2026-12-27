@@ -43,6 +43,7 @@ private:
     StmtPtr parseGoto();
     StmtPtr parseStartPoint();
     StmtPtr parseAccessibleMemory();
+    StmtPtr parseSysAccess();
     StmtPtr parseAutofree();
     StmtPtr parseDerefAssign();
 

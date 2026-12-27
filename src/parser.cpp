@@ -97,12 +97,14 @@ StmtPtr Parser::parseStmt() {
         case TokenKind::KwArray:
         case TokenKind::KwPtr:
         case TokenKind::KwHandle:
+        case TokenKind::KwString:
             return parseTypedDecl();
         case TokenKind::Ident: return parseIdentStmt();
         case TokenKind::KwLabel: return parseLabel();
         case TokenKind::KwGoto: return parseGoto();
         case TokenKind::KwStartPoint: return parseStartPoint();
         case TokenKind::KwAccessibleMemory: return parseAccessibleMemory();
+        case TokenKind::KwSysAccess: return parseSysAccess();
         case TokenKind::KwAutofree: return parseAutofree();
         case TokenKind::Star: return parseDerefAssign();
         case TokenKind::KwElse:
@@ -246,7 +248,7 @@ StmtPtr Parser::parseFunction() {
     auto isTypeKeyword = [](TokenKind k) {
         return k == TokenKind::KwInt || k == TokenKind::KwFloat || k == TokenKind::KwBool ||
                k == TokenKind::KwArray || k == TokenKind::KwFixed || k == TokenKind::KwUnsigned ||
-               k == TokenKind::KwPtr || k == TokenKind::KwHandle;
+               k == TokenKind::KwPtr || k == TokenKind::KwHandle || k == TokenKind::KwString;
     };
     if (isTypeKeyword(peek().kind)) {
         error(peek(), "function return types are not supported in this stage");
@@ -287,8 +289,10 @@ StmtPtr Parser::parseFunction() {
                     param.type = DeclaredTypeKind::Array;
                 } else if (match(TokenKind::KwHandle)) {
                     param.type = DeclaredTypeKind::Handle;
+                } else if (match(TokenKind::KwString)) {
+                    param.type = DeclaredTypeKind::String;
                 } else {
-                    error(peek(), "invalid type in typed parameter; allowed types: int, unsigned int, float, bool, array, ptr, Handle");
+                    error(peek(), "invalid type in typed parameter; allowed types: int, unsigned int, float, bool, array, ptr, Handle, string");
                 }
             }
             if (!check(TokenKind::Ident)) {
@@ -396,8 +400,10 @@ StmtPtr Parser::parseTypedDecl() {
         type = DeclaredTypeKind::Array;
     } else if (match(TokenKind::KwHandle)) {
         type = DeclaredTypeKind::Handle;
+    } else if (match(TokenKind::KwString)) {
+        type = DeclaredTypeKind::String;
     } else {
-        error(peek(), "invalid type in typed declaration; allowed types: int, unsigned int, float, bool, array, ptr, Handle");
+        error(peek(), "invalid type in typed declaration; allowed types: int, unsigned int, float, bool, array, ptr, Handle, string");
     }
 
     if (!check(TokenKind::Ident)) {
@@ -425,8 +431,10 @@ StmtPtr Parser::parseTypedDecl() {
 
 StmtPtr Parser::parseIdentStmt() {
     const Token id = advance();
-    if (check(TokenKind::Eq) || check(TokenKind::ColonEq)) {
-        bool declare = check(TokenKind::ColonEq);
+    if (check(TokenKind::Eq) || check(TokenKind::ColonEq) || check(TokenKind::PlusEq)) {
+        AssignKind kind = AssignKind::Assign;
+        if (check(TokenKind::ColonEq)) kind = AssignKind::Declare;
+        else if (check(TokenKind::PlusEq)) kind = AssignKind::AddAssign;
         advance();
         ExprPtr value = parseExpr();
         auto target = std::make_unique<VarExpr>();
@@ -437,7 +445,7 @@ StmtPtr Parser::parseIdentStmt() {
         stmt->line = id.line;
         stmt->col = id.col;
         stmt->target = std::move(target);
-        stmt->kind = declare ? AssignKind::Declare : AssignKind::Assign;
+        stmt->kind = kind;
         stmt->value = std::move(value);
         return stmt;
     }
@@ -453,7 +461,7 @@ StmtPtr Parser::parseIdentStmt() {
         stmt->expr = std::move(expr);
         return stmt;
     }
-    error(peek(), "invalid statement: expected '=', ':=', or '(' after variable name '" +
+    error(peek(), "invalid statement: expected '=', ':=', '+=', or '(' after variable name '" +
                       id.lexeme + "'");
 }
 
@@ -505,6 +513,22 @@ StmtPtr Parser::parseAccessibleMemory() {
     return stmt;
 }
 
+StmtPtr Parser::parseSysAccess() {
+    const Token tok = advance();
+    expect(TokenKind::Eq, "'=' after sysAccess");
+    auto stmt = std::make_unique<SysAccessDecl>();
+    stmt->line = tok.line;
+    stmt->col = tok.col;
+    if (match(TokenKind::KwTrue)) {
+        stmt->value = true;
+    } else if (match(TokenKind::KwFalse)) {
+        stmt->value = false;
+    } else {
+        error(peek(), "expected 'true' or 'false' after sysAccess =");
+    }
+    return stmt;
+}
+
 StmtPtr Parser::parseAutofree() {
     const Token tok = advance();
     if (!check(TokenKind::Ident)) {
@@ -531,12 +555,18 @@ StmtPtr Parser::parseDerefAssign() {
     if (check(TokenKind::ColonEq)) {
         error(peek(), "use '=' when assigning through a dereferenced pointer, not ':='");
     }
-    expect(TokenKind::Eq, "'=' after dereferenced pointer target");
+    AssignKind kind = AssignKind::Assign;
+    if (check(TokenKind::PlusEq)) {
+        kind = AssignKind::AddAssign;
+        advance();
+    } else {
+        expect(TokenKind::Eq, "'=' after dereferenced pointer target");
+    }
     ExprPtr value = parseExpr();
     auto stmt = std::make_unique<AssignStmt>();
     stmt->line = target->line;
     stmt->col = target->col;
-    stmt->kind = AssignKind::Assign;
+    stmt->kind = kind;
     stmt->target = std::move(target);
     stmt->value = std::move(value);
     return stmt;
@@ -836,6 +866,14 @@ ExprPtr Parser::parsePrimary() {
             e->line = t.line;
             e->col = t.col;
             e->value = value;
+            return e;
+        }
+        case TokenKind::StringLit: {
+            advance();
+            auto e = std::make_unique<StringLitExpr>();
+            e->line = t.line;
+            e->col = t.col;
+            e->value = t.lexeme;
             return e;
         }
         case TokenKind::KwTrue:

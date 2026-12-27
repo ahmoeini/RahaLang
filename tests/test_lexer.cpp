@@ -128,7 +128,6 @@ TEST_CASE(lexer_indentation_columns) {
 }
 
 TEST_CASE(lexer_rejects_out_of_scope_constructs) {
-    expectLexError("x = \"hello\"\n", 1, "string");
     expectLexError("x = 'a'\n", 1, "char");
     expectLexError("x = a -> b\n", 1, "'->'");
     expectLexError("x = 1 | 2\n", 1, "'|'");
@@ -200,7 +199,7 @@ TEST_CASE(lexer_stage9_memory_keywords) {
 }
 
 TEST_CASE(lexer_unsupported_identifier_is_error_at_right_line) {
-    expectLexError("x = 1\ny = 2\nx = \"s\"\n", 3, "string");
+    expectLexError("x = 1\ny = 2\nx = 's'\n", 3, "char");
 }
 
 TEST_CASE(lexer_strips_utf8_bom) {

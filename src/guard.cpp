@@ -33,6 +33,7 @@ std::string formatGuardValue(const Value& value) {
         return os.str();
     }
     if (value.isBool()) return value.asBool() ? "true" : "false";
+    if (value.isString()) return value.asString();
     if (value.isArray()) {
         const auto& arr = value.asArray();
         std::string s = "[";

@@ -5,12 +5,12 @@
 namespace raha {
 
 enum class TokenKind {
-    IntLit, FloatLit, Ident,
+    IntLit, FloatLit, StringLit, Ident,
     KwIf, KwElse, KwWhile, KwFor, KwIn, KwOf, KwForeach, KwFunction, KwReturn,
     KwAnd, KwOr, KwNot, KwShared, KwFixed, KwInt, KwUnsigned, KwFloat, KwBool, KwArray,
     KwTrue, KwFalse, KwGoto, KwLabel, KwPtr, KwStartPoint,
-    KwHandle, KwAccessibleMemory, KwAutofree,
-    Plus, Minus, Star, Slash, Percent, Amp,
+    KwHandle, KwAccessibleMemory, KwAutofree, KwString, KwSysAccess,
+    Plus, PlusEq, Minus, Star, Slash, Percent, Amp,
     Eq, EqEq, NotEq, Lt, Gt, Le, Ge,
     ColonEq, Colon, Semicolon, Comma, DotDot,
     LParen, RParen, LBracket, RBracket, LBrace, RBrace,

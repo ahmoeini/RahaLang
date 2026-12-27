@@ -1,0 +1,7 @@
+s = "Raha"
+t = " Lang"
+print(s + t, len(s + t))
+string u = "ab"
+u += "cd"
+print(u[0], u[3], u == "abcd")
+print("line\nbreak", "a\x42c")
