@@ -1,5 +1,7 @@
 #include "cache.hpp"
 
+#include "stdlib.hpp"
+
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
@@ -275,6 +277,22 @@ std::string exprText(const Expr& expr) {
     if (auto* e = dynamic_cast<const BoolLitExpr*>(&expr)) {
         return e->value ? "true" : "false";
     }
+    if (auto* e = dynamic_cast<const StringLitExpr*>(&expr)) {
+        std::string s = "\"";
+        for (unsigned char c : e->value) {
+            switch (c) {
+                case '\\': s += "\\\\"; break;
+                case '"': s += "\\\""; break;
+                case '\n': s += "\\n"; break;
+                case '\r': s += "\\r"; break;
+                case '\t': s += "\\t"; break;
+                case '\0': s += "\\0"; break;
+                default: s.push_back(static_cast<char>(c)); break;
+            }
+        }
+        s += "\"";
+        return s;
+    }
     if (auto* e = dynamic_cast<const VarExpr*>(&expr)) {
         return e->name;
     }
@@ -431,6 +449,7 @@ public:
         for (const auto& stmt : program.statements) {
             auto* fn = dynamic_cast<const FuncDeclStmt*>(stmt.get());
             if (fn == nullptr) continue;
+            if (fn->trustedStdlib) continue;
             scanStmt(*fn->body, fn->name);
         }
     }
@@ -633,7 +652,7 @@ bool readRequirement(BinaryReader& reader,
 bool readRiskPoint(BinaryReader& reader, RiskPointRecord& point) {
     if (!reader.readString(point.section) || point.section.empty()) return false;
     std::uint8_t kindByte = 0;
-    if (!reader.readU8(kindByte) || kindByte > 7) return false;
+    if (!reader.readU8(kindByte) || kindByte > 12) return false;
     point.kind = static_cast<RiskPointKind>(kindByte);
     if (!reader.readI32(point.line) || !reader.readI32(point.col)) return false;
     if (point.line <= 0 || point.col <= 0) return false;
@@ -651,8 +670,12 @@ bool readRiskPoint(BinaryReader& reader, RiskPointRecord& point) {
         return false;
     }
     if (point.heuristicScore < 1 || point.heuristicScore > 10 ||
-        point.nnScore < 1 || point.nnScore > 10 ||
         point.finalScore < 1 || point.finalScore > 10) {
+        return false;
+    }
+    if (riskPointUsesNn(point.kind)) {
+        if (point.nnScore < 1 || point.nnScore > 10) return false;
+    } else if (point.nnScore != -1 || point.finalScore != point.heuristicScore) {
         return false;
     }
     return true;
@@ -794,7 +817,9 @@ CacheKeyBytes computeCacheKey(const std::string& source, const CacheConfig& conf
     appendU8(material, config.guardsEnabled ? 1 : 0);
     appendU8(material, config.strict ? 1 : 0);
     appendU8(material, config.accessibleMemory ? 1 : 0);
+    appendU8(material, config.sysAccess ? 1 : 0);
     appendString(material, config.startName);
+    appendString(material, embeddedStdlibHash());
     return sha256Bytes(material);
 }
 
@@ -967,8 +992,16 @@ CacheLoadResult readCache(const std::string& sourcePath, const std::string& sour
                 cached.line != fresh.line || cached.col != fresh.col ||
                 cached.text != fresh.text ||
                 cached.features.values != fresh.features.values ||
-                cached.heuristicScore != fresh.heuristicScore ||
-                cached.finalScore != riskFinalScore(cached.heuristicScore, cached.nnScore)) {
+                cached.heuristicScore != fresh.heuristicScore) {
+                return result;
+            }
+            if (riskPointUsesNn(cached.kind)) {
+                if (cached.nnScore < 1 || cached.nnScore > 10 ||
+                    cached.finalScore != riskFinalScore(cached.heuristicScore, cached.nnScore)) {
+                    return result;
+                }
+            } else if (cached.nnScore != -1 ||
+                       cached.finalScore != cached.heuristicScore) {
                 return result;
             }
         }

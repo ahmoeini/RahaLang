@@ -57,6 +57,7 @@ const char* dataOutcomeName(DataOutcome outcome) {
         case DataOutcome::Recover: return "recover";
         case DataOutcome::Leak: return "leak";
         case DataOutcome::Fatal: return "fatal";
+        case DataOutcome::Effect: return "effect";
     }
     return "unknown";
 }
@@ -68,6 +69,7 @@ std::string dataEffectText(DataOutcome outcome, const std::string& detail) {
         case DataOutcome::Recover: return "recover:" + detail;
         case DataOutcome::Leak: return "leak:" + detail;
         case DataOutcome::Fatal: return "fatal:" + detail;
+        case DataOutcome::Effect: return detail;
     }
     return "unknown";
 }
@@ -163,8 +165,20 @@ void DataCollector::completePoint() {
     if (!frame.recoveryReason.empty()) {
         writeRecord(*frame.point, frame.functionName, DataOutcome::Recover,
                     frame.recoveryReason);
+    } else if (!frame.effects.empty()) {
+        for (const auto& effect : frame.effects) {
+            writeRecord(*frame.point, frame.functionName, DataOutcome::Effect, effect);
+        }
     } else {
         writeRecord(*frame.point, frame.functionName, DataOutcome::None, {});
+    }
+}
+
+void DataCollector::recordEffect(const std::string& effect) {
+    for (auto it = active_.rbegin(); it != active_.rend(); ++it) {
+        if (it->point == nullptr) continue;
+        it->effects.push_back(effect);
+        return;
     }
 }
 
@@ -216,7 +230,11 @@ void DataCollector::writeRecord(const RiskPointRecord& point, const std::string&
     }
     line << ']';
     line << ",\"heuristic\":" << point.heuristicScore;
-    line << ",\"nn\":" << point.nnScore;
+    if (!riskPointUsesNn(point.kind) || point.nnScore < 0) {
+        line << ",\"nn\":null";
+    } else {
+        line << ",\"nn\":" << point.nnScore;
+    }
     line << ",\"final\":" << point.finalScore;
     line << ",\"zone\":" << jsonEscape(riskZoneName(point.finalScore));
     line << ",\"outcome\":" << jsonEscape(dataOutcomeName(outcome));

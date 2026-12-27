@@ -28,6 +28,11 @@ const int kBaseGoto = 3;
 const int kBaseAlloc = 4;
 const int kBaseFree = 3;
 const int kBaseAutofree = 5;
+const int kBaseFileOpen = 4;
+const int kBaseFileWrite = 6;
+const int kBaseProcessExec = 7;
+const int kBaseTime = 2;
+const int kBaseEnvironment = 3;
 
 int exprPrecedence(const Expr& expr) {
     if (auto* binary = dynamic_cast<const BinaryExpr*>(&expr)) {
@@ -67,6 +72,31 @@ std::string exprText(const Expr& expr) {
     }
     if (auto* e = dynamic_cast<const BoolLitExpr*>(&expr)) {
         return e->value ? "true" : "false";
+    }
+    if (auto* e = dynamic_cast<const StringLitExpr*>(&expr)) {
+        std::string s = "\"";
+        static const char* hex = "0123456789abcdef";
+        for (unsigned char c : e->value) {
+            switch (c) {
+                case '\\': s += "\\\\"; break;
+                case '"': s += "\\\""; break;
+                case '\n': s += "\\n"; break;
+                case '\r': s += "\\r"; break;
+                case '\t': s += "\\t"; break;
+                case '\0': s += "\\0"; break;
+                default:
+                    if (c < 0x20 || c >= 0x7f) {
+                        s += "\\x";
+                        s.push_back(hex[(c >> 4) & 0x0f]);
+                        s.push_back(hex[c & 0x0f]);
+                    } else {
+                        s.push_back(static_cast<char>(c));
+                    }
+                    break;
+            }
+        }
+        s += "\"";
+        return s;
     }
     if (auto* e = dynamic_cast<const VarExpr*>(&expr)) {
         return e->name;
@@ -266,8 +296,13 @@ int riskFeatureIndexForKind(RiskPointKind kind) {
         case RiskPointKind::Alloc: return kRiskFeatureAlloc;
         case RiskPointKind::Free: return kRiskFeatureFree;
         case RiskPointKind::Autofree: return kRiskFeatureAutofree;
+        case RiskPointKind::FileOpen:
+        case RiskPointKind::FileWrite:
+        case RiskPointKind::ProcessExec:
+        case RiskPointKind::Time:
+        case RiskPointKind::Environment: return -1;
     }
-    return kRiskFeatureArray;
+    return -1;
 }
 
 HazardState memorySizeHazard(const Expr* size) {
@@ -349,6 +384,11 @@ public:
     }
 
     std::vector<RiskPointRecord> collect() {
+        userFunctions_.clear();
+        for (const auto& stmt : program_.statements) {
+            auto* fn = dynamic_cast<const FuncDeclStmt*>(stmt.get());
+            if (fn != nullptr && !fn->trustedStdlib) userFunctions_.insert(fn->name);
+        }
         RiskSection top;
         top.header = "top level";
         ArrayEnv topEnv;
@@ -364,6 +404,7 @@ public:
         for (const auto& stmt : program_.statements) {
             auto* fn = dynamic_cast<const FuncDeclStmt*>(stmt.get());
             if (fn == nullptr) continue;
+            if (fn->trustedStdlib) continue;
             RiskSection section;
             section.header = functionHeader(*fn);
             ArrayEnv fnEnv;
@@ -397,7 +438,7 @@ public:
                 record.col = point.col;
                 record.text = point.text;
                 record.features = point.features;
-                record.heuristicScore = riskHeuristicScoreFromFeatures(point.features);
+                record.heuristicScore = riskHeuristicScoreForKind(point.kind, point.features);
                 record.nnScore = 0;
                 record.finalScore = 0;
                 records.push_back(std::move(record));
@@ -411,6 +452,7 @@ private:
     std::map<std::string, FunctionPreconditions> preconditions_;
     std::vector<RiskSection> sections_;
     std::set<std::string> activeParams_;
+    std::set<std::string> userFunctions_;
     const FunctionPreconditions* currentFunction_ = nullptr;
 
     static std::string functionHeader(const FuncDeclStmt& fn) {
@@ -469,7 +511,8 @@ private:
         point.col = col;
         point.text = text;
         RiskFeatures& features = point.features;
-        features.values[static_cast<std::size_t>(riskFeatureIndexForKind(kind))] = 1;
+        const int typeIndex = riskFeatureIndexForKind(kind);
+        if (typeIndex >= 0) features.values[static_cast<std::size_t>(typeIndex)] = 1;
         features.values[kRiskFeatureFromInput] = fromInput ? 1 : 0;
         const int depth = ctx.loopDepth < 0 ? 0 : (ctx.loopDepth > 3 ? 3 : ctx.loopDepth);
         features.values[kRiskFeatureInLoop] = ctx.loopDepth > 0 ? 1 : 0;
@@ -731,12 +774,12 @@ private:
                          HazardState::Unknown, ctx, false, false, false);
                 return;
             }
-            if (e->callee == "print" || e->callee == "len") {
+            if (e->callee == "print") {
                 return;
             }
-            bool hasPrecondition = false;
-            bool allEntryCheckable = false;
-            callPreconditionInfo(e->callee, hasPrecondition, allEntryCheckable);
+            if (e->callee == "len" && userFunctions_.count("len") == 0) {
+                return;
+            }
             bool fromInput = false;
             for (const auto& arg : e->args) {
                 if (exprUsesParams(*arg, activeParams_)) {
@@ -744,6 +787,39 @@ private:
                     break;
                 }
             }
+            RiskPointKind mappedKind = RiskPointKind::Call;
+            bool mapped = false;
+            if (userFunctions_.count(e->callee) == 0) {
+                if (riskKindForBuiltinCallee(e->callee, mappedKind)) {
+                    mapped = true;
+                } else if (riskKindForStdlibCallee(e->callee, mappedKind)) {
+                    mapped = true;
+                }
+            }
+            if (mapped) {
+                HazardState hazard = HazardState::Unknown;
+                if (mappedKind == RiskPointKind::ProcessExec) {
+                    if (!e->args.empty()) {
+                        if (auto* lit = dynamic_cast<const StringLitExpr*>(e->args[0].get())) {
+                            std::string reason;
+                            hazard = isDangerousCommand(lit->value, reason)
+                                         ? HazardState::KnownUnsafe
+                                         : HazardState::KnownSafe;
+                        }
+                    }
+                } else if (mappedKind == RiskPointKind::FileOpen ||
+                           mappedKind == RiskPointKind::FileWrite ||
+                           mappedKind == RiskPointKind::Environment ||
+                           mappedKind == RiskPointKind::Time) {
+                    hazard = HazardState::KnownSafe;
+                }
+                addPoint(points, mappedKind, expr.line, expr.col, exprText(expr), hazard, ctx,
+                         fromInput, false, false);
+                return;
+            }
+            bool hasPrecondition = false;
+            bool allEntryCheckable = false;
+            callPreconditionInfo(e->callee, hasPrecondition, allEntryCheckable);
             addPoint(points, RiskPointKind::Call, expr.line, expr.col, exprText(expr),
                      HazardState::Unknown, ctx, fromInput, hasPrecondition,
                      hasPrecondition && allEntryCheckable);
@@ -763,27 +839,34 @@ std::string formatZone(const char* prefix, int score, bool withZone) {
 
 }
 
-int riskHeuristicScoreFromFeatures(const RiskFeatures& features) {
+int riskHeuristicScoreForKind(RiskPointKind pointKind, const RiskFeatures& features) {
     const auto& values = features.values;
-    int kind = -1;
-    for (int i = kRiskFeatureArray; i <= kRiskFeatureGoto; ++i) {
-        if (values[static_cast<std::size_t>(i)] == 1) {
-            kind = i;
-            break;
-        }
-    }
-    if (kind < 0) {
-        if (values[static_cast<std::size_t>(kRiskFeatureAlloc)] == 1) {
-            kind = static_cast<int>(RiskPointKind::Alloc);
-        } else if (values[static_cast<std::size_t>(kRiskFeatureFree)] == 1) {
-            kind = static_cast<int>(RiskPointKind::Free);
-        } else if (values[static_cast<std::size_t>(kRiskFeatureAutofree)] == 1) {
-            kind = static_cast<int>(RiskPointKind::Autofree);
-        }
-    }
     const int context = values[kRiskFeatureLoopDepth] + values[kRiskFeatureInIf];
     const bool knownSafe = values[kRiskFeatureKnownSafe] == 1;
     const bool knownUnsafe = values[kRiskFeatureKnownUnsafe] == 1;
+    const int inputAdjustment = values[kRiskFeatureFromInput] == 1 ? 2 : 0;
+    if (!riskPointUsesNn(pointKind)) {
+        int base = kBaseFileOpen;
+        switch (pointKind) {
+            case RiskPointKind::FileWrite: base = kBaseFileWrite; break;
+            case RiskPointKind::ProcessExec: base = kBaseProcessExec; break;
+            case RiskPointKind::Time: base = kBaseTime; break;
+            case RiskPointKind::Environment: base = kBaseEnvironment; break;
+            default: break;
+        }
+        int hazard = 0;
+        if (pointKind == RiskPointKind::ProcessExec) {
+            if (knownUnsafe) hazard = 3;
+            else if (knownSafe) hazard = -1;
+        } else if (pointKind == RiskPointKind::FileOpen ||
+                   pointKind == RiskPointKind::FileWrite ||
+                   pointKind == RiskPointKind::Environment) {
+            if (knownSafe) hazard = -1;
+            if (knownUnsafe) hazard = 2;
+        }
+        return clampScore(base + hazard + inputAdjustment + context);
+    }
+    const int kind = static_cast<int>(pointKind);
     if (kind == static_cast<int>(RiskPointKind::ArrayIndex) ||
         kind == static_cast<int>(RiskPointKind::Division) ||
         kind == static_cast<int>(RiskPointKind::Dereference)) {
@@ -810,11 +893,33 @@ int riskHeuristicScoreFromFeatures(const RiskFeatures& features) {
         int hazard = 1;
         if (knownSafe) hazard = -1;
         if (knownUnsafe) hazard = 3;
-        const int inputAdjustment =
-            values[kRiskFeatureFromInput] == 1 ? 2 : 0;
         return clampScore(base + hazard + inputAdjustment + context);
     }
     return clampScore(kBaseGoto + context);
+}
+
+int riskHeuristicScoreFromFeatures(const RiskFeatures& features) {
+    const auto& values = features.values;
+    RiskPointKind kind = RiskPointKind::Goto;
+    bool found = false;
+    const RiskPointKind typeKinds[] = {
+        RiskPointKind::ArrayIndex, RiskPointKind::Division, RiskPointKind::Dereference,
+        RiskPointKind::Call, RiskPointKind::Goto, RiskPointKind::Alloc,
+        RiskPointKind::Free, RiskPointKind::Autofree};
+    const int typeFeatureIndexes[] = {
+        kRiskFeatureArray, kRiskFeatureDivision, kRiskFeatureDereference,
+        kRiskFeatureCall, kRiskFeatureGoto, kRiskFeatureAlloc,
+        kRiskFeatureFree, kRiskFeatureAutofree};
+    for (std::size_t i = 0; i < sizeof(typeKinds) / sizeof(typeKinds[0]); ++i) {
+        if (values[static_cast<std::size_t>(typeFeatureIndexes[i])] == 1) {
+            kind = typeKinds[i];
+            found = true;
+            break;
+        }
+    }
+    if (!found) return clampScore(kBaseGoto + values[kRiskFeatureLoopDepth] +
+                                  values[kRiskFeatureInIf]);
+    return riskHeuristicScoreForKind(kind, features);
 }
 
 int riskFinalScore(int heuristicScore, int nnScore) {
@@ -840,8 +945,102 @@ const char* riskPointKindName(RiskPointKind kind) {
         case RiskPointKind::Alloc: return "alloc";
         case RiskPointKind::Free: return "free";
         case RiskPointKind::Autofree: return "autofree";
+        case RiskPointKind::FileOpen: return "file_open";
+        case RiskPointKind::FileWrite: return "file_write";
+        case RiskPointKind::ProcessExec: return "process_exec";
+        case RiskPointKind::Time: return "time";
+        case RiskPointKind::Environment: return "env";
     }
     return "unknown";
+}
+
+bool riskPointUsesNn(RiskPointKind kind) {
+    return static_cast<int>(kind) >= static_cast<int>(RiskPointKind::ArrayIndex) &&
+           static_cast<int>(kind) <= static_cast<int>(RiskPointKind::Autofree);
+}
+
+bool riskKindForBuiltinCallee(const std::string& callee, RiskPointKind& kind) {
+    if (callee == "sys_open" || callee == "sys_read" || callee == "sys_close" ||
+        callee == "sys_file_exists" || callee == "sys_file_size") {
+        kind = RiskPointKind::FileOpen;
+        return true;
+    }
+    if (callee == "sys_write") {
+        kind = RiskPointKind::FileWrite;
+        return true;
+    }
+    if (callee == "sys_exec" || callee == "sys_spawn" || callee == "sys_wait") {
+        kind = RiskPointKind::ProcessExec;
+        return true;
+    }
+    if (callee == "sys_time" || callee == "sys_sleep") {
+        kind = RiskPointKind::Time;
+        return true;
+    }
+    if (callee == "sys_get_env" || callee == "sys_set_env") {
+        kind = RiskPointKind::Environment;
+        return true;
+    }
+    return false;
+}
+
+bool riskKindForStdlibCallee(const std::string& callee, RiskPointKind& kind) {
+    if (callee == "read_file" || callee == "file_exists" || callee == "file_size") {
+        kind = RiskPointKind::FileOpen;
+        return true;
+    }
+    if (callee == "write_file") {
+        kind = RiskPointKind::FileWrite;
+        return true;
+    }
+    if (callee == "run_command" || callee == "execute_command" ||
+        callee == "start_process" || callee == "spawn_process" ||
+        callee == "wait_process") {
+        kind = RiskPointKind::ProcessExec;
+        return true;
+    }
+    if (callee == "current_time" || callee == "sleep") {
+        kind = RiskPointKind::Time;
+        return true;
+    }
+    if (callee == "get_env" || callee == "set_env") {
+        kind = RiskPointKind::Environment;
+        return true;
+    }
+    return false;
+}
+
+bool isDangerousCommand(const std::string& command, std::string& reason) {
+    std::string lower;
+    lower.reserve(command.size());
+    for (unsigned char c : command) {
+        if (c >= 'A' && c <= 'Z') lower.push_back(static_cast<char>(c - 'A' + 'a'));
+        else lower.push_back(static_cast<char>(c));
+    }
+    auto has = [&](const char* needle) { return lower.find(needle) != std::string::npos; };
+    static const char* kPatterns[] = {
+        "rm -rf", "rm -fr", "rmdir /s", "rd /s", "del /f", "del /q",
+        "format ", "mkfs", "shutdown", "reboot", "poweroff", "halt",
+        "dd if=", "diskpart", "bcdedit", "cipher /w", "reg delete",
+        "takeown", "icacls", "taskkill /f", "kill -9", "chmod 777",
+        "chown ", "sudo ", "net user", "sc delete", "wmic ",
+        "> /dev/sd", ">/dev/sd", "| sh", "|sh", "curl ", "wget ",
+        "powershell", "cmd.exe /c", "eval ", "del *", "rm *"};
+    for (const char* pattern : kPatterns) {
+        if (has(pattern)) {
+            reason = std::string("dangerous command pattern '") + pattern + "'";
+            return true;
+        }
+    }
+    if (has("rm ") && (has(" -r") || has(" -f"))) {
+        reason = "destructive recursive/forced removal command";
+        return true;
+    }
+    if (has("; rm") || has("&& rm") || has("& rm") || has("| rm")) {
+        reason = "chained destructive command";
+        return true;
+    }
+    return false;
 }
 
 void emitRiskNnFallback(std::ostream& out, int line, const std::string& reason) {
@@ -868,16 +1067,19 @@ std::string renderRiskReport(const std::vector<RiskPointRecord>& points,
         for (std::size_t i : order) {
             const RiskPointRecord& point = points[i];
             out << "  line " << point.line << ": " << point.text << " ";
+            const bool nnApplicable = riskPointUsesNn(point.kind) && point.nnScore >= 0;
             if (debug == RiskDebugMode::None) {
                 out << formatZone("risk=", point.finalScore, true);
             } else if (debug == RiskDebugMode::Nn) {
-                out << formatZone("nn=", point.nnScore, true);
+                if (nnApplicable) out << formatZone("nn=", point.nnScore, true);
+                else out << "nn=n/a";
             } else if (debug == RiskDebugMode::Heuristic) {
                 out << formatZone("heuristic=", point.heuristicScore, true);
             } else {
                 out << formatZone("risk=", point.finalScore, true) << " "
-                    << formatZone("heuristic=", point.heuristicScore, true) << " "
-                    << formatZone("nn=", point.nnScore, true);
+                    << formatZone("heuristic=", point.heuristicScore, true) << " ";
+                if (nnApplicable) out << formatZone("nn=", point.nnScore, true);
+                else out << "nn=n/a";
             }
             out << "\n";
         }
@@ -929,13 +1131,22 @@ RiskAnalysisResult RiskAnalyzer::analyzeDetailed(
         if (options.warnings != nullptr) emitRiskNnFallback(*options.warnings, 0, reason);
         result.fallbackCount = 1;
         for (auto& point : result.points) {
-            point.nnScore = point.heuristicScore;
+            if (riskPointUsesNn(point.kind)) {
+                point.nnScore = point.heuristicScore;
+            } else {
+                point.nnScore = -1;
+            }
             point.finalScore = point.heuristicScore;
         }
         result.report = renderRiskReport(result.points, options.debug);
         return result;
     }
     for (auto& point : result.points) {
+        if (!riskPointUsesNn(point.kind)) {
+            point.nnScore = -1;
+            point.finalScore = point.heuristicScore;
+            continue;
+        }
         int nnScore = 0;
         bool fallback = false;
         const int finalScore =
@@ -973,9 +1184,18 @@ RiskAnalysisResult RiskAnalyzer::analyzeWithCached(
             cached.features.line != current.features.line ||
             cached.features.col != current.features.col ||
             cached.features.text != current.features.text ||
-            cached.heuristicScore != current.heuristicScore ||
-            cached.nnScore < 1 || cached.nnScore > 10 ||
-            cached.finalScore != riskFinalScore(cached.heuristicScore, cached.nnScore)) {
+            cached.heuristicScore != current.heuristicScore) {
+            result.cacheConsistent = false;
+            return result;
+        }
+        if (riskPointUsesNn(current.kind)) {
+            if (cached.nnScore < 1 || cached.nnScore > 10 ||
+                cached.finalScore != riskFinalScore(cached.heuristicScore, cached.nnScore)) {
+                result.cacheConsistent = false;
+                return result;
+            }
+        } else if (cached.nnScore != -1 ||
+                   cached.finalScore != cached.heuristicScore) {
             result.cacheConsistent = false;
             return result;
         }
@@ -988,7 +1208,7 @@ RiskAnalysisResult RiskAnalyzer::analyzeWithCached(
         result.fallbackCount = 1;
         for (const auto& cached : cachedPoints) {
             RiskPointRecord record = cached;
-            record.nnScore = record.heuristicScore;
+            record.nnScore = riskPointUsesNn(record.kind) ? record.heuristicScore : -1;
             record.finalScore = record.heuristicScore;
             result.points.push_back(std::move(record));
         }
@@ -997,6 +1217,12 @@ RiskAnalysisResult RiskAnalyzer::analyzeWithCached(
     }
     for (const auto& cached : cachedPoints) {
         RiskPointRecord record = cached;
+        if (!riskPointUsesNn(record.kind)) {
+            record.nnScore = -1;
+            record.finalScore = record.heuristicScore;
+            result.points.push_back(std::move(record));
+            continue;
+        }
         if (cached.finalScore >= kRiskBoundaryThreshold) {
             int nnScore = 0;
             bool fallback = false;

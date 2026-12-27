@@ -35,8 +35,20 @@ else()
     set(RAHA_PLATFORM_SOURCE src/platform_posix.cpp)
 endif()
 
+set(RAHA_STDLIB_PATH "${CMAKE_CURRENT_SOURCE_DIR}/stdlib/std.rh")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${RAHA_STDLIB_PATH}")
+file(READ "${RAHA_STDLIB_PATH}" RAHA_STDLIB_SOURCE)
+string(REPLACE "\r\n" "\n" RAHA_STDLIB_SOURCE "${RAHA_STDLIB_SOURCE}")
+string(SHA256 RAHA_STDLIB_HASH "${RAHA_STDLIB_SOURCE}")
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/generated")
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/generated/stdlib_embed.hpp"
+"#pragma once\n\n"
+"inline const char* const kEmbeddedStdlibSource = R\"RAHASTDLIB(${RAHA_STDLIB_SOURCE})RAHASTDLIB\";\n"
+"inline const char* const kEmbeddedStdlibHash = \"${RAHA_STDLIB_HASH}\";\n")
+
 add_library(raha_core STATIC
     ${RAHA_PLATFORM_SOURCE}
+    src/stdlib.cpp
     src/diagnostic.cpp
     src/lexer.cpp
     src/ast.cpp
@@ -53,6 +65,7 @@ add_library(raha_core STATIC
     src/interpreter.cpp
 )
 target_include_directories(raha_core PUBLIC src)
+target_include_directories(raha_core PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 if(MSVC)
     target_compile_options(raha_core PRIVATE /utf-8 /W4)
 else()

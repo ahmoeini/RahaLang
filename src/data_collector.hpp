@@ -13,11 +13,11 @@
 
 namespace raha {
 
-// Stage 11 records only in-interpreter effects (none, guard, recover, leak,
-// fatal). The system-effect prefixes file_delete:<path>, file_write:<path>,
-// network_connect:<host>, and process_exec:<cmd> are reserved for a later
-// operating-system API stage and are not emitted here.
-enum class DataOutcome { None, Guard, Recover, Leak, Fatal };
+// Records in-interpreter outcomes (none, guard, recover, leak, fatal) and
+// successful operating-system effects (effect) using the prefixes
+// file_open:<path>, file_write:<path>, and process_exec:<cmd>.
+// file_delete:<path> and network_connect:<host> remain reserved.
+enum class DataOutcome { None, Guard, Recover, Leak, Fatal, Effect };
 
 const char* dataOutcomeName(DataOutcome outcome);
 std::string dataEffectText(DataOutcome outcome, const std::string& detail);
@@ -46,12 +46,14 @@ public:
     void failPointInternal(const std::string& reason);
     void recordLeak(const std::string& functionName, RiskPointKind kind, int line, int col,
                     std::uint64_t bytes);
+    void recordEffect(const std::string& effect);
 
 private:
     struct ActivePoint {
         const RiskPointRecord* point = nullptr;
         std::string functionName;
         std::string recoveryReason;
+        std::vector<std::string> effects;
     };
 
     using PointKey = std::tuple<std::string, int, int, int>;

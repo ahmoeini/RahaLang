@@ -1,0 +1,78 @@
+// Raha standard library (Stage 13).
+// This file is Raha source code embedded at build time and auto-imported.
+// These trusted wrappers are the public, safe API over the core sys_* builtins.
+
+function read_file(string path) {
+    handle = sys_open(path, "r")
+    if handle < 0 {
+        return ""
+    }
+    data = ""
+    chunk = sys_read(handle, 65536)
+    while len(chunk) > 0 {
+        data += chunk
+        chunk = sys_read(handle, 65536)
+    }
+    sys_close(handle)
+    return data
+}
+
+function write_file(string path, string data) {
+    handle = sys_open(path, "w")
+    if handle < 0 {
+        return false
+    }
+    written = sys_write(handle, data)
+    closed = sys_close(handle)
+    if written < 0 {
+        return false
+    }
+    if closed != 0 {
+        return false
+    }
+    return true
+}
+
+function file_exists(string path) {
+    return sys_file_exists(path)
+}
+
+function file_size(string path) {
+    return sys_file_size(path)
+}
+
+function run_command(string command) {
+    return sys_exec(command)
+}
+
+function execute_command(string command) {
+    return sys_exec(command)
+}
+
+function start_process(string command) {
+    return sys_spawn(command)
+}
+
+function spawn_process(string command) {
+    return sys_spawn(command)
+}
+
+function wait_process(handle) {
+    return sys_wait(handle)
+}
+
+function current_time() {
+    return sys_time()
+}
+
+function sleep(milliseconds) {
+    return sys_sleep(milliseconds)
+}
+
+function get_env(string name) {
+    return sys_get_env(name)
+}
+
+function set_env(string name, string value) {
+    return sys_set_env(name, value)
+}

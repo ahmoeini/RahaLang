@@ -6,11 +6,10 @@ It deliberately does not train, modify, or regenerate any neural-network
 weights in stage 11. Real training is planned for a later stage after enough
 labeled execution data has been collected.
 
-Records are labeled when ``effect`` is not ``"none"``. In stage 11, effects
-cover in-interpreter events (guard, recover, leak, fatal); system effects such
-as ``file_delete:<path>``, ``file_write:<path>``, ``network_connect:<host>``,
-and ``process_exec:<cmd>`` are reserved for after the operating-system API
-stage.
+Records are labeled when ``effect`` is not ``"none"``. Effects cover
+in-interpreter events (guard, recover, leak, fatal) plus the Stage 13
+operating-system effects (file_open, file_write, process_exec). New Stage 13
+risk kinds are accepted with ``nn`` set to null and heuristic-only scores.
 """
 
 import argparse
@@ -31,15 +30,16 @@ VALID_KINDS = {
     "alloc",
     "free",
     "autofree",
+    "file_open",
+    "file_write",
+    "process_exec",
+    "time",
+    "env",
 }
+HEURISTIC_ONLY_KINDS = {"file_open", "file_write", "process_exec", "time", "env"}
 VALID_ZONES = {"low", "boundary", "high"}
-VALID_OUTCOMES = {"none", "guard", "recover", "leak", "fatal"}
-RESERVED_FUTURE_EFFECT_PREFIXES = (
-    "file_delete:",
-    "file_write:",
-    "network_connect:",
-    "process_exec:",
-)
+VALID_OUTCOMES = {"none", "guard", "recover", "leak", "fatal", "effect"}
+RESERVED_FUTURE_EFFECT_PREFIXES = ("file_delete:", "network_connect:")
 
 
 def build_parser():
@@ -110,13 +110,23 @@ def validate_record(record, location):
         elif value not in (0, 1):
             raise ValueError(f"{location}: feature {index} must be 0 or 1")
 
-    for field in ("heuristic", "nn", "final"):
+    if record["kind"] not in VALID_KINDS:
+        raise ValueError(f"{location}: unknown point kind '{record['kind']}'")
+    for field in ("heuristic", "final"):
         value = record[field]
         if not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= 10:
             raise ValueError(f"{location}: {field} must be an integer from 1 to 10")
-
-    if record["kind"] not in VALID_KINDS:
-        raise ValueError(f"{location}: unknown point kind '{record['kind']}'")
+    if record["kind"] in HEURISTIC_ONLY_KINDS:
+        if record["nn"] is not None:
+            raise ValueError(
+                f"{location}: nn must be null for heuristic-only kind '{record['kind']}'"
+            )
+        if record["final"] != record["heuristic"]:
+            raise ValueError(f"{location}: final must equal heuristic for heuristic-only kinds")
+    else:
+        value = record["nn"]
+        if not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= 10:
+            raise ValueError(f"{location}: nn must be an integer from 1 to 10")
     if record["zone"] not in VALID_ZONES:
         raise ValueError(f"{location}: unknown zone '{record['zone']}'")
     if record["outcome"] not in VALID_OUTCOMES:

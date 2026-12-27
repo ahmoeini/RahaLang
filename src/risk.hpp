@@ -22,7 +22,12 @@ enum class RiskPointKind : int {
     Goto = 4,
     Alloc = 5,
     Free = 6,
-    Autofree = 7
+    Autofree = 7,
+    FileOpen = 8,
+    FileWrite = 9,
+    ProcessExec = 10,
+    Time = 11,
+    Environment = 12
 };
 
 enum class RiskDebugMode { None, Nn, Heuristic, Both };
@@ -74,9 +79,14 @@ public:
 };
 
 int riskHeuristicScoreFromFeatures(const RiskFeatures& features);
+int riskHeuristicScoreForKind(RiskPointKind kind, const RiskFeatures& features);
 int riskFinalScore(int heuristicScore, int nnScore);
 const char* riskZoneName(int score);
 const char* riskPointKindName(RiskPointKind kind);
+bool riskPointUsesNn(RiskPointKind kind);
+bool riskKindForBuiltinCallee(const std::string& callee, RiskPointKind& kind);
+bool riskKindForStdlibCallee(const std::string& callee, RiskPointKind& kind);
+bool isDangerousCommand(const std::string& command, std::string& reason);
 std::string renderRiskReport(const std::vector<RiskPointRecord>& points,
                              RiskDebugMode debug = RiskDebugMode::None);
 int combineRiskScores(const RiskFeatures& features, int heuristicScore,
