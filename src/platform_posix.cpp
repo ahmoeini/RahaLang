@@ -276,5 +276,29 @@ SysResult sysSetEnv(const std::string& name, const std::string& value) {
     return SysResult{0, SystemStatus::Ok};
 }
 
+// GUI is currently implemented only by the Win32 platform backend.
+SysResult sysCreateWindow(const std::string&, long long, long long) {
+    return failResult(SystemStatus::Unsupported);
+}
+SysResult sysShowWindow(long long) { return failResult(SystemStatus::Unsupported); }
+SysResult sysDestroyWindow(long long) { return failResult(SystemStatus::Unsupported); }
+SysResult sysPollEvent(long long, long long) { return failResult(SystemStatus::Unsupported); }
+SysResult sysWindowShouldClose(long long) { return failResult(SystemStatus::Unsupported); }
+SysResult sysEventKey(long long) { return failResult(SystemStatus::Unsupported); }
+SysResult sysEventX(long long) { return failResult(SystemStatus::Unsupported); }
+SysResult sysEventY(long long) { return failResult(SystemStatus::Unsupported); }
+SysResult sysEventButton(long long) { return failResult(SystemStatus::Unsupported); }
+SysResult sysEventWidth(long long) { return failResult(SystemStatus::Unsupported); }
+SysResult sysEventHeight(long long) { return failResult(SystemStatus::Unsupported); }
+SysResult sysBeginFrame(long long) { return failResult(SystemStatus::Unsupported); }
+SysResult sysClear(long long, long long) { return failResult(SystemStatus::Unsupported); }
+SysResult sysFillRect(long long, long long, long long, long long, long long, long long) {
+    return failResult(SystemStatus::Unsupported);
+}
+SysResult sysDrawText(long long, long long, long long, const std::string&, long long, long long) {
+    return failResult(SystemStatus::Unsupported);
+}
+SysResult sysEndFrame(long long) { return failResult(SystemStatus::Unsupported); }
+
 }  // namespace platform
 }  // namespace raha

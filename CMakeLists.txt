@@ -66,6 +66,9 @@ add_library(raha_core STATIC
 )
 target_include_directories(raha_core PUBLIC src)
 target_include_directories(raha_core PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+if(RAHA_PLATFORM_EFFECTIVE STREQUAL "win32")
+    target_link_libraries(raha_core PUBLIC user32 gdi32)
+endif()
 if(MSVC)
     target_compile_options(raha_core PRIVATE /utf-8 /W4)
 else()
@@ -92,6 +95,7 @@ add_executable(raha_tests
     tests/test_memory.cpp
     tests/test_examples.cpp
     tests/test_stage13.cpp
+    tests/test_stage14.cpp
 )
 target_link_libraries(raha_tests PRIVATE raha_core)
 target_include_directories(raha_tests PRIVATE tests)

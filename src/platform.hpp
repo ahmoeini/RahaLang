@@ -62,5 +62,38 @@ SysResult sysSleep(long long milliseconds);
 TextResult sysGetEnv(const std::string& name);
 SysResult sysSetEnv(const std::string& name, const std::string& value);
 
+// GUI windows.  Window handles are opaque non-negative integer identifiers
+// owned by the platform layer (separate from file/process handles).  Drawing
+// uses an off-screen backbuffer that is presented by sysEndFrame.  Colors are
+// packed 0xRRGGBB values.  Event codes returned by sysPollEvent:
+//   0 = none/timeout, 1 = quit, 2 = key_down, 3 = key_up, 4 = mouse_move,
+//   5 = mouse_down, 6 = mouse_up, 7 = resize.
+constexpr long long kGuiEventNone = 0;
+constexpr long long kGuiEventQuit = 1;
+constexpr long long kGuiEventKeyDown = 2;
+constexpr long long kGuiEventKeyUp = 3;
+constexpr long long kGuiEventMouseMove = 4;
+constexpr long long kGuiEventMouseDown = 5;
+constexpr long long kGuiEventMouseUp = 6;
+constexpr long long kGuiEventResize = 7;
+
+SysResult sysCreateWindow(const std::string& title, long long width, long long height);
+SysResult sysShowWindow(long long window);
+SysResult sysDestroyWindow(long long window);
+SysResult sysPollEvent(long long window, long long timeoutMs);
+SysResult sysWindowShouldClose(long long window);
+SysResult sysEventKey(long long window);
+SysResult sysEventX(long long window);
+SysResult sysEventY(long long window);
+SysResult sysEventButton(long long window);
+SysResult sysEventWidth(long long window);
+SysResult sysEventHeight(long long window);
+SysResult sysBeginFrame(long long window);
+SysResult sysClear(long long window, long long color);
+SysResult sysFillRect(long long window, long long x, long long y, long long width,
+                      long long height, long long color);
+SysResult sysDrawText(long long window, long long x, long long y,
+                      const std::string& text, long long size, long long color);
+SysResult sysEndFrame(long long window);
 }  // namespace platform
 }  // namespace raha

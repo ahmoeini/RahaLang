@@ -6,6 +6,7 @@
 #include <windows.h>
 
 #include <chrono>
+#include <deque>
 #include <map>
 #include <string>
 #include <vector>
@@ -108,6 +109,266 @@ std::map<long long, ProcessEntry>& processTable() {
 }
 
 long long nextProcessHandle = 1;
+
+struct GuiEvent {
+    long long type = 0;
+    long long key = 0;
+    long long x = 0;
+    long long y = 0;
+    long long button = 0;
+    long long width = 0;
+    long long height = 0;
+};
+
+struct WindowEntry {
+    HWND hwnd = nullptr;
+    int width = 0;
+    int height = 0;
+    bool shouldClose = false;
+
+    HDC memoryDC = nullptr;
+    HBITMAP backbuffer = nullptr;
+    HGDIOBJ oldBitmap = nullptr;
+
+    std::map<int, HFONT> fonts;
+    std::deque<GuiEvent> events;
+    GuiEvent lastEvent;
+};
+
+std::map<long long, WindowEntry>& windowTable() {
+    static std::map<long long, WindowEntry> table;
+    return table;
+}
+
+long long nextWindowHandle = 1;
+bool windowClassRegistered = false;
+
+const wchar_t* const kWindowClassName = L"RahaWindowClass";
+
+void releaseBackbuffer(WindowEntry& entry) {
+    if (entry.memoryDC != nullptr && entry.oldBitmap != nullptr) {
+        SelectObject(entry.memoryDC, entry.oldBitmap);
+        entry.oldBitmap = nullptr;
+    }
+    if (entry.backbuffer != nullptr) {
+        DeleteObject(entry.backbuffer);
+        entry.backbuffer = nullptr;
+    }
+    if (entry.memoryDC != nullptr) {
+        DeleteDC(entry.memoryDC);
+        entry.memoryDC = nullptr;
+    }
+}
+
+bool createBackbuffer(WindowEntry& entry, int width, int height) {
+    releaseBackbuffer(entry);
+    if (width <= 0 || height <= 0) return false;
+
+    entry.memoryDC = CreateCompatibleDC(nullptr);
+    if (entry.memoryDC == nullptr) return false;
+
+    BITMAPINFO bmi;
+    ZeroMemory(&bmi, sizeof(bmi));
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = width;
+    bmi.bmiHeader.biHeight = -height;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+
+    void* bits = nullptr;
+    entry.backbuffer =
+        CreateDIBSection(entry.memoryDC, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (entry.backbuffer == nullptr) {
+        DeleteDC(entry.memoryDC);
+        entry.memoryDC = nullptr;
+        return false;
+    }
+    entry.oldBitmap = SelectObject(entry.memoryDC, entry.backbuffer);
+    if (entry.oldBitmap == nullptr || entry.oldBitmap == HGDI_ERROR) {
+        entry.oldBitmap = nullptr;
+        DeleteObject(entry.backbuffer);
+        entry.backbuffer = nullptr;
+        DeleteDC(entry.memoryDC);
+        entry.memoryDC = nullptr;
+        return false;
+    }
+    return true;
+}
+
+COLORREF toColorRef(long long color) {
+    unsigned long long c = static_cast<unsigned long long>(color) & 0xFFFFFFULL;
+    return RGB(static_cast<BYTE>((c >> 16) & 0xFF), static_cast<BYTE>((c >> 8) & 0xFF),
+               static_cast<BYTE>(c & 0xFF));
+}
+
+WindowEntry* windowEntryFor(long long handle) {
+    auto& table = windowTable();
+    auto it = table.find(handle);
+    if (it == table.end()) return nullptr;
+    return &it->second;
+}
+
+WindowEntry* windowEntryForHwnd(HWND hwnd) {
+    if (hwnd == nullptr) return nullptr;
+    LONG_PTR handle = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    if (handle <= 0) return nullptr;
+    WindowEntry* entry = windowEntryFor(static_cast<long long>(handle));
+    if (entry == nullptr || entry->hwnd != hwnd) return nullptr;
+    return entry;
+}
+
+void pushEvent(WindowEntry& entry, const GuiEvent& event) { entry.events.push_back(event); }
+
+long long mouseCoordX(LPARAM lParam) { return static_cast<short>(LOWORD(lParam)); }
+long long mouseCoordY(LPARAM lParam) { return static_cast<short>(HIWORD(lParam)); }
+
+void pushMouseButtonEvent(WindowEntry& entry, long long type, int button, LPARAM lParam) {
+    GuiEvent event;
+    event.type = type;
+    event.button = button;
+    event.x = mouseCoordX(lParam);
+    event.y = mouseCoordY(lParam);
+    pushEvent(entry, event);
+}
+
+LRESULT CALLBACK windowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_NCCREATE) {
+        auto* create = reinterpret_cast<CREATESTRUCTW*>(lParam);
+        LONG_PTR handle = reinterpret_cast<LONG_PTR>(create->lpCreateParams);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, handle);
+        WindowEntry* entry = windowEntryFor(static_cast<long long>(handle));
+        if (entry != nullptr) entry->hwnd = hwnd;
+        return TRUE;
+    }
+
+    WindowEntry* entry = windowEntryForHwnd(hwnd);
+    switch (msg) {
+        case WM_CLOSE:
+            if (entry != nullptr) {
+                entry->shouldClose = true;
+                GuiEvent event;
+                event.type = kGuiEventQuit;
+                pushEvent(*entry, event);
+                ShowWindow(hwnd, SW_HIDE);
+            }
+            return 0;
+        case WM_SIZE:
+            if (entry != nullptr && wParam != SIZE_MINIMIZED) {
+                int width = static_cast<int>(LOWORD(lParam));
+                int height = static_cast<int>(HIWORD(lParam));
+                if (width > 0 && height > 0) {
+                    entry->width = width;
+                    entry->height = height;
+                    if (entry->memoryDC != nullptr) {
+                        createBackbuffer(*entry, width, height);
+                        GuiEvent event;
+                        event.type = kGuiEventResize;
+                        event.width = width;
+                        event.height = height;
+                        pushEvent(*entry, event);
+                    }
+                }
+            }
+            return 0;
+        case WM_PAINT: {
+            PAINTSTRUCT ps;
+            HDC dc = BeginPaint(hwnd, &ps);
+            if (entry != nullptr && entry->memoryDC != nullptr && entry->width > 0 &&
+                entry->height > 0) {
+                BitBlt(dc, 0, 0, entry->width, entry->height, entry->memoryDC, 0, 0, SRCCOPY);
+            }
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
+        case WM_KEYDOWN:
+        case WM_KEYUP:
+            if (entry != nullptr) {
+                GuiEvent event;
+                event.type = msg == WM_KEYDOWN ? kGuiEventKeyDown : kGuiEventKeyUp;
+                event.key = static_cast<long long>(wParam);
+                pushEvent(*entry, event);
+            }
+            return 0;
+        case WM_MOUSEMOVE:
+            if (entry != nullptr) {
+                GuiEvent event;
+                event.type = kGuiEventMouseMove;
+                event.x = mouseCoordX(lParam);
+                event.y = mouseCoordY(lParam);
+                pushEvent(*entry, event);
+            }
+            return 0;
+        case WM_LBUTTONDOWN:
+            if (entry != nullptr) pushMouseButtonEvent(*entry, kGuiEventMouseDown, 1, lParam);
+            return 0;
+        case WM_RBUTTONDOWN:
+            if (entry != nullptr) pushMouseButtonEvent(*entry, kGuiEventMouseDown, 2, lParam);
+            return 0;
+        case WM_MBUTTONDOWN:
+            if (entry != nullptr) pushMouseButtonEvent(*entry, kGuiEventMouseDown, 3, lParam);
+            return 0;
+        case WM_LBUTTONUP:
+            if (entry != nullptr) pushMouseButtonEvent(*entry, kGuiEventMouseUp, 1, lParam);
+            return 0;
+        case WM_RBUTTONUP:
+            if (entry != nullptr) pushMouseButtonEvent(*entry, kGuiEventMouseUp, 2, lParam);
+            return 0;
+        case WM_MBUTTONUP:
+            if (entry != nullptr) pushMouseButtonEvent(*entry, kGuiEventMouseUp, 3, lParam);
+            return 0;
+        case WM_DESTROY:
+            if (entry != nullptr) {
+                entry->hwnd = nullptr;
+                if (!entry->shouldClose) {
+                    entry->shouldClose = true;
+                    GuiEvent event;
+                    event.type = kGuiEventQuit;
+                    pushEvent(*entry, event);
+                }
+            }
+            return 0;
+        default:
+            break;
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+bool ensureWindowClassRegistered() {
+    if (windowClassRegistered) return true;
+    WNDCLASSEXW wc;
+    ZeroMemory(&wc, sizeof(wc));
+    wc.cbSize = sizeof(wc);
+    wc.style = CS_HREDRAW | CS_VREDRAW;
+    wc.lpfnWndProc = windowProc;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.hCursor = LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_ARROW));
+    wc.hbrBackground = nullptr;
+    wc.lpszClassName = kWindowClassName;
+    if (RegisterClassExW(&wc) == 0) {
+        DWORD err = GetLastError();
+        if (err != ERROR_CLASS_ALREADY_EXISTS) return false;
+    }
+    windowClassRegistered = true;
+    return true;
+}
+
+bool pumpOneMessage() {
+    MSG msg;
+    if (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE) == 0) return false;
+    if (msg.message == WM_QUIT) return false;
+    TranslateMessage(&msg);
+    DispatchMessageW(&msg);
+    return true;
+}
+
+bool popEvent(WindowEntry& entry, long long& typeOut) {
+    if (entry.events.empty()) return false;
+    entry.lastEvent = entry.events.front();
+    entry.events.pop_front();
+    typeOut = entry.lastEvent.type;
+    return true;
+}
 
 bool createShellProcess(const std::string& command, PROCESS_INFORMATION& pi) {
     std::wstring wideCommand;
@@ -379,6 +640,243 @@ SysResult sysSetEnv(const std::string& name, const std::string& value) {
     if (!SetEnvironmentVariableW(wideName.c_str(), wideValue.c_str())) {
         return failResult(SystemStatus::IoError);
     }
+    return SysResult{0, SystemStatus::Ok};
+}
+
+SysResult sysCreateWindow(const std::string& title, long long width, long long height) {
+    if (!isValidOsText(title) || width < 1 || width > 10000 || height < 1 || height > 10000) {
+        return failResult(SystemStatus::InvalidArgument);
+    }
+    std::wstring wideTitle;
+    if (!utf8ToWide(title, wideTitle)) return failResult(SystemStatus::InvalidArgument);
+    if (!ensureWindowClassRegistered()) return failResult(SystemStatus::IoError);
+
+    long long handle = nextWindowHandle++;
+    WindowEntry entry;
+    entry.width = static_cast<int>(width);
+    entry.height = static_cast<int>(height);
+    windowTable()[handle] = entry;
+
+    HWND hwnd = CreateWindowExW(
+        0, kWindowClassName, wideTitle.c_str(), WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
+        static_cast<int>(width), static_cast<int>(height), nullptr, nullptr,
+        GetModuleHandleW(nullptr), reinterpret_cast<LPVOID>(static_cast<LONG_PTR>(handle)));
+    if (hwnd == nullptr) {
+        windowTable().erase(handle);
+        return failResult(SystemStatus::IoError);
+    }
+
+    WindowEntry* created = windowEntryFor(handle);
+    if (created == nullptr) {
+        DestroyWindow(hwnd);
+        return failResult(SystemStatus::IoError);
+    }
+    created->hwnd = hwnd;
+    RECT rect;
+    if (GetClientRect(hwnd, &rect)) {
+        int clientWidth = rect.right - rect.left;
+        int clientHeight = rect.bottom - rect.top;
+        if (clientWidth > 0 && clientHeight > 0) {
+            created->width = clientWidth;
+            created->height = clientHeight;
+        }
+    }
+    if (!createBackbuffer(*created, created->width, created->height)) {
+        DestroyWindow(hwnd);
+        windowTable().erase(handle);
+        return failResult(SystemStatus::IoError);
+    }
+    return SysResult{handle, SystemStatus::Ok};
+}
+
+SysResult sysShowWindow(long long window) {
+    WindowEntry* entry = windowEntryFor(window);
+    if (entry == nullptr || entry->hwnd == nullptr) {
+        return failResult(SystemStatus::InvalidHandle);
+    }
+    ShowWindow(entry->hwnd, SW_SHOW);
+    UpdateWindow(entry->hwnd);
+    return SysResult{0, SystemStatus::Ok};
+}
+
+SysResult sysDestroyWindow(long long window) {
+    WindowEntry* entry = windowEntryFor(window);
+    if (entry == nullptr) return failResult(SystemStatus::InvalidHandle);
+    HWND hwnd = entry->hwnd;
+    for (auto& fontEntry : entry->fonts) {
+        if (fontEntry.second != nullptr) DeleteObject(fontEntry.second);
+    }
+    entry->fonts.clear();
+    releaseBackbuffer(*entry);
+    if (hwnd != nullptr) DestroyWindow(hwnd);
+    windowTable().erase(window);
+    return SysResult{0, SystemStatus::Ok};
+}
+
+SysResult sysPollEvent(long long window, long long timeoutMs) {
+    WindowEntry* entry = windowEntryFor(window);
+    if (entry == nullptr) return failResult(SystemStatus::InvalidHandle);
+    if (timeoutMs < 0 || timeoutMs > 2147483647LL) {
+        return failResult(SystemStatus::InvalidArgument);
+    }
+
+    long long type = kGuiEventNone;
+    if (popEvent(*entry, type)) return SysResult{type, SystemStatus::Ok};
+
+    if (timeoutMs == 0) {
+        while (pumpOneMessage()) {
+            if (popEvent(*entry, type)) return SysResult{type, SystemStatus::Ok};
+        }
+    } else {
+        auto deadline = std::chrono::steady_clock::now() +
+                        std::chrono::milliseconds(static_cast<long long>(timeoutMs));
+        while (true) {
+            if (pumpOneMessage() && popEvent(*entry, type)) {
+                return SysResult{type, SystemStatus::Ok};
+            }
+            if (std::chrono::steady_clock::now() >= deadline) break;
+            Sleep(1);
+        }
+    }
+
+    if (popEvent(*entry, type)) return SysResult{type, SystemStatus::Ok};
+    return SysResult{kGuiEventNone, SystemStatus::Ok};
+}
+
+SysResult sysWindowShouldClose(long long window) {
+    WindowEntry* entry = windowEntryFor(window);
+    if (entry == nullptr) return failResult(SystemStatus::InvalidHandle);
+    return SysResult{entry->shouldClose || entry->hwnd == nullptr ? 1 : 0, SystemStatus::Ok};
+}
+
+SysResult sysEventKey(long long window) {
+    WindowEntry* entry = windowEntryFor(window);
+    if (entry == nullptr) return failResult(SystemStatus::InvalidHandle);
+    return SysResult{entry->lastEvent.key, SystemStatus::Ok};
+}
+
+SysResult sysEventX(long long window) {
+    WindowEntry* entry = windowEntryFor(window);
+    if (entry == nullptr) return failResult(SystemStatus::InvalidHandle);
+    return SysResult{entry->lastEvent.x, SystemStatus::Ok};
+}
+
+SysResult sysEventY(long long window) {
+    WindowEntry* entry = windowEntryFor(window);
+    if (entry == nullptr) return failResult(SystemStatus::InvalidHandle);
+    return SysResult{entry->lastEvent.y, SystemStatus::Ok};
+}
+
+SysResult sysEventButton(long long window) {
+    WindowEntry* entry = windowEntryFor(window);
+    if (entry == nullptr) return failResult(SystemStatus::InvalidHandle);
+    return SysResult{entry->lastEvent.button, SystemStatus::Ok};
+}
+
+SysResult sysEventWidth(long long window) {
+    WindowEntry* entry = windowEntryFor(window);
+    if (entry == nullptr) return failResult(SystemStatus::InvalidHandle);
+    return SysResult{entry->lastEvent.width, SystemStatus::Ok};
+}
+
+SysResult sysEventHeight(long long window) {
+    WindowEntry* entry = windowEntryFor(window);
+    if (entry == nullptr) return failResult(SystemStatus::InvalidHandle);
+    return SysResult{entry->lastEvent.height, SystemStatus::Ok};
+}
+
+SysResult sysBeginFrame(long long window) {
+    WindowEntry* entry = windowEntryFor(window);
+    if (entry == nullptr) return failResult(SystemStatus::InvalidHandle);
+    return SysResult{0, SystemStatus::Ok};
+}
+
+SysResult sysClear(long long window, long long color) {
+    WindowEntry* entry = windowEntryFor(window);
+    if (entry == nullptr) return failResult(SystemStatus::InvalidHandle);
+    if (color < 0 || color > 0xFFFFFFLL) return failResult(SystemStatus::InvalidArgument);
+    if (entry->memoryDC == nullptr || entry->width <= 0 || entry->height <= 0) {
+        return failResult(SystemStatus::IoError);
+    }
+    RECT rect;
+    rect.left = 0;
+    rect.top = 0;
+    rect.right = entry->width;
+    rect.bottom = entry->height;
+    HBRUSH brush = CreateSolidBrush(toColorRef(color));
+    if (brush == nullptr) return failResult(SystemStatus::IoError);
+    FillRect(entry->memoryDC, &rect, brush);
+    DeleteObject(brush);
+    return SysResult{0, SystemStatus::Ok};
+}
+
+SysResult sysFillRect(long long window, long long x, long long y, long long width,
+                      long long height, long long color) {
+    WindowEntry* entry = windowEntryFor(window);
+    if (entry == nullptr) return failResult(SystemStatus::InvalidHandle);
+    if (color < 0 || color > 0xFFFFFFLL || width < 0 || height < 0) {
+        return failResult(SystemStatus::InvalidArgument);
+    }
+    if (entry->memoryDC == nullptr) return failResult(SystemStatus::IoError);
+    RECT rect;
+    rect.left = static_cast<LONG>(x);
+    rect.top = static_cast<LONG>(y);
+    rect.right = static_cast<LONG>(x + width);
+    rect.bottom = static_cast<LONG>(y + height);
+    HBRUSH brush = CreateSolidBrush(toColorRef(color));
+    if (brush == nullptr) return failResult(SystemStatus::IoError);
+    FillRect(entry->memoryDC, &rect, brush);
+    DeleteObject(brush);
+    return SysResult{0, SystemStatus::Ok};
+}
+
+SysResult sysDrawText(long long window, long long x, long long y, const std::string& text,
+                      long long size, long long color) {
+    WindowEntry* entry = windowEntryFor(window);
+    if (entry == nullptr) return failResult(SystemStatus::InvalidHandle);
+    if (!isValidOsText(text) || size < 1 || size > 1000 || color < 0 || color > 0xFFFFFFLL) {
+        return failResult(SystemStatus::InvalidArgument);
+    }
+    if (entry->memoryDC == nullptr) return failResult(SystemStatus::IoError);
+    if (text.empty()) return SysResult{0, SystemStatus::Ok};
+
+    std::wstring wideText;
+    if (!utf8ToWide(text, wideText)) return failResult(SystemStatus::InvalidArgument);
+
+    int fontKey = static_cast<int>(size);
+    auto fontIt = entry->fonts.find(fontKey);
+    HFONT font = nullptr;
+    if (fontIt == entry->fonts.end()) {
+        font = CreateFontW(-fontKey, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                           OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                           DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+        if (font == nullptr) return failResult(SystemStatus::IoError);
+        entry->fonts[fontKey] = font;
+    } else {
+        font = fontIt->second;
+    }
+
+    HGDIOBJ oldFont = SelectObject(entry->memoryDC, font);
+    int oldMode = SetBkMode(entry->memoryDC, TRANSPARENT);
+    COLORREF oldColor = SetTextColor(entry->memoryDC, toColorRef(color));
+    TextOutW(entry->memoryDC, static_cast<int>(x), static_cast<int>(y), wideText.c_str(),
+             static_cast<int>(wideText.size()));
+    SetTextColor(entry->memoryDC, oldColor);
+    SetBkMode(entry->memoryDC, oldMode);
+    if (oldFont != nullptr && oldFont != HGDI_ERROR) SelectObject(entry->memoryDC, oldFont);
+    return SysResult{0, SystemStatus::Ok};
+}
+
+SysResult sysEndFrame(long long window) {
+    WindowEntry* entry = windowEntryFor(window);
+    if (entry == nullptr) return failResult(SystemStatus::InvalidHandle);
+    if (entry->hwnd == nullptr || entry->memoryDC == nullptr) {
+        return failResult(SystemStatus::IoError);
+    }
+    HDC dc = GetDC(entry->hwnd);
+    if (dc == nullptr) return failResult(SystemStatus::IoError);
+    BitBlt(dc, 0, 0, entry->width, entry->height, entry->memoryDC, 0, 0, SRCCOPY);
+    ReleaseDC(entry->hwnd, dc);
     return SysResult{0, SystemStatus::Ok};
 }
 

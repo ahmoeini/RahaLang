@@ -140,6 +140,7 @@ Interpreter::Interpreter(std::ostream& out, InterpreterOptions options)
 }
 
 Interpreter::~Interpreter() {
+    closeOpenWindows();
     if (!outBuffer_.empty()) {
         try {
             flushOutput();
@@ -421,6 +422,13 @@ void Interpreter::closeOpenFileHandles() {
     fileHandles_.clear();
 }
 
+void Interpreter::closeOpenWindows() {
+    for (long long handle : windowHandles_) {
+        platform::sysDestroyWindow(handle);
+    }
+    windowHandles_.clear();
+}
+
 [[noreturn]] void Interpreter::sysGuardFail(const std::string& operation,
                                             const std::string& reason, int line,
                                             int col) const {
@@ -582,8 +590,10 @@ Interpreter::Cell& Interpreter::derefCell(const Value& pointerValue, int line, i
 
 void Interpreter::run(const Program& program, const std::string& cliStart) {
     closeOpenFileHandles();
+    closeOpenWindows();
     fileHandles_.clear();
     processHandles_.clear();
+    windowHandles_.clear();
     cells_.clear();
     freeCells_.clear();
     reservations_.clear();
@@ -618,18 +628,21 @@ void Interpreter::run(const Program& program, const std::string& cliStart) {
         cleanupLeaks();
         if (dataCollector_ != nullptr) dataCollector_->beginRun();
         closeOpenFileHandles();
+        closeOpenWindows();
         processHandles_.clear();
         exitCode_ = signal.code;
         return;
     } catch (...) {
         flushOutput();
         closeOpenFileHandles();
+        closeOpenWindows();
         processHandles_.clear();
         throw;
     }
     flushOutput();
     cleanupLeaks();
     closeOpenFileHandles();
+    closeOpenWindows();
     processHandles_.clear();
 }
 
@@ -2199,6 +2212,204 @@ Interpreter::CallResult Interpreter::invokeSysBuiltin(
         }
         throw SysExitSignal{static_cast<int>(code)};
     }
+
+    auto windowArg = [&](size_t index, long long& handle) -> bool {
+        handle = handleFrom(intArg(index));
+        if (handle < 0 || windowHandles_.find(handle) == windowHandles_.end()) {
+            invalid("invalid or unknown window handle " + std::to_string(handle));
+            return false;
+        }
+        return true;
+    };
+    auto rangeArg = [&](size_t index, long long minValue, long long maxValue,
+                        const std::string& message, long long& out) -> bool {
+        out = handleFrom(intArg(index));
+        if (out < minValue || out > maxValue) {
+            invalid(message);
+            return false;
+        }
+        return true;
+    };
+
+    if (callee == "sys_create_window") {
+        ensureArgs(3);
+        std::string title = stringArg(0);
+        long long width = handleFrom(intArg(1));
+        long long height = handleFrom(intArg(2));
+        if (!platform::isValidOsText(title)) {
+            invalid("invalid window title (not valid UTF-8 / contains NUL)");
+            return CallResult{true, Value(-1LL)};
+        }
+        if (width < 1 || width > 10000 || height < 1 || height > 10000) {
+            invalid("window dimensions must be between 1 and 10000");
+            return CallResult{true, Value(-1LL)};
+        }
+        platform::SysResult result = platform::sysCreateWindow(title, width, height);
+        if (!result.ok()) {
+            if (result.status == platform::SystemStatus::InvalidArgument) {
+                invalid("invalid window title or dimensions");
+            } else if (result.status == platform::SystemStatus::Unsupported) {
+                invalid("GUI windows are not supported on this platform");
+            }
+            return CallResult{true, Value(-1LL)};
+        }
+        windowHandles_.insert(result.value);
+        return CallResult{true, Value(result.value)};
+    }
+    if (callee == "sys_show_window" || callee == "sys_destroy_window") {
+        ensureArgs(1);
+        long long handle = -1;
+        if (!windowArg(0, handle)) return CallResult{true, Value(-1LL)};
+        platform::SysResult result = callee == "sys_show_window"
+                                         ? platform::sysShowWindow(handle)
+                                         : platform::sysDestroyWindow(handle);
+        if (callee == "sys_destroy_window") windowHandles_.erase(handle);
+        if (!result.ok()) {
+            if (result.status == platform::SystemStatus::InvalidHandle) {
+                invalid("invalid or unknown window handle " + std::to_string(handle));
+            }
+            return CallResult{true, Value(-1LL)};
+        }
+        return CallResult{true, Value(0LL)};
+    }
+    if (callee == "sys_poll_event") {
+        ensureArgs(2);
+        long long handle = -1;
+        if (!windowArg(0, handle)) return CallResult{true, Value(0LL)};
+        long long timeoutMs = 0;
+        if (!rangeArg(1, 0, 2147483647LL,
+                      "event timeout must be between 0 and 2147483647 milliseconds",
+                      timeoutMs)) {
+            return CallResult{true, Value(0LL)};
+        }
+        platform::SysResult result = platform::sysPollEvent(handle, timeoutMs);
+        if (!result.ok()) {
+            if (result.status == platform::SystemStatus::InvalidHandle) {
+                invalid("invalid or unknown window handle " + std::to_string(handle));
+            }
+            return CallResult{true, Value(0LL)};
+        }
+        return CallResult{true, Value(result.value)};
+    }
+    if (callee == "sys_window_should_close") {
+        ensureArgs(1);
+        long long handle = -1;
+        if (!windowArg(0, handle)) return CallResult{true, Value(false)};
+        platform::SysResult result = platform::sysWindowShouldClose(handle);
+        if (!result.ok()) {
+            if (result.status == platform::SystemStatus::InvalidHandle) {
+                invalid("invalid or unknown window handle " + std::to_string(handle));
+            }
+            return CallResult{true, Value(false)};
+        }
+        return CallResult{true, Value(result.value != 0)};
+    }
+    if (callee == "sys_event_key" || callee == "sys_event_x" || callee == "sys_event_y" ||
+        callee == "sys_event_button" || callee == "sys_event_width" ||
+        callee == "sys_event_height") {
+        ensureArgs(1);
+        long long handle = -1;
+        if (!windowArg(0, handle)) return CallResult{true, Value(-1LL)};
+        platform::SysResult result = platform::SysResult{0, platform::SystemStatus::Ok};
+        if (callee == "sys_event_key") result = platform::sysEventKey(handle);
+        else if (callee == "sys_event_x") result = platform::sysEventX(handle);
+        else if (callee == "sys_event_y") result = platform::sysEventY(handle);
+        else if (callee == "sys_event_button") result = platform::sysEventButton(handle);
+        else if (callee == "sys_event_width") result = platform::sysEventWidth(handle);
+        else result = platform::sysEventHeight(handle);
+        if (!result.ok()) {
+            if (result.status == platform::SystemStatus::InvalidHandle) {
+                invalid("invalid or unknown window handle " + std::to_string(handle));
+            }
+            return CallResult{true, Value(-1LL)};
+        }
+        return CallResult{true, Value(result.value)};
+    }
+    if (callee == "sys_begin_frame" || callee == "sys_end_frame") {
+        ensureArgs(1);
+        long long handle = -1;
+        if (!windowArg(0, handle)) return CallResult{true, Value(-1LL)};
+        platform::SysResult result = callee == "sys_begin_frame" ? platform::sysBeginFrame(handle)
+                                                                 : platform::sysEndFrame(handle);
+        if (!result.ok()) {
+            if (result.status == platform::SystemStatus::InvalidHandle) {
+                invalid("invalid or unknown window handle " + std::to_string(handle));
+            }
+            return CallResult{true, Value(-1LL)};
+        }
+        return CallResult{true, Value(0LL)};
+    }
+    if (callee == "sys_clear") {
+        ensureArgs(2);
+        long long handle = -1;
+        if (!windowArg(0, handle)) return CallResult{true, Value(-1LL)};
+        long long color = 0;
+        if (!rangeArg(1, 0, 0xFFFFFFLL, "color must be between 0x000000 and 0xFFFFFF",
+                      color)) {
+            return CallResult{true, Value(-1LL)};
+        }
+        platform::SysResult result = platform::sysClear(handle, color);
+        if (!result.ok()) {
+            if (result.status == platform::SystemStatus::InvalidHandle) {
+                invalid("invalid or unknown window handle " + std::to_string(handle));
+            }
+            return CallResult{true, Value(-1LL)};
+        }
+        return CallResult{true, Value(0LL)};
+    }
+    if (callee == "sys_fill_rect") {
+        ensureArgs(6);
+        long long handle = -1;
+        if (!windowArg(0, handle)) return CallResult{true, Value(-1LL)};
+        long long x = 0, y = 0, width = 0, height = 0, color = 0;
+        if (!rangeArg(1, INT_MIN, INT_MAX, "rectangle x coordinate is outside the int range",
+                      x) ||
+            !rangeArg(2, INT_MIN, INT_MAX, "rectangle y coordinate is outside the int range",
+                      y) ||
+            !rangeArg(3, 0, 1000000, "rectangle width must be between 0 and 1000000", width) ||
+            !rangeArg(4, 0, 1000000, "rectangle height must be between 0 and 1000000",
+                      height) ||
+            !rangeArg(5, 0, 0xFFFFFFLL, "color must be between 0x000000 and 0xFFFFFF",
+                      color)) {
+            return CallResult{true, Value(-1LL)};
+        }
+        platform::SysResult result = platform::sysFillRect(handle, x, y, width, height, color);
+        if (!result.ok()) {
+            if (result.status == platform::SystemStatus::InvalidHandle) {
+                invalid("invalid or unknown window handle " + std::to_string(handle));
+            }
+            return CallResult{true, Value(-1LL)};
+        }
+        return CallResult{true, Value(0LL)};
+    }
+    if (callee == "sys_draw_text") {
+        ensureArgs(6);
+        long long handle = -1;
+        if (!windowArg(0, handle)) return CallResult{true, Value(-1LL)};
+        long long x = 0, y = 0, size = 0, color = 0;
+        if (!rangeArg(1, INT_MIN, INT_MAX, "text x coordinate is outside the int range", x) ||
+            !rangeArg(2, INT_MIN, INT_MAX, "text y coordinate is outside the int range", y)) {
+            return CallResult{true, Value(-1LL)};
+        }
+        std::string text = stringArg(3);
+        if (!platform::isValidOsText(text)) {
+            invalid("invalid text (not valid UTF-8 / contains NUL)");
+            return CallResult{true, Value(-1LL)};
+        }
+        if (!rangeArg(4, 1, 1000, "text size must be between 1 and 1000", size) ||
+            !rangeArg(5, 0, 0xFFFFFFLL, "color must be between 0x000000 and 0xFFFFFF",
+                      color)) {
+            return CallResult{true, Value(-1LL)};
+        }
+        platform::SysResult result = platform::sysDrawText(handle, x, y, text, size, color);
+        if (!result.ok()) {
+            if (result.status == platform::SystemStatus::InvalidHandle) {
+                invalid("invalid or unknown window handle " + std::to_string(handle));
+            }
+            return CallResult{true, Value(-1LL)};
+        }
+        return CallResult{true, Value(0LL)};
+    }
     fail(expr.line, expr.col, "unknown built-in '" + callee + "'");
 }
 
@@ -2262,7 +2473,11 @@ Interpreter::CallResult Interpreter::invokeCall(CallExpr& expr,
     static const std::set<std::string> kSysBuiltins = {
         "sys_open", "sys_read", "sys_write", "sys_close", "sys_file_exists",
         "sys_file_size", "sys_exec", "sys_spawn", "sys_wait", "sys_time",
-        "sys_sleep", "sys_get_env", "sys_set_env", "sys_exit"};
+        "sys_sleep", "sys_get_env", "sys_set_env", "sys_exit",
+        "sys_create_window", "sys_show_window", "sys_destroy_window", "sys_poll_event",
+        "sys_window_should_close", "sys_event_key", "sys_event_x", "sys_event_y",
+        "sys_event_button", "sys_event_width", "sys_event_height", "sys_begin_frame",
+        "sys_clear", "sys_fill_rect", "sys_draw_text", "sys_end_frame"};
     if (kSysBuiltins.find(expr.callee) != kSysBuiltins.end() &&
         (forceBuiltin || !userFunction)) {
         if (!forceBuiltin && !sysAccessEnabled_) {

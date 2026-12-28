@@ -76,3 +76,78 @@ function get_env(string name) {
 function set_env(string name, string value) {
     return sys_set_env(name, value)
 }
+
+// GUI windows (Win32 backend implemented; POSIX currently reports unsupported).
+
+function create_window(string title, int width, int height) {
+    return sys_create_window(title, width, height)
+}
+
+function show_window(int window) {
+    return sys_show_window(window)
+}
+
+function destroy_window(int window) {
+    return sys_destroy_window(window)
+}
+
+function window_should_close(int window) {
+    return sys_window_should_close(window)
+}
+
+function poll_event(int window, int timeoutMs) {
+    return sys_poll_event(window, timeoutMs)
+}
+
+function event_key(int window) {
+    return sys_event_key(window)
+}
+
+function event_x(int window) {
+    return sys_event_x(window)
+}
+
+function event_y(int window) {
+    return sys_event_y(window)
+}
+
+function event_button(int window) {
+    return sys_event_button(window)
+}
+
+function event_width(int window) {
+    return sys_event_width(window)
+}
+
+function event_height(int window) {
+    return sys_event_height(window)
+}
+
+function begin_frame(int window) {
+    return sys_begin_frame(window)
+}
+
+function clear(int window, int color) {
+    return sys_clear(window, color)
+}
+
+function fill_rect(int window, int x, int y, int width, int height, int color) {
+    return sys_fill_rect(window, x, y, width, height, color)
+}
+
+function draw_text(int window, int x, int y, string text, int size, int color) {
+    return sys_draw_text(window, x, y, text, size, color)
+}
+
+function end_frame(int window) {
+    return sys_end_frame(window)
+}
+
+function event_none() { return 0 }
+function event_quit() { return 1 }
+function event_key_down() { return 2 }
+function event_key_up() { return 3 }
+function event_mouse_move() { return 4 }
+function event_mouse_down() { return 5 }
+function event_mouse_up() { return 6 }
+function event_resize() { return 7 }

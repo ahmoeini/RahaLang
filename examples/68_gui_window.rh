@@ -1,0 +1,23 @@
+// Desktop GUI example (Win32 backend; POSIX currently reports unsupported).
+// Run with: build/raha examples/68_gui_window.rh
+win = create_window("Raha GUI", 800, 600)
+
+if win >= 0 {
+    show_window(win)
+
+    while not window_should_close(win) {
+        ev = poll_event(win, 16)
+
+        if ev == event_quit() {
+            break
+        }
+
+        begin_frame(win)
+        clear(win, 2106412)              // 0x20242C dark blue-gray
+        fill_rect(win, 100, 100, 200, 80, 16746496)  // 0xFF8800 orange
+        draw_text(win, 110, 110, "Hello Raha", 24, 16777215)  // 0xFFFFFF white
+        end_frame(win)
+    }
+
+    destroy_window(win)
+}

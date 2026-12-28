@@ -1318,7 +1318,11 @@ StaticType Analyzer::analyzeCall(CallExpr& expr) {
     static const std::set<std::string> kSysBuiltins = {
         "sys_open", "sys_read", "sys_write", "sys_close", "sys_file_exists",
         "sys_file_size", "sys_exec", "sys_spawn", "sys_wait", "sys_time",
-        "sys_sleep", "sys_get_env", "sys_set_env", "sys_exit"};
+        "sys_sleep", "sys_get_env", "sys_set_env", "sys_exit",
+        "sys_create_window", "sys_show_window", "sys_destroy_window", "sys_poll_event",
+        "sys_window_should_close", "sys_event_key", "sys_event_x", "sys_event_y",
+        "sys_event_button", "sys_event_width", "sys_event_height", "sys_begin_frame",
+        "sys_clear", "sys_fill_rect", "sys_draw_text", "sys_end_frame"};
 
     if (kSysBuiltins.find(expr.callee) != kSysBuiltins.end() &&
         (currentTrustedStdlib_ || !userFunction)) {
@@ -1419,6 +1423,54 @@ StaticType Analyzer::analyzeCall(CallExpr& expr) {
             expectArgs(1);
             requireInt(0);
             return typeOf(StaticTypeKind::Void);
+        }
+        if (expr.callee == "sys_create_window") {
+            expectArgs(3);
+            requireString(0);
+            requireInt(1);
+            requireInt(2);
+            return typeOf(StaticTypeKind::Int);
+        }
+        if (expr.callee == "sys_show_window" || expr.callee == "sys_destroy_window" ||
+            expr.callee == "sys_event_key" || expr.callee == "sys_event_x" ||
+            expr.callee == "sys_event_y" || expr.callee == "sys_event_button" ||
+            expr.callee == "sys_event_width" || expr.callee == "sys_event_height" ||
+            expr.callee == "sys_begin_frame" || expr.callee == "sys_end_frame") {
+            expectArgs(1);
+            requireInt(0);
+            return typeOf(StaticTypeKind::Int);
+        }
+        if (expr.callee == "sys_poll_event") {
+            expectArgs(2);
+            requireInt(0);
+            requireInt(1);
+            return typeOf(StaticTypeKind::Int);
+        }
+        if (expr.callee == "sys_window_should_close") {
+            expectArgs(1);
+            requireInt(0);
+            return typeOf(StaticTypeKind::Bool);
+        }
+        if (expr.callee == "sys_clear") {
+            expectArgs(2);
+            requireInt(0);
+            requireInt(1);
+            return typeOf(StaticTypeKind::Int);
+        }
+        if (expr.callee == "sys_fill_rect") {
+            expectArgs(6);
+            for (size_t i = 0; i < 6; ++i) requireInt(i);
+            return typeOf(StaticTypeKind::Int);
+        }
+        if (expr.callee == "sys_draw_text") {
+            expectArgs(6);
+            requireInt(0);
+            requireInt(1);
+            requireInt(2);
+            requireString(3);
+            requireInt(4);
+            requireInt(5);
+            return typeOf(StaticTypeKind::Int);
         }
     }
 
