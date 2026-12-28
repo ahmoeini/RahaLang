@@ -3,6 +3,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cstdlib>
+#include <deque>
 #include <fcntl.h>
 #include <map>
 #include <string>
@@ -11,6 +12,13 @@
 #include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
+
+#ifdef RAHA_PLATFORM_HAVE_X11
+#include <X11/Xlib.h>
+#include <X11/Xutil.h>
+#include <X11/keysym.h>
+#include <sys/select.h>
+#endif
 
 namespace raha {
 namespace platform {
@@ -276,7 +284,495 @@ SysResult sysSetEnv(const std::string& name, const std::string& value) {
     return SysResult{0, SystemStatus::Ok};
 }
 
-// GUI is currently implemented only by the Win32 platform backend.
+#ifdef RAHA_PLATFORM_HAVE_X11
+
+namespace {
+
+struct GuiEvent {
+    long long type = 0;
+    long long key = 0;
+    long long x = 0;
+    long long y = 0;
+    long long button = 0;
+    long long width = 0;
+    long long height = 0;
+};
+
+struct WindowEntry {
+    ::Window xwindow = 0;
+    int width = 0;
+    int height = 0;
+    bool shouldClose = false;
+
+    Pixmap backbuffer = 0;
+    GC gc = nullptr;
+    std::map<int, XFontSet> fontSets;
+    std::deque<GuiEvent> events;
+    GuiEvent lastEvent;
+};
+
+std::map<long long, WindowEntry>& windowTable() {
+    static std::map<long long, WindowEntry> table;
+    return table;
+}
+
+std::map<::Window, long long>& windowIdTable() {
+    static std::map<::Window, long long> table;
+    return table;
+}
+
+long long nextWindowHandle = 1;
+Display* guiDisplayPtr = nullptr;
+bool guiDisplayOpened = false;
+
+Display* guiDisplay() {
+    if (!guiDisplayOpened) {
+        guiDisplayOpened = true;
+        guiDisplayPtr = XOpenDisplay(nullptr);
+    }
+    return guiDisplayPtr;
+}
+
+Atom wmDeleteAtom() {
+    static Atom atom = None;
+    if (atom == None && guiDisplay() != nullptr) {
+        atom = XInternAtom(guiDisplay(), "WM_DELETE_WINDOW", False);
+    }
+    return atom;
+}
+
+WindowEntry* windowEntryFor(long long handle) {
+    auto& table = windowTable();
+    auto it = table.find(handle);
+    if (it == table.end()) return nullptr;
+    return &it->second;
+}
+
+WindowEntry* windowEntryForXWindow(::Window xwindow) {
+    auto& ids = windowIdTable();
+    auto idIt = ids.find(xwindow);
+    if (idIt == ids.end()) return nullptr;
+    return windowEntryFor(idIt->second);
+}
+
+void releaseBackbuffer(Display* display, WindowEntry& entry) {
+    if (entry.gc != nullptr) {
+        XFreeGC(display, entry.gc);
+        entry.gc = nullptr;
+    }
+    if (entry.backbuffer != 0) {
+        XFreePixmap(display, entry.backbuffer);
+        entry.backbuffer = 0;
+    }
+}
+
+bool createBackbuffer(Display* display, WindowEntry& entry, int width, int height) {
+    releaseBackbuffer(display, entry);
+    if (entry.xwindow == 0 || width <= 0 || height <= 0) return false;
+    int screen = DefaultScreen(display);
+    entry.backbuffer =
+        XCreatePixmap(display, entry.xwindow, static_cast<unsigned int>(width),
+                      static_cast<unsigned int>(height),
+                      static_cast<unsigned int>(DefaultDepth(display, screen)));
+    if (entry.backbuffer == 0) return false;
+    entry.gc = XCreateGC(display, entry.backbuffer, 0, nullptr);
+    if (entry.gc == nullptr) {
+        XFreePixmap(display, entry.backbuffer);
+        entry.backbuffer = 0;
+        return false;
+    }
+    return true;
+}
+
+unsigned long allocateColor(Display* display, long long color) {
+    int screen = DefaultScreen(display);
+    XColor xcolor;
+    unsigned long c = static_cast<unsigned long>(color) & 0xFFFFFFUL;
+    xcolor.red = static_cast<unsigned short>(((c >> 16) & 0xFF) * 257);
+    xcolor.green = static_cast<unsigned short>(((c >> 8) & 0xFF) * 257);
+    xcolor.blue = static_cast<unsigned short>((c & 0xFF) * 257);
+    xcolor.flags = DoRed | DoGreen | DoBlue;
+    if (XAllocColor(display, DefaultColormap(display, screen), &xcolor) != 0) {
+        return xcolor.pixel;
+    }
+    return BlackPixel(display, screen);
+}
+
+XFontSet fontSetFor(Display* display, WindowEntry& entry, int size) {
+    auto it = entry.fontSets.find(size);
+    if (it != entry.fontSets.end()) return it->second;
+
+    std::string pattern = "-misc-fixed-*-*-*-*-*-" + std::to_string(size * 10) + "-*-*-*-*-*-*";
+    char** missingList = nullptr;
+    int missingCount = 0;
+    char* defaultString = nullptr;
+    XFontSet fontSet =
+        XCreateFontSet(display, pattern.c_str(), &missingList, &missingCount, &defaultString);
+    if (missingList != nullptr) XFreeStringList(missingList);
+    if (fontSet == nullptr) {
+        missingList = nullptr;
+        missingCount = 0;
+        defaultString = nullptr;
+        fontSet = XCreateFontSet(display, "fixed", &missingList, &missingCount, &defaultString);
+        if (missingList != nullptr) XFreeStringList(missingList);
+    }
+    entry.fontSets[size] = fontSet;
+    return fontSet;
+}
+
+void pushEvent(WindowEntry& entry, const GuiEvent& event) { entry.events.push_back(event); }
+
+bool popEvent(WindowEntry& entry, long long& typeOut) {
+    if (entry.events.empty()) return false;
+    entry.lastEvent = entry.events.front();
+    entry.events.pop_front();
+    typeOut = entry.lastEvent.type;
+    return true;
+}
+
+void pushQuitEvent(WindowEntry& entry) {
+    GuiEvent event;
+    event.type = kGuiEventQuit;
+    pushEvent(entry, event);
+}
+
+void processXEvent(Display* display, XEvent& event) {
+    if (event.type == ClientMessage) {
+        if (event.xclient.data.l[0] == static_cast<long>(wmDeleteAtom())) {
+            WindowEntry* entry = windowEntryForXWindow(event.xclient.window);
+            if (entry != nullptr) {
+                entry->shouldClose = true;
+                pushQuitEvent(*entry);
+            }
+        }
+        return;
+    }
+    if (event.type == DestroyNotify) {
+        WindowEntry* entry = windowEntryForXWindow(event.xdestroywindow.window);
+        if (entry != nullptr) {
+            windowIdTable().erase(event.xdestroywindow.window);
+            entry->xwindow = 0;
+            if (!entry->shouldClose) {
+                entry->shouldClose = true;
+                pushQuitEvent(*entry);
+            }
+        }
+        return;
+    }
+
+    WindowEntry* entry = windowEntryForXWindow(event.xany.window);
+    if (entry == nullptr) return;
+
+    switch (event.type) {
+        case ConfigureNotify: {
+            int width = event.xconfigure.width;
+            int height = event.xconfigure.height;
+            if (width > 0 && height > 0 && (width != entry->width || height != entry->height)) {
+                bool hadBuffer = entry->backbuffer != 0;
+                entry->width = width;
+                entry->height = height;
+                if (hadBuffer) {
+                    createBackbuffer(display, *entry, width, height);
+                    GuiEvent guiEvent;
+                    guiEvent.type = kGuiEventResize;
+                    guiEvent.width = width;
+                    guiEvent.height = height;
+                    pushEvent(*entry, guiEvent);
+                }
+            }
+            break;
+        }
+        case Expose:
+            if (entry->xwindow != 0 && entry->backbuffer != 0 && entry->gc != nullptr) {
+                XCopyArea(display, entry->backbuffer, entry->xwindow, entry->gc, 0, 0,
+                          static_cast<unsigned int>(entry->width),
+                          static_cast<unsigned int>(entry->height), 0, 0);
+                XFlush(display);
+            }
+            break;
+        case KeyPress:
+        case KeyRelease: {
+            GuiEvent guiEvent;
+            guiEvent.type = event.type == KeyPress ? kGuiEventKeyDown : kGuiEventKeyUp;
+            KeySym sym = XLookupKeysym(&event.xkey, 0);
+            guiEvent.key = static_cast<long long>(sym);
+            pushEvent(*entry, guiEvent);
+            break;
+        }
+        case ButtonPress:
+        case ButtonRelease: {
+            GuiEvent guiEvent;
+            guiEvent.type = event.type == ButtonPress ? kGuiEventMouseDown : kGuiEventMouseUp;
+            guiEvent.button = static_cast<long long>(event.xbutton.button);
+            guiEvent.x = event.xbutton.x;
+            guiEvent.y = event.xbutton.y;
+            pushEvent(*entry, guiEvent);
+            break;
+        }
+        case MotionNotify: {
+            GuiEvent guiEvent;
+            guiEvent.type = kGuiEventMouseMove;
+            guiEvent.x = event.xmotion.x;
+            guiEvent.y = event.xmotion.y;
+            pushEvent(*entry, guiEvent);
+            break;
+        }
+        default:
+            break;
+    }
+}
+
+void pumpPendingEvents(Display* display) {
+    while (XPending(display) > 0) {
+        XEvent event;
+        XNextEvent(display, &event);
+        processXEvent(display, event);
+    }
+}
+
+}  // namespace
+
+SysResult sysCreateWindow(const std::string& title, long long width, long long height) {
+    if (!isValidOsText(title) || width < 1 || width > 10000 || height < 1 || height > 10000) {
+        return failResult(SystemStatus::InvalidArgument);
+    }
+    Display* display = guiDisplay();
+    if (display == nullptr) return failResult(SystemStatus::IoError);
+
+    int screen = DefaultScreen(display);
+    ::Window xwindow =
+        XCreateSimpleWindow(display, RootWindow(display, screen), 0, 0,
+                            static_cast<unsigned int>(width), static_cast<unsigned int>(height),
+                            0, BlackPixel(display, screen), WhitePixel(display, screen));
+    if (xwindow == 0) return failResult(SystemStatus::IoError);
+
+    XStoreName(display, xwindow, title.c_str());
+    Atom utf8 = XInternAtom(display, "UTF8_STRING", True);
+    if (utf8 != None) {
+        XChangeProperty(display, xwindow, XInternAtom(display, "_NET_WM_NAME", False), utf8, 8,
+                        PropModeReplace, reinterpret_cast<const unsigned char*>(title.data()),
+                        static_cast<int>(title.size()));
+    }
+    Atom wmDelete = wmDeleteAtom();
+    if (wmDelete != None) XSetWMProtocols(display, xwindow, &wmDelete, 1);
+    XSelectInput(display, xwindow,
+                 ExposureMask | KeyPressMask | KeyReleaseMask | ButtonPressMask |
+                     ButtonReleaseMask | PointerMotionMask | StructureNotifyMask);
+
+    long long handle = nextWindowHandle++;
+    WindowEntry entry;
+    entry.xwindow = xwindow;
+    entry.width = static_cast<int>(width);
+    entry.height = static_cast<int>(height);
+    if (!createBackbuffer(display, entry, entry.width, entry.height)) {
+        XDestroyWindow(display, xwindow);
+        XFlush(display);
+        return failResult(SystemStatus::IoError);
+    }
+    windowTable()[handle] = entry;
+    windowIdTable()[xwindow] = handle;
+    XFlush(display);
+    return SysResult{handle, SystemStatus::Ok};
+}
+
+SysResult sysShowWindow(long long window) {
+    Display* display = guiDisplay();
+    WindowEntry* entry = windowEntryFor(window);
+    if (display == nullptr || entry == nullptr || entry->xwindow == 0) {
+        return failResult(SystemStatus::InvalidHandle);
+    }
+    XMapWindow(display, entry->xwindow);
+    XFlush(display);
+    return SysResult{0, SystemStatus::Ok};
+}
+
+SysResult sysDestroyWindow(long long window) {
+    Display* display = guiDisplay();
+    WindowEntry* entry = windowEntryFor(window);
+    if (entry == nullptr) return failResult(SystemStatus::InvalidHandle);
+    if (display != nullptr) {
+        for (auto& fontEntry : entry->fontSets) {
+            if (fontEntry.second != nullptr) XFreeFontSet(display, fontEntry.second);
+        }
+        entry->fontSets.clear();
+        releaseBackbuffer(display, *entry);
+        if (entry->xwindow != 0) {
+            windowIdTable().erase(entry->xwindow);
+            XDestroyWindow(display, entry->xwindow);
+            XFlush(display);
+        }
+    }
+    windowTable().erase(window);
+    return SysResult{0, SystemStatus::Ok};
+}
+
+SysResult sysPollEvent(long long window, long long timeoutMs) {
+    WindowEntry* entry = windowEntryFor(window);
+    if (entry == nullptr) return failResult(SystemStatus::InvalidHandle);
+    if (timeoutMs < 0 || timeoutMs > 2147483647LL) {
+        return failResult(SystemStatus::InvalidArgument);
+    }
+    Display* display = guiDisplay();
+    if (display == nullptr) return failResult(SystemStatus::IoError);
+
+    long long type = kGuiEventNone;
+    if (popEvent(*entry, type)) return SysResult{type, SystemStatus::Ok};
+
+    if (timeoutMs == 0) {
+        pumpPendingEvents(display);
+        if (popEvent(*entry, type)) return SysResult{type, SystemStatus::Ok};
+        return SysResult{kGuiEventNone, SystemStatus::Ok};
+    }
+
+    auto deadline = std::chrono::steady_clock::now() +
+                    std::chrono::milliseconds(static_cast<long long>(timeoutMs));
+    int connection = ConnectionNumber(display);
+    while (true) {
+        pumpPendingEvents(display);
+        if (popEvent(*entry, type)) return SysResult{type, SystemStatus::Ok};
+        auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) break;
+        auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now);
+        long long waitMs = remaining.count();
+        if (waitMs < 0) waitMs = 0;
+        fd_set fds;
+        FD_ZERO(&fds);
+        FD_SET(connection, &fds);
+        struct timeval tv;
+        tv.tv_sec = static_cast<long>(waitMs / 1000);
+        tv.tv_usec = static_cast<long>((waitMs % 1000) * 1000);
+        int ready = select(connection + 1, &fds, nullptr, nullptr, &tv);
+        if (ready < 0 && errno != EINTR) break;
+        if (ready > 0) pumpPendingEvents(display);
+    }
+    if (popEvent(*entry, type)) return SysResult{type, SystemStatus::Ok};
+    return SysResult{kGuiEventNone, SystemStatus::Ok};
+}
+
+SysResult sysWindowShouldClose(long long window) {
+    WindowEntry* entry = windowEntryFor(window);
+    if (entry == nullptr) return failResult(SystemStatus::InvalidHandle);
+    return SysResult{entry->shouldClose || entry->xwindow == 0 ? 1 : 0, SystemStatus::Ok};
+}
+
+SysResult sysEventKey(long long window) {
+    WindowEntry* entry = windowEntryFor(window);
+    if (entry == nullptr) return failResult(SystemStatus::InvalidHandle);
+    return SysResult{entry->lastEvent.key, SystemStatus::Ok};
+}
+
+SysResult sysEventX(long long window) {
+    WindowEntry* entry = windowEntryFor(window);
+    if (entry == nullptr) return failResult(SystemStatus::InvalidHandle);
+    return SysResult{entry->lastEvent.x, SystemStatus::Ok};
+}
+
+SysResult sysEventY(long long window) {
+    WindowEntry* entry = windowEntryFor(window);
+    if (entry == nullptr) return failResult(SystemStatus::InvalidHandle);
+    return SysResult{entry->lastEvent.y, SystemStatus::Ok};
+}
+
+SysResult sysEventButton(long long window) {
+    WindowEntry* entry = windowEntryFor(window);
+    if (entry == nullptr) return failResult(SystemStatus::InvalidHandle);
+    return SysResult{entry->lastEvent.button, SystemStatus::Ok};
+}
+
+SysResult sysEventWidth(long long window) {
+    WindowEntry* entry = windowEntryFor(window);
+    if (entry == nullptr) return failResult(SystemStatus::InvalidHandle);
+    return SysResult{entry->lastEvent.width, SystemStatus::Ok};
+}
+
+SysResult sysEventHeight(long long window) {
+    WindowEntry* entry = windowEntryFor(window);
+    if (entry == nullptr) return failResult(SystemStatus::InvalidHandle);
+    return SysResult{entry->lastEvent.height, SystemStatus::Ok};
+}
+
+SysResult sysBeginFrame(long long window) {
+    WindowEntry* entry = windowEntryFor(window);
+    if (entry == nullptr) return failResult(SystemStatus::InvalidHandle);
+    return SysResult{0, SystemStatus::Ok};
+}
+
+SysResult sysClear(long long window, long long color) {
+    Display* display = guiDisplay();
+    WindowEntry* entry = windowEntryFor(window);
+    if (entry == nullptr) return failResult(SystemStatus::InvalidHandle);
+    if (color < 0 || color > 0xFFFFFFLL) return failResult(SystemStatus::InvalidArgument);
+    if (display == nullptr || entry->backbuffer == 0 || entry->gc == nullptr) {
+        return failResult(SystemStatus::IoError);
+    }
+    XSetForeground(display, entry->gc, allocateColor(display, color));
+    XFillRectangle(display, entry->backbuffer, entry->gc, 0, 0,
+                   static_cast<unsigned int>(entry->width),
+                   static_cast<unsigned int>(entry->height));
+    return SysResult{0, SystemStatus::Ok};
+}
+
+SysResult sysFillRect(long long window, long long x, long long y, long long width,
+                      long long height, long long color) {
+    Display* display = guiDisplay();
+    WindowEntry* entry = windowEntryFor(window);
+    if (entry == nullptr) return failResult(SystemStatus::InvalidHandle);
+    if (color < 0 || color > 0xFFFFFFLL || width < 0 || height < 0) {
+        return failResult(SystemStatus::InvalidArgument);
+    }
+    if (display == nullptr || entry->backbuffer == 0 || entry->gc == nullptr) {
+        return failResult(SystemStatus::IoError);
+    }
+    XSetForeground(display, entry->gc, allocateColor(display, color));
+    XFillRectangle(display, entry->backbuffer, entry->gc, static_cast<int>(x),
+                   static_cast<int>(y), static_cast<unsigned int>(width),
+                   static_cast<unsigned int>(height));
+    return SysResult{0, SystemStatus::Ok};
+}
+
+SysResult sysDrawText(long long window, long long x, long long y, const std::string& text,
+                      long long size, long long color) {
+    Display* display = guiDisplay();
+    WindowEntry* entry = windowEntryFor(window);
+    if (entry == nullptr) return failResult(SystemStatus::InvalidHandle);
+    if (!isValidOsText(text) || size < 1 || size > 1000 || color < 0 || color > 0xFFFFFFLL) {
+        return failResult(SystemStatus::InvalidArgument);
+    }
+    if (display == nullptr || entry->backbuffer == 0 || entry->gc == nullptr) {
+        return failResult(SystemStatus::IoError);
+    }
+    if (text.empty()) return SysResult{0, SystemStatus::Ok};
+
+    XFontSet fontSet = fontSetFor(display, *entry, static_cast<int>(size));
+    XSetForeground(display, entry->gc, allocateColor(display, color));
+    if (fontSet != nullptr) {
+        Xutf8DrawString(display, entry->backbuffer, entry->gc, fontSet, static_cast<int>(x),
+                        static_cast<int>(y), text.data(), static_cast<int>(text.size()));
+    } else {
+        XDrawString(display, entry->backbuffer, entry->gc, static_cast<int>(x),
+                    static_cast<int>(y), text.data(), static_cast<int>(text.size()));
+    }
+    return SysResult{0, SystemStatus::Ok};
+}
+
+SysResult sysEndFrame(long long window) {
+    Display* display = guiDisplay();
+    WindowEntry* entry = windowEntryFor(window);
+    if (entry == nullptr) return failResult(SystemStatus::InvalidHandle);
+    if (display == nullptr || entry->xwindow == 0 || entry->backbuffer == 0 ||
+        entry->gc == nullptr) {
+        return failResult(SystemStatus::IoError);
+    }
+    XCopyArea(display, entry->backbuffer, entry->xwindow, entry->gc, 0, 0,
+              static_cast<unsigned int>(entry->width),
+              static_cast<unsigned int>(entry->height), 0, 0);
+    XFlush(display);
+    return SysResult{0, SystemStatus::Ok};
+}
+
+#else
+
+// No X11 development libraries were found at configure time.
 SysResult sysCreateWindow(const std::string&, long long, long long) {
     return failResult(SystemStatus::Unsupported);
 }
@@ -299,6 +795,8 @@ SysResult sysDrawText(long long, long long, long long, const std::string&, long 
     return failResult(SystemStatus::Unsupported);
 }
 SysResult sysEndFrame(long long) { return failResult(SystemStatus::Unsupported); }
+
+#endif
 
 }  // namespace platform
 }  // namespace raha

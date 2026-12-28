@@ -1,4 +1,4 @@
-// Desktop GUI example (Win32 backend; POSIX currently reports unsupported).
+// Desktop GUI example (Win32/GDI backend; POSIX uses X11 when available).
 // Run with: build/raha examples/68_gui_window.rh
 win = create_window("Raha GUI", 800, 600)
 

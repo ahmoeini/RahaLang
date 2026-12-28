@@ -630,7 +630,7 @@ The cache format version is now `5` with interpreter identifier `raha-0.11.0`; o
 
 ### Desktop GUI Layer (Win32 Backend)
 
-Stage 14 adds a polling-based, immediate-mode GUI layer on top of the neutral platform interface in `src/platform.hpp`. All Win32/GDI code stays in `src/platform_win32.cpp`; core interpreter sources remain OS-neutral. The POSIX backend currently exports the same functions and returns `Unsupported`.
+Stage 14 adds a polling-based, immediate-mode GUI layer on top of the neutral platform interface in `src/platform.hpp`. All Win32/GDI code stays in `src/platform_win32.cpp` and all X11 code stays in `src/platform_posix.cpp`; core interpreter sources remain OS-neutral. On POSIX, CMake detects X11 (`find_package(X11 QUIET)`): when available, the Xlib backend is compiled and linked; when X11 development libraries are not found (or no display is available), the same functions return `Unsupported`/`IoError` without breaking the build.
 
 The core builtins are `sys_create_window(title, width, height)` (window handle or `-1`; dimensions `1..10000`), `sys_show_window(window)`, `sys_destroy_window(window)`, `sys_poll_event(window, timeout_ms)` (event code; `0` on timeout), `sys_window_should_close(window)` (bool), event queries `sys_event_key`, `sys_event_x`, `sys_event_y`, `sys_event_button`, `sys_event_width`, and `sys_event_height`, and frame drawing `sys_begin_frame`, `sys_clear`, `sys_fill_rect`, `sys_draw_text`, and `sys_end_frame`. Colors are packed `0xRRGGBB` integer values written in decimal (for example `16746496` is orange `0xFF8800`, since Raha has no hex literals). Window handles are separate from file/process handles, and direct access to `sys_*` still requires `--sys-access` or `sysAccess = true`.
 
