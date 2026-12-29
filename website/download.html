@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Download — Raha Lang</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="site">
+  <div class="nav">
+    <a class="brand" href="index.html">Raha <span>Lang</span></a>
+    <nav>
+      <a href="index.html">Home</a>
+      <a href="docs.html">Docs</a>
+      <a href="packages.html">Package Manager</a>
+      <a href="server.html">Server &amp; Mirrors</a>
+      <a href="status.html">Project Status</a>
+      <a class="active" href="download.html">Download</a>
+    </nav>
+  </div>
+</header>
+<main>
+  <h1>Download Raha Lang</h1>
+  <p>
+    The project distribution is built in the <code>build</code> directory. The
+    <code>RahaLang.zip</code> archive contains the build output and this website.
+  </p>
+
+  <section class="grid">
+    <article class="card">
+      <h3>Full Package (ZIP)</h3>
+      <p>Download the ready-to-use project output from the build directory.</p>
+      <div class="actions">
+        <a class="btn" href="downloads/RahaLang.zip">Download RahaLang.zip</a>
+      </div>
+    </article>
+    <article class="card">
+      <h3>Build from Source</h3>
+      <p>The project builds easily with CMake and a C++17 compiler.</p>
+      <pre><code>cmake -S . -B build
+cmake --build build
+ctest --test-dir build --output-on-failure</code></pre>
+    </article>
+  </section>
+
+  <section>
+    <h2>Requirements</h2>
+    <ul>
+      <li>C++17 compiler (MSVC, GCC, or Clang)</li>
+      <li>CMake 3.16 or newer</li>
+      <li>Windows or Linux/POSIX (the platform layer is selected automatically)</li>
+      <li>Python 3 for optional script tests</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>Build Output Contents</h2>
+    <table>
+      <tr><th>Path</th><th>Description</th></tr>
+      <tr><td><code>build/raha</code> or <code>build/raha.exe</code></td><td>Main interpreter and CLI, including the package manager</td></tr>
+      <tr><td><code>build/raha_tests</code></td><td>C++ unit and integration tests</td></tr>
+      <tr><td><code>build/website/</code></td><td>This static website (built by the <code>raha_website</code> target)</td></tr>
+      <tr><td><code>packagemanager-server/</code></td><td>Registry server written in Raha</td></tr>
+      <tr><td><code>examples/packages/math/</code></td><td>Sample package with risk data and model</td></tr>
+    </table>
+  </section>
+
+  <section>
+    <h2>Testing and Assurance</h2>
+    <p>
+      The CTest suite covers the interpreter, language, cache, neural model, risk package,
+      package manager, platform separation, and real integration with the Raha server
+      (installing from the server, automatic risk model training, mirror creation, and
+      installing from a mirror).
+    </p>
+    <pre><code>ctest --test-dir build --output-on-failure</code></pre>
+  </section>
+</main>
+<footer>Raha Lang · Download</footer>
+</body>
+</html>

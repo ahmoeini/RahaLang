@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Package Manager — Raha Lang</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="site">
+  <div class="nav">
+    <a class="brand" href="index.html">Raha <span>Lang</span></a>
+    <nav>
+      <a href="index.html">Home</a>
+      <a href="docs.html">Docs</a>
+      <a class="active" href="packages.html">Package Manager</a>
+      <a href="server.html">Server &amp; Mirrors</a>
+      <a href="status.html">Project Status</a>
+      <a href="download.html">Download</a>
+    </nav>
+  </div>
+</header>
+<main>
+  <h1>Raha's Built-in Package Manager</h1>
+  <p>
+    The package manager client is built into the interpreter itself, so you can install,
+    update, or remove packages from an HTTP registry without any external tools. Packages
+    are installed under <code>raha_packages/&lt;name&gt;/</code> and their version, hash,
+    and source are recorded in <code>raha.lock</code>.
+  </p>
+
+  <section>
+    <h2>Main Commands</h2>
+    <table>
+      <tr><th>Command</th><th>Description</th></tr>
+      <tr><td><code>raha install &lt;name&gt;[@&lt;version&gt;]</code></td><td>Install the latest or a specific version from mirrors</td></tr>
+      <tr><td><code>raha remove &lt;name&gt;</code></td><td>Remove a package from <code>raha_packages</code> and <code>raha.lock</code></td></tr>
+      <tr><td><code>raha list</code></td><td>List installed packages</td></tr>
+      <tr><td><code>raha search [query]</code></td><td>Search the registry</td></tr>
+      <tr><td><code>raha info &lt;name&gt;</code></td><td>Show package versions, hashes, and risk information</td></tr>
+      <tr><td><code>raha update [name]</code></td><td>Update one or all installed packages</td></tr>
+      <tr><td><code>raha pack &lt;dir&gt; --out &lt;file.rpkg&gt;</code></td><td>Build a deterministic package archive</td></tr>
+      <tr><td><code>raha registry build &lt;dir&gt; --out &lt;out&gt;</code></td><td>Build a static registry from a packages directory</td></tr>
+    </table>
+    <p>
+      Every command accepts <code>--project &lt;dir&gt;</code>, and
+      <code>install</code>, <code>search</code>, <code>info</code>, and
+      <code>update</code> also support <code>--registry &lt;url&gt;</code>.
+    </p>
+  </section>
+
+  <section>
+    <h2>Package Layout and <code>raha.risk</code></h2>
+    <pre><code>[package]
+name = math
+version = 0.1.0
+
+[risk]
+data = risk_data.jsonl
+model = risk_model.txt</code></pre>
+    <p>
+      The <code>[risk]</code> section is completely optional. A missing section, missing
+      data, or a missing model causes no error, warning, or restriction. Unknown keys and
+      sections, including any attempt to declare trust in the manifest, are rejected.
+    </p>
+    <ul>
+      <li><strong>risk_data.jsonl:</strong> each line is a JSON sample with schema=1, the package name and version, function name, kind=call, 16 integer features, and an explicit label from 1 to 10.</li>
+      <li><strong>risk_model.txt:</strong> a deterministic 16→16→1 model with source/data hashes, trainer version, and a dedicated bias for each covered function.</li>
+      <li><strong>.rpkg archive:</strong> the deterministic <code>RAHA-PKG 1</code> format with a path/size/SHA-256 header for every file; extraction is atomic and protected against path traversal.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>Automatic Risk Model Training After Installation</h2>
+    <p>
+      If the installed package has a risk manifest that declares both data and a model,
+      the same <code>raha risk train &lt;pkg&gt;</code> operation runs automatically and
+      deterministically after a successful install. Data-only packages are left unchanged,
+      and no trust is ever granted automatically. A training failure is only a warning and
+      does not break installation.
+    </p>
+    <pre><code>raha install math --registry http://127.0.0.1:8787 --project ./my_app
+# [risk] Trained risk model for math 0.1.0 from 8 samples -> risk_model.txt
+
+raha risk info raha_packages/math --project ./my_app
+raha risk trust raha_packages/math --project ./my_app
+raha risk untrust raha_packages/math --project ./my_app</code></pre>
+    <div class="note">
+      An untrusted model can only raise the risk score of calls within its own package
+      (<code>max(heuristic, globalNN, packageNN)</code>). Risk reduction applies only to a
+      user-trusted model and only to <code>Call</code> sites entering that package.
+      Changing the source, data, or model invalidates trust.
+    </div>
+  </section>
+
+  <section>
+    <h2>Mirror Configuration</h2>
+    <pre><code>raha mirror add http://127.0.0.1:8787 --name local --project .
+raha mirror list --project .
+raha install math --project .
+raha mirror remove local --project .</code></pre>
+    <p>
+      Mirrors are stored in order in the project's <code>raha.mirrors</code> file. When
+      that file is absent, the <code>RAHA_MIRRORS</code> or
+      <code>RAHA_REGISTRY_URL</code> environment variables are used, and finally
+      <code>http://127.0.0.1:8787</code>. If a mirror fails or does not contain the
+      package, the client tries the next mirror.
+    </p>
+  </section>
+
+  <section>
+    <h2>Sample Package in the Repository</h2>
+    <p>
+      Samples live in <code>examples/packages/math</code> and
+      <code>examples/risk_package_use.rh</code>. A ready-made server registry is also built
+      in <code>packagemanager-server/registry</code>.
+    </p>
+  </section>
+</main>
+<footer>Raha Lang · Package Manager</footer>
+</body>
+</html>

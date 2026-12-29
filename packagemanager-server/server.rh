@@ -1,0 +1,348 @@
+// Raha package manager public registry server.
+// Written in Raha and served with the built-in `net` module. The registry on
+// disk is plain static files, so anyone can mirror it with
+// `raha mirror sync <url> --out <dir>`.
+//
+// Environment variables:
+//   RAHA_PM_HOST          bind address (default 127.0.0.1)
+//   RAHA_PM_PORT          TCP port (default 8787)
+//   RAHA_PM_REGISTRY      registry directory (default registry)
+//   RAHA_PM_WEBROOT       optional static website directory
+//   RAHA_PM_MAX_REQUESTS  optional request limit then exit (default 0 = forever)
+
+sysAccess = true
+import net
+
+function find_sub(string s, string needle) {
+    n = len(s)
+    m = len(needle)
+    if m == 0 {
+        return 0
+    }
+    i = 0
+    while i + m <= n {
+        j = 0
+        matched = true
+        while j < m {
+            if s[i + j] != needle[j] {
+                matched = false
+                j = m
+            } else {
+                j = j + 1
+            }
+        }
+        if matched {
+            return i
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+function slice(string s, int start, int end) {
+    n = len(s)
+    if start < 0 {
+        start = 0
+    }
+    if end > n {
+        end = n
+    }
+    out = ""
+    i = start
+    while i < end {
+        out = out + s[i]
+        i = i + 1
+    }
+    return out
+}
+
+function starts_with(string s, string prefix) {
+    m = len(prefix)
+    if len(s) < m {
+        return false
+    }
+    return slice(s, 0, m) == prefix
+}
+
+function ends_with(string s, string suffix) {
+    m = len(suffix)
+    n = len(s)
+    if n < m {
+        return false
+    }
+    return slice(s, n - m, n) == suffix
+}
+
+function digit_value(string c) {
+    if c == "0" { return 0 }
+    if c == "1" { return 1 }
+    if c == "2" { return 2 }
+    if c == "3" { return 3 }
+    if c == "4" { return 4 }
+    if c == "5" { return 5 }
+    if c == "6" { return 6 }
+    if c == "7" { return 7 }
+    if c == "8" { return 8 }
+    if c == "9" { return 9 }
+    return -1
+}
+
+function digit_char(int n) {
+    if n == 0 { return "0" }
+    if n == 1 { return "1" }
+    if n == 2 { return "2" }
+    if n == 3 { return "3" }
+    if n == 4 { return "4" }
+    if n == 5 { return "5" }
+    if n == 6 { return "6" }
+    if n == 7 { return "7" }
+    if n == 8 { return "8" }
+    if n == 9 { return "9" }
+    return "0"
+}
+
+function int_to_string(int value) {
+    if value == 0 {
+        return "0"
+    }
+    n = value
+    out = ""
+    if n < 0 {
+        out = "-"
+        n = 0 - n
+    }
+    while n > 0 {
+        d = n % 10
+        out = digit_char(d) + out
+        n = n / 10
+    }
+    return out
+}
+
+function parse_int(string s) {
+    if len(s) == 0 {
+        return -1
+    }
+    i = 0
+    n = 0
+    if s[0] == "-" {
+        return -1
+    }
+    while i < len(s) {
+        d = digit_value(s[i])
+        if d < 0 {
+            return -1
+        }
+        n = n * 10 + d
+        i = i + 1
+    }
+    return n
+}
+
+function content_type(string path) {
+    if ends_with(path, ".html") {
+        return "text/html; charset=utf-8"
+    }
+    if ends_with(path, ".css") {
+        return "text/css; charset=utf-8"
+    }
+    if ends_with(path, ".js") {
+        return "application/javascript; charset=utf-8"
+    }
+    if ends_with(path, ".json") {
+        return "application/json; charset=utf-8"
+    }
+    if ends_with(path, ".txt") {
+        return "text/plain; charset=utf-8"
+    }
+    if ends_with(path, ".md") {
+        return "text/markdown; charset=utf-8"
+    }
+    if ends_with(path, ".svg") {
+        return "image/svg+xml"
+    }
+    if ends_with(path, ".png") {
+        return "image/png"
+    }
+    return "application/octet-stream"
+}
+
+function send_response(int conn, string status, string mime, string body) {
+    header = "HTTP/1.1 " + status + "\r\n"
+    header = header + "Content-Type: " + mime + "\r\n"
+    header = header + "Content-Length: " + int_to_string(len(body)) + "\r\n"
+    header = header + "Connection: close\r\n"
+    header = header + "Server: raha-pm-server/1\r\n\r\n"
+    tcp_send(conn, header + body, 15000)
+    tcp_shutdown(conn)
+    net_close(conn)
+}
+
+function serve_file(int conn, string file_path, string override_type) {
+    if not file_exists(file_path) {
+        send_response(conn, "404 Not Found", "text/plain; charset=utf-8", "not found\n")
+    } else {
+        body = read_file(file_path)
+        mime = override_type
+        if mime == "" {
+            mime = content_type(file_path)
+        }
+        send_response(conn, "200 OK", mime, body)
+    }
+}
+
+function is_safe_path(string path) {
+    if len(path) == 0 {
+        return false
+    }
+    if path[0] != "/" {
+        return false
+    }
+    if find_sub(path, "..") >= 0 {
+        return false
+    }
+    if find_sub(path, "\\") >= 0 {
+        return false
+    }
+    if find_sub(path, "%") >= 0 {
+        return false
+    }
+    if find_sub(path, ":") >= 0 {
+        return false
+    }
+    i = 0
+    while i < len(path) {
+        if path[i] < " " {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+function handle_connection(int conn, string registry, string webroot) {
+    request = ""
+    reading = true
+    while reading {
+        chunk = tcp_recv(conn, 4096, 5000)
+        if len(chunk) == 0 {
+            reading = false
+        } else {
+            request = request + chunk
+            if find_sub(request, "\r\n\r\n") >= 0 {
+                reading = false
+            }
+            if len(request) > 65536 {
+                reading = false
+            }
+        }
+    }
+    if len(request) == 0 {
+        net_close(conn)
+        return false
+    }
+    eol = find_sub(request, "\r\n")
+    line = request
+    if eol >= 0 {
+        line = slice(request, 0, eol)
+    }
+    p1 = find_sub(line, " ")
+    if p1 < 0 {
+        send_response(conn, "400 Bad Request", "text/plain; charset=utf-8", "bad request\n")
+        return false
+    }
+    method = slice(line, 0, p1)
+    rest = slice(line, p1 + 1, len(line))
+    p2 = find_sub(rest, " ")
+    target = rest
+    if p2 >= 0 {
+        target = slice(rest, 0, p2)
+    }
+    if method != "GET" {
+        send_response(conn, "405 Method Not Allowed", "text/plain; charset=utf-8",
+                      "method not allowed\n")
+        return false
+    }
+    path = target
+    q = find_sub(path, "?")
+    if q >= 0 {
+        path = slice(path, 0, q)
+    }
+    if not is_safe_path(path) {
+        send_response(conn, "400 Bad Request", "text/plain; charset=utf-8", "bad request\n")
+        return false
+    }
+    print("[pm-server] GET", path)
+    if path == "/health" {
+        body = "{\"status\":\"ok\",\"server\":\"raha-pm-server\",\"schema\":1}\n"
+        send_response(conn, "200 OK", "application/json; charset=utf-8", body)
+        return true
+    }
+    if starts_with(path, "/api/v1/") or starts_with(path, "/packages/") {
+        serve_file(conn, registry + path, "")
+        return true
+    }
+    if webroot != "" {
+        web_path = path
+        if web_path == "/" {
+            web_path = "/index.html"
+        }
+        full = webroot + web_path
+        if file_exists(full) {
+            serve_file(conn, full, "")
+        } else {
+            send_response(conn, "404 Not Found", "text/plain; charset=utf-8", "not found\n")
+        }
+        return true
+    }
+    send_response(conn, "404 Not Found", "text/plain; charset=utf-8", "not found\n")
+    return false
+}
+
+host = get_env("RAHA_PM_HOST")
+if host == "" {
+    host = "127.0.0.1"
+}
+port = 8787
+port_text = get_env("RAHA_PM_PORT")
+if port_text != "" {
+    parsed_port = parse_int(port_text)
+    if parsed_port > 0 {
+        port = parsed_port
+    }
+}
+registry = get_env("RAHA_PM_REGISTRY")
+if registry == "" {
+    registry = "registry"
+}
+webroot = get_env("RAHA_PM_WEBROOT")
+max_requests = 0
+max_text = get_env("RAHA_PM_MAX_REQUESTS")
+if max_text != "" {
+    max_requests = parse_int(max_text)
+    if max_requests < 0 {
+        max_requests = 0
+    }
+}
+
+listener = tcp_listen(host, port, 64)
+if listener < 0 {
+    print("[pm-server] failed to listen on", host, port)
+} else {
+    print("[pm-server] listening on", host, port, "registry:", registry)
+    served = 0
+    running = true
+    while running {
+        if max_requests > 0 and served >= max_requests {
+            running = false
+        } else {
+            conn = tcp_accept(listener, 1000)
+            if conn >= 0 {
+                handle_connection(conn, registry, webroot)
+                served = served + 1
+            }
+        }
+    }
+    net_close(listener)
+    print("[pm-server] stopped after", served, "request(s)")
+}

@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Project Status — Raha Lang</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="site">
+  <div class="nav">
+    <a class="brand" href="index.html">Raha <span>Lang</span></a>
+    <nav>
+      <a href="index.html">Home</a>
+      <a href="docs.html">Docs</a>
+      <a href="packages.html">Package Manager</a>
+      <a href="server.html">Server &amp; Mirrors</a>
+      <a class="active" href="status.html">Project Status</a>
+      <a href="download.html">Download</a>
+    </nav>
+  </div>
+</header>
+<main>
+  <h1>Raha Lang Project Status</h1>
+  <p>
+    This page shows the current status of the implementation stages. Every stage below is
+    covered by the project's unit and integration test suites and can be run with
+    <code>ctest --test-dir build --output-on-failure</code>.
+  </p>
+
+  <section>
+    <h2>Implemented Stages</h2>
+    <table>
+      <tr><th>Stage</th><th>Feature</th><th>Status</th></tr>
+      <tr><td>1 to 5</td><td>Deterministic interpreter, precondition analysis, runtime guards, and error recovery</td><td><span class="badge">Complete</span></td></tr>
+      <tr><td>6 to 8</td><td>Heuristic and 16→16→1 neural risk model, <code>--risk</code> report</td><td><span class="badge">Complete</span></td></tr>
+      <tr><td>9 to 10</td><td>Safe manual memory with <code>alloc</code>/<code>free</code>/<code>autofree</code> and memory guards</td><td><span class="badge">Complete</span></td></tr>
+      <tr><td>11 to 12</td><td>Effect data collection, buffered execution, and <code>--collect-data</code></td><td><span class="badge">Complete</span></td></tr>
+      <tr><td>13</td><td>Strings, <code>sys_*</code>, standard library, and system guards</td><td><span class="badge">Complete</span></td></tr>
+      <tr><td>14 to 15</td><td>Built-in modules, file imports, and safe libraries</td><td><span class="badge">Complete</span></td></tr>
+      <tr><td>16</td><td>TCP/UDP networking, client and server with <code>net</code>, and GUI support</td><td><span class="badge">Complete</span></td></tr>
+      <tr><td>17</td><td>Optional per-package risk data and model (<code>raha.risk</code>), explicit trust, and cache version 6</td><td><span class="badge">Complete</span></td></tr>
+      <tr><td>Package manager</td><td>Built-in <code>raha install/remove/list/search/info/update</code> client, <code>.rpkg</code> archives, and <code>raha.lock</code></td><td><span class="badge">Complete</span></td></tr>
+      <tr><td>Mirrors</td><td><code>raha.mirrors</code> configuration, <code>raha mirror add/remove/list/sync</code>, and fallback between mirrors</td><td><span class="badge">Complete</span></td></tr>
+      <tr><td>Public server</td><td>Registry server written in Raha itself at <code>packagemanager-server/server.rh</code></td><td><span class="badge">Complete</span></td></tr>
+      <tr><td>Project website</td><td>English static site with docs, download, status, and package manager guide in <code>build/website</code></td><td><span class="badge">Complete</span></td></tr>
+    </table>
+  </section>
+
+  <section>
+    <h2>Security and Design Guarantees</h2>
+    <ul>
+      <li>Package archives are deterministic and reproducible (<code>RAHA-PKG 1</code>), and the SHA-256 of every file and of the whole archive is verified.</li>
+      <li>Dangerous paths such as <code>..</code>, absolute paths, backslashes, and drive letters are rejected in archives and registries; extraction happens in a temporary directory followed by an atomic move.</li>
+      <li>Installing a package with <code>raha.risk</code> data and a model automatically trains the risk model after installation; training failures are only warnings and never grant automatic trust.</li>
+      <li>Packages without <code>raha.risk</code> or with data only are completely inert, with no errors or warnings.</li>
+      <li>The registry and mirrors are plain static files and can sit behind Nginx with TLS.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>Current Release Scope</h2>
+    <ul>
+      <li>Inter-package dependencies are not implemented yet.</li>
+      <li>Online publishing (<code>publish</code>) does not exist yet; registries are built locally with <code>raha registry build</code>.</li>
+      <li>The current protocol is HTTP, and TLS will be handled at the reverse proxy layer.</li>
+    </ul>
+  </section>
+</main>
+<footer>Raha Lang · Project Status</footer>
+</body>
+</html>

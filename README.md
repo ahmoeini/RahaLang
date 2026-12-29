@@ -776,3 +776,77 @@ The `raha_data_cli` CTest script exercises stage 11 data collection end to end: 
 ```
 ctest --test-dir build --output-on-failure
 ```
+
+## Package Manager, Registry Server, Mirrors and Website
+
+The package manager is built directly into the `raha` CLI (`src/package_manager.hpp/.cpp`). HTTP registries are plain static directories, so anyone can host, copy, or mirror them. No package manager work requires a separate executable.
+
+### Package layout and archive format
+
+A package is a directory containing `raha.risk` with `[package]` (`name`, `version`) and optional `[risk]` declarations. `raha pack <dir> --out <file.rpkg>` writes a deterministic `RAHA-PKG 1` archive: every regular file except `.raha_cache` is sorted by package-relative path and stored with its size and SHA-256, followed by the payload. The writer skips its own output file when packing in place.
+
+Extraction is bounded (file count, per-file size, total expanded size), rejects absolute paths, drive letters, backslashes, `.`/`..` components, duplicates, and trailing payload data, verifies every file hash before writing anything, and installs atomically through `raha_packages/.tmp-<name>` before replacing `raha_packages/<name>`. The registry entry's archive SHA-256 and size are verified before extraction.
+
+### CLI commands
+
+```
+raha install <name>[@<version>] [--registry <url>] [--project <dir>]
+raha remove <name> [--project <dir>]
+raha list [--project <dir>]
+raha search [<query>] [--registry <url>] [--project <dir>]
+raha info <name> [--registry <url>] [--project <dir>]
+raha update [<name>] [--registry <url>] [--project <dir>]
+raha pack <package-dir> [--out <file.rpkg>]
+raha registry build <packages-root> --out <registry-dir> [--name <name>]
+raha mirror add <http://url> [--name <name>] [--project <dir>]
+raha mirror remove <name|url> [--project <dir>]
+raha mirror list [--project <dir>]
+raha mirror sync <url|name> [--out <dir>] [--project <dir>]
+```
+
+Installed packages live in `<project>/raha_packages/<name>/` and are recorded in `<project>/raha.lock` (`raha-lock 1`, sorted by name/version, with source URL and archive SHA-256). `remove` deletes both the installed directory and lock entry. Cross-package dependencies and online `publish` are intentionally out of scope for this first version.
+
+### Auto risk training on install
+
+After a successful install, if the package declares both `[risk] data` and `[risk] model`, the package manager runs the same deterministic training as `raha risk train <package>` on the freshly installed directory. Success prints `[risk] Trained risk model ...`. Packages with no risk section or data-only packages are left untouched and produce no noise. Training failures are reported as `[risk] warning: ...`, do not roll back or fail the installation, and never create or modify `raha.trust`. Explicit user trust is still the only way a package model may lower risk.
+
+### Mirrors and fallback
+
+Mirror order is read from `<project>/raha.mirrors` (`raha-mirrors 1`, lines of `<name> <http://url>`). When no mirrors file exists, the client uses `RAHA_MIRRORS` (comma/semicolon/space separated URLs), then `RAHA_REGISTRY_URL`, then the default `http://127.0.0.1:8787`. For `install`/`update`, the client tries mirrors in order and falls back to the next mirror on connection errors, HTTP errors, missing packages, size/hash mismatches, or invalid archives. Only `http://` URLs are supported for now; TLS will be terminated by a reverse proxy such as Nginx.
+
+`raha mirror sync <source> --out <dir>` downloads `/api/v1/index.json`, all listed archives, verifies sizes and SHA-256, writes the same static registry layout (`api/v1/index.json`, `api/v1/packages/<name>.json`, `packages/<name>/<version>/<name>-<version>.rpkg`), and can itself be served as an independent mirror.
+
+### Registry server in Raha
+
+`packagemanager-server/server.rh` is a public package registry HTTP/1.1 server written in Raha using `stdlib/net.rh` (requires `sysAccess = true`, declared in the script). It serves:
+
+- `GET /health` -> `{"status":"ok","server":"raha-pm-server","schema":1}`
+- `GET /api/v1/index.json`
+- `GET /api/v1/packages/<name>.json`
+- `GET /packages/<name>/<version>/<name>-<version>.rpkg`
+- optional static website files from `RAHA_PM_WEBROOT` (with `/` mapped to `/index.html`)
+
+Environment variables: `RAHA_PM_HOST` (default `127.0.0.1`), `RAHA_PM_PORT` (default `8787`), `RAHA_PM_REGISTRY` (default `registry`), `RAHA_PM_WEBROOT` (optional), and `RAHA_PM_MAX_REQUESTS` (default `0` = serve forever; a positive value exits cleanly after that many handled connections, used by deterministic tests). Requests are GET-only, use `Connection: close`, and reject unsafe paths containing `..`, backslashes, `%`, `:`, or control bytes.
+
+Build the bundled sample registry and run the server:
+
+```
+build/raha registry build examples/packages --out packagemanager-server/registry --name "Raha Official Registry"
+RAHA_PM_PORT=8787 RAHA_PM_REGISTRY=packagemanager-server/registry RAHA_PM_WEBROOT=build/website build/raha packagemanager-server/server.rh
+```
+
+On Windows set the same variables with `$env:RAHA_PM_PORT="8787"` etc. Then install the sample package:
+
+```
+build/raha install math --registry http://127.0.0.1:8787 --project my_app
+build/raha list --project my_app
+build/raha risk trust raha_packages/math --project my_app
+```
+
+### Website and distribution build
+
+The Persian static project website source lives in `website/` (overview, docs, package manager guide, server/mirror guide, project status, and download page). The `raha_website` build target (built by default) copies it to `build/website`, creates `build/RahaLang.zip`, and places a copy at `build/website/downloads/RahaLang.zip` for the download page. The site has no external dependencies and can be served by the Raha registry server via `RAHA_PM_WEBROOT=build/website` or by any static web server/CDN.
+
+### Tests
+
+`tests/test_package_manager.cpp` covers deterministic archive packing, round-trip extraction, tamper rejection, unsafe archive paths, registry building/parsing, auto training semantics (train, data-only inert, invalid data warning without trust), mirror config commands, and real localhost integration against `packagemanager-server/server.rh` using the compiled `raha` executable: health check, install with automatic risk training and lockfile, mirror sync, serving the mirror, installing from the mirror, and removal. `tests/test_website.cmake` verifies the generated website and distribution archive. Commit `Raha Lang.rar`, if present in a working tree, is never part of the feature files.

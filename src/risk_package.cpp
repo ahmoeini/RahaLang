@@ -1294,6 +1294,31 @@ bool saveRiskTrustFile(const std::string& projectDir, const std::vector<RiskTrus
     return true;
 }
 
+bool autoTrainRiskPackage(const std::string& packageRoot, std::string& message,
+                          std::string& error) {
+    message.clear();
+    error.clear();
+    RiskPackageInfo info;
+    if (!loadRiskPackageInfo(packageRoot, info, error)) return false;
+    if (!info.manifest.hasData || !info.manifest.hasModel) return true;
+    std::vector<RiskDataSample> samples;
+    std::string dataHash;
+    if (!readRiskDataset(info.manifest, samples, dataHash, error)) return false;
+    RiskNnWeights weights;
+    if (!trainRiskModel(samples, weights, error)) return false;
+    fs::path modelPath;
+    if (!resolvePackageFile(fs::path(info.manifest.root), info.manifest.modelRelPath, modelPath,
+                            error)) {
+        return false;
+    }
+    if (!writeRiskModelFile(info, weights, dataHash, modelPath.string(), error)) return false;
+    std::ostringstream summary;
+    summary << "Trained risk model for " << info.manifest.name << " " << info.manifest.version
+            << " from " << samples.size() << " samples -> " << info.manifest.modelRelPath;
+    message = summary.str();
+    return true;
+}
+
 int runRiskCommand(const std::vector<std::string>& args, std::ostream& out, std::ostream& err) {
     const std::string usage =
         "Usage: raha risk train <package-dir> | raha risk validate <package-dir> | "

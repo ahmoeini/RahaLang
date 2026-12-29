@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Server &amp; Mirrors — Raha Lang</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="site">
+  <div class="nav">
+    <a class="brand" href="index.html">Raha <span>Lang</span></a>
+    <nav>
+      <a href="index.html">Home</a>
+      <a href="docs.html">Docs</a>
+      <a href="packages.html">Package Manager</a>
+      <a class="active" href="server.html">Server &amp; Mirrors</a>
+      <a href="status.html">Project Status</a>
+      <a href="download.html">Download</a>
+    </nav>
+  </div>
+</header>
+<main>
+  <h1>Package Manager Server and Mirrors</h1>
+  <p>
+    The package manager server lives in <code>packagemanager-server/</code> and is written
+    in Raha itself. It is a simple, public HTTP/1.1 web server that serves the static
+    registry files; that simplicity makes it easy for anyone to run a complete mirror.
+  </p>
+
+  <section>
+    <h2>Running the Server in Raha</h2>
+    <pre><code># Build a registry from the packages directory
+build/raha registry build examples/packages \
+  --out packagemanager-server/registry \
+  --name "Raha Official Registry"
+
+# Run the server (Raha with sysAccess and the net module)
+RAHA_PM_PORT=8787 \
+RAHA_PM_REGISTRY=packagemanager-server/registry \
+RAHA_PM_WEBROOT=build/website \
+build/raha packagemanager-server/server.rh</code></pre>
+    <p>
+      On Windows, set the same variables before running:
+    </p>
+    <pre><code>$env:RAHA_PM_PORT="8787"
+$env:RAHA_PM_REGISTRY="packagemanager-server\registry"
+$env:RAHA_PM_WEBROOT="build\website"
+.\build\raha.exe packagemanager-server\server.rh</code></pre>
+    <p>
+      The server also recognizes <code>RAHA_PM_MAX_REQUESTS</code>; a value of 0 (the
+      default) serves forever, while a positive value stops the server after that many
+      requests for tests and CI.
+    </p>
+  </section>
+
+  <section>
+    <h2>Registry API</h2>
+    <table>
+      <tr><th>Route</th><th>Content</th></tr>
+      <tr><td><code>GET /health</code></td><td>Server status as JSON</td></tr>
+      <tr><td><code>GET /api/v1/index.json</code></td><td>All packages with version, archive path, size, and SHA-256</td></tr>
+      <tr><td><code>GET /api/v1/packages/&lt;name&gt;.json</code></td><td>Version list for a package</td></tr>
+      <tr><td><code>GET /packages/&lt;name&gt;/&lt;version&gt;/&lt;name&gt;-&lt;version&gt;.rpkg</code></td><td>Download a package archive</td></tr>
+    </table>
+    <p>
+      When <code>RAHA_PM_WEBROOT</code> is set, the project website is also served from
+      the root of the same server. Unsafe paths such as <code>..</code>, backslashes,
+      <code>%</code>, and <code>:</code> are rejected, and non-GET methods receive a 405
+      response.
+    </p>
+  </section>
+
+  <section>
+    <h2>Building a Complete Mirror</h2>
+    <pre><code># Download the entire registry and all packages into one static directory
+build/raha mirror sync http://127.0.0.1:8787 --out my-mirror
+
+# Run an independent server from the mirror
+RAHA_PM_PORT=8788 RAHA_PM_REGISTRY=my-mirror \
+build/raha packagemanager-server/server.rh
+
+# Install from the mirror
+build/raha install math --registry http://127.0.0.1:8788</code></pre>
+    <p>
+      You can also register a mirror name in the project and then sync using that name:
+    </p>
+    <pre><code>build/raha mirror add http://127.0.0.1:8787 --name origin --project .
+build/raha mirror sync origin --out my-mirror --project .</code></pre>
+    <p>
+      The <code>my-mirror</code> output directory uses the same static registry layout
+      (<code>api/v1/index.json</code>, <code>api/v1/packages/*.json</code>, and
+      <code>packages/...</code>) and can be served by any web server or CDN.
+    </p>
+  </section>
+
+  <section>
+    <h2>SSL and Deployment</h2>
+    <p>
+      The version 1 protocol is HTTP. For public deployment, run the Raha server on
+      localhost and place Nginx or Caddy in front of it as a TLS reverse proxy. The
+      registry itself is just static files, so backups and distribution are simple.
+    </p>
+    <pre><code># Nginx (outline)
+server {
+    listen 443 ssl;
+    server_name packages.example.com;
+    # ssl_certificate / ssl_certificate_key ...
+    location / {
+        proxy_pass http://127.0.0.1:8787;
+    }
+}</code></pre>
+  </section>
+
+  <section>
+    <h2>Validation and Security</h2>
+    <ul>
+      <li>The client compares the archive's SHA-256 against the registry index and then verifies the innermost per-file hashes in <code>RAHA-PKG 1</code>.</li>
+      <li>Extraction happens in a temporary directory and atomically replaces the destination after the manifest is validated.</li>
+      <li>Absolute paths, <code>..</code>, backslashes, and paths escaping the target directory are rejected in both archives and registries.</li>
+      <li>Unlucky or tampered packages are not installed, and installation never grants automatic trust.</li>
+    </ul>
+  </section>
+</main>
+<footer>Raha Lang · Package Manager Server</footer>
+</body>
+</html>

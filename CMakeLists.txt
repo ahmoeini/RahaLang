@@ -67,6 +67,7 @@ add_library(raha_core STATIC
     src/recovery.cpp
     src/risk_nn.cpp
     src/risk_package.cpp
+    src/package_manager.cpp
     src/risk.cpp
     src/cache.cpp
     src/data_collector.cpp
@@ -107,6 +108,7 @@ add_executable(raha_tests
     tests/test_risk.cpp
     tests/test_risk_nn.cpp
     tests/test_risk_package.cpp
+    tests/test_package_manager.cpp
     tests/test_cache.cpp
     tests/test_data_collector.cpp
     tests/test_interpreter.cpp
@@ -119,7 +121,10 @@ add_executable(raha_tests
 )
 target_link_libraries(raha_tests PRIVATE raha_core)
 target_include_directories(raha_tests PRIVATE tests)
-target_compile_definitions(raha_tests PRIVATE RAHA_EXAMPLES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples")
+target_compile_definitions(raha_tests PRIVATE
+    RAHA_EXAMPLES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples"
+    RAHA_SERVER_PATH="${CMAKE_CURRENT_SOURCE_DIR}/packagemanager-server/server.rh"
+    RAHA_BIN_PATH="$<TARGET_FILE:raha>")
 if(MSVC)
     target_compile_options(raha_tests PRIVATE /utf-8)
 else()
@@ -151,6 +156,20 @@ add_test(NAME raha_platform_separation
     COMMAND ${CMAKE_COMMAND}
         -DSRC_DIR=${CMAKE_CURRENT_SOURCE_DIR}/src
         -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_platform_separation.cmake
+)
+add_custom_target(raha_website ALL
+    COMMAND ${CMAKE_COMMAND}
+        -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+        -DBUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}
+        -DRAHA_BIN=$<TARGET_FILE:raha>
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/tools/build_website.cmake
+    DEPENDS raha
+    COMMENT "Building project website and distribution archive"
+)
+add_test(NAME raha_website_output
+    COMMAND ${CMAKE_COMMAND}
+        -DBUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_website.cmake
 )
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)

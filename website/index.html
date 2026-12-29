@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Raha Lang — The Raha Programming Language</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="site">
+  <div class="nav">
+    <a class="brand" href="index.html">Raha <span>Lang</span></a>
+    <nav>
+      <a class="active" href="index.html">Home</a>
+      <a href="docs.html">Docs</a>
+      <a href="packages.html">Package Manager</a>
+      <a href="server.html">Server &amp; Mirrors</a>
+      <a href="status.html">Project Status</a>
+      <a href="download.html">Download</a>
+    </nav>
+  </div>
+</header>
+<main>
+  <section class="hero">
+    <span class="badge">Stage 17 · Package Manager</span>
+    <h1>The <em>Raha</em> language: interpreter, smart risk analysis, and built-in package manager</h1>
+    <p>
+      Raha Lang is a small, deterministic interpreter for the Raha language, written in C++17.
+      It spans static precondition analysis and runtime guards, a neural risk model,
+      safe manual memory, TCP/UDP sockets, a built-in package manager, and a package registry
+      server written in Raha itself.
+    </p>
+    <div class="actions">
+      <a class="btn" href="download.html">Download</a>
+      <a class="btn secondary" href="docs.html">Language Docs</a>
+      <a class="btn secondary" href="packages.html">Package Manager Guide</a>
+    </div>
+  </section>
+
+  <section class="grid">
+    <article class="card">
+      <h3>Deterministic Interpreter</h3>
+      <p>Deterministic program execution with precondition analysis, runtime guards, nonfatal recovery, and deterministic analysis caching.</p>
+    </article>
+    <article class="card">
+      <h3>Risk &amp; Neural Model</h3>
+      <p>Heuristic scoring and a 16→16→1 neural network for sensitive operations, together with an optional per-package risk model.</p>
+    </article>
+    <article class="card">
+      <h3>Built-in Package Manager</h3>
+      <p>Install, remove, search, and update packages with <code>raha install</code> and record them in <code>raha.lock</code>.</p>
+    </article>
+    <article class="card">
+      <h3>Server &amp; Mirrors in Raha</h3>
+      <p>A public, mirrorable registry; the package manager server is implemented in Raha itself using the <code>net</code> module.</p>
+    </article>
+  </section>
+
+  <section>
+    <h2>Quick Start</h2>
+    <pre><code>raha hello.rh
+raha hello.rh --analyze
+raha hello.rh --risk --risk-debug=both
+
+raha install math --registry http://127.0.0.1:8787
+raha list
+raha risk trust raha_packages/math --project .
+raha hello.rh</code></pre>
+  </section>
+
+  <section>
+    <h2>Raha Language Sample</h2>
+    <pre><code>function add(int a, int b) {
+    return a + b
+}
+
+values = [10, 20, 30]
+total = 0
+for value in values {
+    total = total + value
+}
+print(add(total, 12))</code></pre>
+  </section>
+</main>
+<footer>
+  Raha Lang · Built with C++17 and Raha itself · Open source project
+</footer>
+</body>
+</html>

@@ -5,6 +5,7 @@
 #include "imports.hpp"
 #include "interpreter.hpp"
 #include "lexer.hpp"
+#include "package_manager.hpp"
 #include "parser.hpp"
 #include "platform.hpp"
 #include "precondition.hpp"
@@ -57,7 +58,7 @@ int main(int argc, char** argv) {
     bool riskDebugSet = false;
     raha::RiskDebugMode riskDebugMode = raha::RiskDebugMode::None;
     const std::string usage =
-        "Usage: raha <file.rh> [--start <name>] [--no-guards] [--strict] [--no-cache] [--accessibleMemory] [--sys-access] [--no-gc | --gc-warn-only] [--collect-data [--data-out=<path>]] | raha <file.rh> --clear-cache | raha <file.rh> --analyze [--accessibleMemory] [--sys-access] | raha <file.rh> --risk [--accessibleMemory] [--sys-access] [--risk-debug=nn|heuristic|both] | raha risk train|validate|info|trust|untrust <package-dir> [--project <dir>]\n";
+        "Usage: raha <file.rh> [--start <name>] [--no-guards] [--strict] [--no-cache] [--accessibleMemory] [--sys-access] [--no-gc | --gc-warn-only] [--collect-data [--data-out=<path>]] | raha <file.rh> --clear-cache | raha <file.rh> --analyze [--accessibleMemory] [--sys-access] | raha <file.rh> --risk [--accessibleMemory] [--sys-access] [--risk-debug=nn|heuristic|both] | raha risk train|validate|info|trust|untrust <package-dir> [--project <dir>] | raha install <name>[@<version>] [--registry <url>] | raha remove <name> | raha list | raha search [<query>] | raha info <name> | raha update [<name>] | raha mirror add|remove|list|sync ... | raha pack <package-dir> | raha registry build <packages-root> --out <dir> [--name <name>]\n";
     if (argc < 2) {
         std::cerr << usage;
         return 2;
@@ -66,6 +67,18 @@ int main(int argc, char** argv) {
         std::vector<std::string> riskArgs;
         for (int i = 2; i < argc; ++i) riskArgs.emplace_back(argv[i]);
         return raha::runRiskCommand(riskArgs, std::cout, std::cerr);
+    }
+    {
+        const std::string first = argv[1];
+        const bool packageCommand =
+            first == "install" || first == "remove" || first == "list" || first == "search" ||
+            first == "info" || first == "update" || first == "mirror" || first == "pack" ||
+            first == "registry";
+        if (packageCommand) {
+            std::vector<std::string> packageArgs;
+            for (int i = 1; i < argc; ++i) packageArgs.emplace_back(argv[i]);
+            return raha::runPackageCommand(packageArgs, std::cout, std::cerr);
+        }
     }
     path = argv[1];
     for (int i = 2; i < argc; ++i) {

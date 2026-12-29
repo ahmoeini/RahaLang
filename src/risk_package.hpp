@@ -98,6 +98,13 @@ bool loadRiskTrustFile(const std::string& projectDir, std::vector<RiskTrustEntry
 bool saveRiskTrustFile(const std::string& projectDir,
                        const std::vector<RiskTrustEntry>& entries, std::string& error);
 
+// Runs the same deterministic training as `raha risk train` for a package that
+// declares both risk data and a model. Packages without both are left untouched
+// (message stays empty). Failures are reported through error without creating
+// trust or modifying unrelated packages.
+bool autoTrainRiskPackage(const std::string& packageRoot, std::string& message,
+                          std::string& error);
+
 // Implements `raha risk train|validate|trust|untrust ...`.
 int runRiskCommand(const std::vector<std::string>& args, std::ostream& out, std::ostream& err);
 

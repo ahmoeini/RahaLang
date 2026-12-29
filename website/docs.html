@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Documentation — Raha Lang</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="site">
+  <div class="nav">
+    <a class="brand" href="index.html">Raha <span>Lang</span></a>
+    <nav>
+      <a href="index.html">Home</a>
+      <a class="active" href="docs.html">Docs</a>
+      <a href="packages.html">Package Manager</a>
+      <a href="server.html">Server &amp; Mirrors</a>
+      <a href="status.html">Project Status</a>
+      <a href="download.html">Download</a>
+    </nav>
+  </div>
+</header>
+<main>
+  <h1>Raha Lang Documentation</h1>
+  <p>
+    This page is a summary of the Raha language features and commands. The complete,
+    more detailed documentation lives in the project's <code>README.md</code> file.
+  </p>
+
+  <section>
+    <h2>Building and Running</h2>
+    <pre><code>cmake -S . -B build
+cmake --build build
+ctest --test-dir build --output-on-failure
+build/raha examples/01_basic.rh</code></pre>
+    <p>
+      Interpreter options: <code>--start &lt;name&gt;</code>,
+      <code>--no-guards</code>, <code>--strict</code>, <code>--no-cache</code>,
+      <code>--accessibleMemory</code>, <code>--sys-access</code>,
+      <code>--no-gc</code>, <code>--gc-warn-only</code>,
+      <code>--collect-data</code>, and <code>--risk</code>.
+    </p>
+  </section>
+
+  <section>
+    <h2>Variables, Types, and Strings</h2>
+    <pre><code>name = "Raha"
+string greeting = "Hello, " + name
+fixed int answer = 42
+print(greeting, answer, len(greeting), greeting[0])</code></pre>
+    <p>
+      Supported types: <code>int</code>, <code>unsigned</code>,
+      <code>float</code>, <code>bool</code>, <code>array</code>,
+      <code>ptr</code>, <code>Handle</code>, and <code>string</code>.
+      Strings are byte strings and support <code>+</code>, <code>+=</code>, bytewise
+      comparison, <code>len</code>, and indexing with <code>s[i]</code>.
+    </p>
+  </section>
+
+  <section>
+    <h2>Control Flow and Functions</h2>
+    <pre><code>function safe_div(int a, int b) {
+    if b == 0 {
+        return 0
+    }
+    return a / b
+}
+
+for i in 0..5 {
+    print(i)
+}
+
+while answer &gt; 0 {
+    answer = answer - 10
+}
+
+goto done
+print("skipped")
+label done
+print(safe_div(20, 4))</code></pre>
+    <p>
+      Features: <code>if/else</code>, <code>while</code>,
+      C-style <code>for</code>, <code>start..end</code> ranges,
+      array iteration with <code>in/of</code>, <code>goto</code>/<code>label</code>,
+      top-level functions, and <code>startPoint</code>.
+    </p>
+  </section>
+
+
+  <section>
+    <h2>Static Analysis, Guards, and Risk</h2>
+    <table>
+      <tr><th>Command</th><th>Purpose</th></tr>
+      <tr><td><code>raha file.rh --analyze</code></td><td>Show function preconditions</td></tr>
+      <tr><td><code>raha file.rh --risk</code></td><td>Report sensitive operations and risk scores</td></tr>
+      <tr><td><code>raha file.rh --risk --risk-debug=both</code></td><td>Show heuristic, neural, and final scores</td></tr>
+      <tr><td><code>raha file.rh --collect-data</code></td><td>Record runtime effect data in JSONL</td></tr>
+      <tr><td><code>raha file.rh --sys-access</code></td><td>Allow access to system and network builtins</td></tr>
+    </table>
+    <p>
+      Risk points include array indexing, division/remainder, dereference, function calls,
+      <code>goto</code>, <code>alloc</code>, <code>free</code>, and
+      <code>autofree</code>. The final score is computed from deterministic heuristics and a
+      neural model with 16 inputs, 16 hidden neurons, and 1 output.
+    </p>
+  </section>
+
+  <section>
+    <h2>Manual Memory</h2>
+    <pre><code>accessibleMemory = true
+
+Handle h = alloc(64)
+free(h)</code></pre>
+    <p>
+      <code>alloc</code>, <code>free</code>, and <code>autofree</code> are enabled with
+      <code>accessibleMemory</code>, and leak warnings are reported at the end of
+      execution with the <code>[leak]</code> prefix.
+    </p>
+  </section>
+
+  <section>
+    <h2>Network and System Modules</h2>
+    <pre><code>sysAccess = true
+import net
+
+listener = tcp_listen("127.0.0.1", 0, 4)
+port = net_local_port(listener)
+print(port)
+net_close(listener)</code></pre>
+    <p>
+      System functions cover files (<code>sys_open</code>, <code>sys_read</code>,
+      <code>sys_write</code>, <code>sys_close</code>), processes
+      (<code>sys_exec</code>, <code>sys_spawn</code>, <code>sys_wait</code>),
+      environment and time (<code>sys_get_env</code>, <code>sys_time</code>,
+      <code>sys_sleep</code>), networking (<code>sys_net_tcp_*</code>,
+      <code>sys_net_udp_*</code>), and GUI (<code>sys_create_window</code> and more).
+      Safe wrappers live in <code>stdlib/std.rh</code> and <code>stdlib/net.rh</code>.
+    </p>
+  </section>
+
+
+
+
+  <section>
+    <h2>Security, Cache, and Risk Data</h2>
+    <ul>
+      <li>The deterministic analysis cache is stored in <code>.raha_cache/</code> with format version 6 and is invalidated when source, settings, or package state change.</li>
+      <li>Each package can optionally provide <code>raha.risk</code>, labeled data in <code>risk_data.jsonl</code>, and a model in <code>risk_model.txt</code>; missing files cause no error or warning.</li>
+      <li>An untrusted model can only raise risk; lowering risk requires explicit user trust (<code>raha risk trust</code>) and is invalidated when source, data, or model changes.</li>
+      <li>No user data is ever sent automatically, and model training runs only locally and deterministically.</li>
+    </ul>
+  </section>
+</main>
+<footer>Raha Lang · Documentation</footer>
+</body>
+</html>

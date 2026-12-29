@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "registry": "Raha Official Registry",
+  "packages": [
+    {
+      "name": "math",
+      "version": "0.1.0",
+      "rpkg": "packages/math/0.1.0/math-0.1.0.rpkg",
+      "sha256": "06c9eb9b4c48779fa517746f279ca0185ad5eb7cb22f7af8e32c0b97c32e590e",
+      "size": 8361,
+      "has_risk_data": true,
+      "has_risk_model": true
+    }
+  ]
+}
