@@ -1,0 +1,24 @@
+// First-class functions, maps, JSON and string helpers.
+
+function add(int a, int b) {
+    return a + b
+}
+
+function apply(func callback, int x, int y) {
+    return callback(x, y)
+}
+
+func operation = add
+print(operation(2, 3))
+print(apply(add, 4, 5))
+
+map user = map_new()
+user["name"] = "Raha"
+user["age"] = 2
+user["tags"] = str_split("lang,fun", ",")
+print(map_keys(user))
+print(json_stringify(user))
+
+decoded := json_parse("{\"ok\":true,\"items\":[1,2,3]}")
+print(decoded["ok"], decoded["items"][2], to_string(decoded["items"]))
+print(str_join(user["tags"], " | "), str_upper("raha"))

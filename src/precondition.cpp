@@ -118,8 +118,12 @@ std::string exprText(const Expr& expr) {
         if (exprPrecedence(*e->target) < 8) target = "(" + target + ")";
         return target + "[" + exprText(*e->index) + "]";
     }
+    if (auto* e = dynamic_cast<const MemberExpr*>(&expr)) {
+        return exprText(*e->object) + "." + e->name;
+    }
     if (auto* e = dynamic_cast<const CallExpr*>(&expr)) {
-        std::string s = e->callee + "(";
+        std::string s = e->calleeExpr ? exprText(*e->calleeExpr) : e->callee;
+        s += "(";
         for (size_t i = 0; i < e->args.size(); ++i) {
             if (i) s += ", ";
             s += exprText(*e->args[i]);
@@ -155,7 +159,11 @@ bool containsParam(const Expr& expr, const std::set<std::string>& active) {
     if (auto* e = dynamic_cast<const IndexExpr*>(&expr)) {
         return containsParam(*e->target, active) || containsParam(*e->index, active);
     }
+    if (auto* e = dynamic_cast<const MemberExpr*>(&expr)) {
+        return containsParam(*e->object, active);
+    }
     if (auto* e = dynamic_cast<const CallExpr*>(&expr)) {
+        if (containsParam(*e->calleeExpr, active)) return true;
         for (const auto& arg : e->args) {
             if (containsParam(*arg, active)) return true;
         }
@@ -395,7 +403,12 @@ private:
             handleIndex(*e, active);
             return;
         }
+        if (auto* e = dynamic_cast<const MemberExpr*>(&expr)) {
+            scanExpr(*e->object, active);
+            return;
+        }
         if (auto* e = dynamic_cast<const CallExpr*>(&expr)) {
+            if (e->calleeExpr) scanExpr(*e->calleeExpr, active);
             for (const auto& arg : e->args) scanExpr(*arg, active);
             return;
         }

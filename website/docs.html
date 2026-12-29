@@ -51,7 +51,8 @@ print(greeting, answer, len(greeting), greeting[0])</code></pre>
     <p>
       Supported types: <code>int</code>, <code>unsigned</code>,
       <code>float</code>, <code>bool</code>, <code>array</code>,
-      <code>ptr</code>, <code>Handle</code>, and <code>string</code>.
+      <code>map</code>, <code>func</code>, <code>ptr</code>,
+      <code>Handle</code>, and <code>string</code>.
       Strings are byte strings and support <code>+</code>, <code>+=</code>, bytewise
       comparison, <code>len</code>, and indexing with <code>s[i]</code>.
     </p>
@@ -86,6 +87,40 @@ print(safe_div(20, 4))</code></pre>
     </p>
   </section>
 
+  <section>
+    <h2>Framework Prerequisites: First-Class Functions, Maps, and Namespace Imports</h2>
+    <pre><code>import "lib/math.rh" as math
+
+function add(int a, int b) {
+    return a + b
+}
+
+func op = add
+map user = map_new()
+user["name"] = "Raha"
+print(op(2, 3), map_get(user, "name"))
+print(math.add(1, 2))</code></pre>
+    <p>
+      Named functions are first-class values that can be stored in variables, arrays, or
+      maps, passed to other functions, or returned from them. A <code>map</code> is a
+      string-keyed collection with sorted key order and works with
+      <code>map_new</code>, <code>map_get</code>, <code>map_set</code>,
+      <code>map_has</code>, <code>map_delete</code>/<code>map_remove</code>,
+      <code>map_keys</code>, and <code>map_len</code>. The statement
+      <code>import "path.rh" as name</code> exposes the file's top-level symbols as
+      <code>name.symbol</code> without polluting the global scope.
+    </p>
+    <p>
+      JSON and conversion helpers include <code>json_parse</code>,
+      <code>json_stringify</code>, <code>to_string</code>, <code>to_int</code>,
+      <code>to_float</code>, and <code>to_bool</code>. String helpers include
+      <code>str_split</code>, <code>str_join</code>, <code>str_trim</code>,
+      <code>str_contains</code>, <code>str_starts_with</code>,
+      <code>str_ends_with</code>, <code>str_replace</code>,
+      <code>str_substr</code>, <code>str_lower</code>, <code>str_upper</code>, and
+      <code>str_index_of</code>.
+    </p>
+  </section>
 
   <section>
     <h2>Static Analysis, Guards, and Risk</h2>

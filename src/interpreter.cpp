@@ -1,16 +1,21 @@
 #include "interpreter.hpp"
 
 #include "diagnostic.hpp"
+#include "json_utils.hpp"
 #include "platform.hpp"
 #include "risk.hpp"
 #include "stdlib.hpp"
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
+#include <cctype>
 #include <charconv>
 #include <climits>
 #include <cmath>
+#include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <ostream>
 #include <sstream>
 #include <type_traits>
@@ -120,6 +125,96 @@ bool numericLess(const Value& a, const Value& b) {
     return a.asUInt() < static_cast<unsigned long long>(s);
 }
 
+std::string formatDisplayValue(const Value& value) {
+    if (value.isString()) return value.asString();
+    if (value.isBool()) return value.asBool() ? "true" : "false";
+    if (value.isInt()) return std::to_string(value.asInt());
+    if (value.isUInt()) return std::to_string(value.asUInt());
+    if (value.isFloat()) {
+        std::ostringstream os;
+        os << value.asFloat();
+        return os.str();
+    }
+    if (value.isArray()) {
+        std::string out = "[";
+        const auto& arr = value.asArray();
+        for (size_t i = 0; i < arr->elements.size(); ++i) {
+            if (i) out += ", ";
+            out += formatDisplayValue(arr->elements[i]);
+        }
+        out += "]";
+        return out;
+    }
+    if (value.isMap()) {
+        std::string out = "{";
+        bool first = true;
+        for (const auto& entry : value.asMap()->entries) {
+            if (!first) out += ", ";
+            first = false;
+            out += "\"" + entry.first + "\": " + formatDisplayValue(entry.second);
+        }
+        out += "}";
+        return out;
+    }
+    if (value.isFunction()) {
+        return "<function " +
+               (value.asFunction().def ? value.asFunction().def->name : std::string("?")) + ">";
+    }
+    if (value.isPtr()) {
+        return "ptr(" + std::to_string(value.asPtr().id) + ":" +
+               std::to_string(value.asPtr().generation) + ")";
+    }
+    if (value.isHandle()) return "handle(" + std::to_string(value.asHandle().id) + ")";
+    return "?";
+}
+
+bool parseIntString(const std::string& text, long long& out) {
+    size_t begin = 0;
+    size_t end = text.size();
+    while (begin < end && std::isspace(static_cast<unsigned char>(text[begin]))) ++begin;
+    while (end > begin && std::isspace(static_cast<unsigned char>(text[end - 1]))) --end;
+    if (begin == end) return false;
+    const char* start = text.data() + begin;
+    const char* finish = text.data() + end;
+    auto res = std::from_chars(start, finish, out);
+    return res.ec == std::errc() && res.ptr == finish;
+}
+
+bool parseFloatString(const std::string& text, double& out) {
+    size_t begin = 0;
+    size_t end = text.size();
+    while (begin < end && std::isspace(static_cast<unsigned char>(text[begin]))) ++begin;
+    while (end > begin && std::isspace(static_cast<unsigned char>(text[end - 1]))) --end;
+    if (begin == end) return false;
+    std::string trimmed = text.substr(begin, end - begin);
+    errno = 0;
+    char* endPtr = nullptr;
+    double value = std::strtod(trimmed.c_str(), &endPtr);
+    if (endPtr != trimmed.c_str() + trimmed.size() || errno == ERANGE || !std::isfinite(value)) {
+        return false;
+    }
+    out = value;
+    return true;
+}
+
+std::string toLowerAscii(std::string text) {
+    for (char& c : text) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return text;
+}
+
+std::string toUpperAscii(std::string text) {
+    for (char& c : text) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    return text;
+}
+
+std::string trimAscii(std::string text) {
+    size_t begin = 0;
+    while (begin < text.size() && std::isspace(static_cast<unsigned char>(text[begin]))) ++begin;
+    size_t end = text.size();
+    while (end > begin && std::isspace(static_cast<unsigned char>(text[end - 1]))) --end;
+    return text.substr(begin, end - begin);
+}
+
 }
 
 Interpreter::Interpreter(std::ostream& out, bool guardsEnabled)
@@ -212,6 +307,27 @@ void Interpreter::appendFormattedValue(const Value& value) const {
             appendFormattedValue(arr->elements[i]);
         }
         appendOutput("]");
+        return;
+    }
+    if (value.isMap()) {
+        const auto& map = value.asMap();
+        appendOutput("{");
+        bool first = true;
+        for (const auto& entry : map->entries) {
+            if (!first) appendOutput(", ");
+            first = false;
+            appendOutput("\"");
+            appendOutput(entry.first);
+            appendOutput("\": ");
+            appendFormattedValue(entry.second);
+        }
+        appendOutput("}");
+        return;
+    }
+    if (value.isFunction()) {
+        appendOutput("<function ");
+        appendOutput(value.asFunction().def ? value.asFunction().def->name : "?");
+        appendOutput(">");
         return;
     }
     if (value.isPtr()) {
@@ -1411,9 +1527,11 @@ Interpreter::Flow Interpreter::executeStmt(Stmt& stmt,
                         fail(s->line, s->col,
                              "type mismatch: cannot assign a pointer through dereference (pointer-to-pointer is not supported)");
                     }
-                    if (rhs.isArray()) {
+                    if (rhs.isArray() || rhs.isMap() || rhs.isFunction()) {
                         fail(s->line, s->col,
-                             "type mismatch: cannot assign an array through pointer dereference (pointers refer to scalar variables)");
+                             "type mismatch: cannot assign an " +
+                                 std::string(valueTypeName(rhs)) +
+                                 " through pointer dereference (pointers refer to scalar variables)");
                     }
                     if (rhs.isHandle()) {
                         fail(s->line, s->col,
@@ -1425,7 +1543,42 @@ Interpreter::Flow Interpreter::executeStmt(Stmt& stmt,
                     return Flow{};
                 });
             }
-            fail(s->line, s->col, "invalid += assignment target (expected a variable or *pointer)");
+            if (auto* ix = dynamic_cast<IndexExpr*>(s->target.get())) {
+                Value target = eval(*ix->target, env);
+                Value index = eval(*ix->index, env);
+                if (target.isMap()) {
+                    if (!index.isString()) {
+                        fail(ix->index->line, ix->index->col,
+                             "map index must be string (got: " +
+                                 std::string(valueTypeName(index)) + ")");
+                    }
+                    auto& entries = target.asMap()->entries;
+                    auto it = entries.find(index.asString());
+                    if (it == entries.end()) {
+                        fail(s->line, s->col,
+                             "map key '" + index.asString() + "' is not defined");
+                    }
+                    Value sum = addValues(it->second, rhs, s->line, s->col);
+                    it->second = sum;
+                    return Flow{};
+                }
+                if (target.isArray()) {
+                    auto arr = target.asArray();
+                    unsigned long long idx =
+                        arrayIndex(index, arr->elements.size(), ix->line, ix->col);
+                    Value& slot = arr->elements[static_cast<size_t>(idx)];
+                    slot = addValues(slot, rhs, s->line, s->col);
+                    return Flow{};
+                }
+                if (target.isString()) {
+                    fail(s->line, s->col, "cannot assign to a string index (strings are immutable)");
+                }
+                fail(ix->target->line, ix->target->col,
+                     "index assignment is only allowed on arrays or maps (got: " +
+                         std::string(valueTypeName(target)) + ")");
+            }
+            fail(s->line, s->col,
+                 "invalid += assignment target (expected a variable, index, or *pointer)");
         }
         if (s->kind == AssignKind::SharedAssign || s->kind == AssignKind::SharedDeclare) {
             auto* targetVar = dynamic_cast<VarExpr*>(s->target.get());
@@ -1475,6 +1628,32 @@ Interpreter::Flow Interpreter::executeStmt(Stmt& stmt,
             declareVariable(env, name, rhs, false, DeclaredTypeKind::Int, targetVar->slot);
             return Flow{};
         }
+        if (auto* ix = dynamic_cast<IndexExpr*>(s->target.get())) {
+            Value target = eval(*ix->target, env);
+            Value index = eval(*ix->index, env);
+            if (target.isMap()) {
+                if (!index.isString()) {
+                    fail(ix->index->line, ix->index->col,
+                         "map index must be string (got: " +
+                             std::string(valueTypeName(index)) + ")");
+                }
+                target.asMap()->entries[index.asString()] = rhs;
+                return Flow{};
+            }
+            if (target.isArray()) {
+                auto arr = target.asArray();
+                unsigned long long idx =
+                    arrayIndex(index, arr->elements.size(), ix->line, ix->col);
+                arr->elements[static_cast<size_t>(idx)] = rhs;
+                return Flow{};
+            }
+            if (target.isString()) {
+                fail(s->line, s->col, "cannot assign to a string index (strings are immutable)");
+            }
+            fail(ix->target->line, ix->target->col,
+                 "index assignment is only allowed on arrays or maps (got: " +
+                     std::string(valueTypeName(target)) + ")");
+        }
         if (auto* targetVar = dynamic_cast<VarExpr*>(s->target.get())) {
             bindAllocation(rhs, targetVar->name, false);
             assignPlain(env, targetVar->name, rhs, s->line, s->col, targetVar->slot,
@@ -1490,9 +1669,11 @@ Interpreter::Flow Interpreter::executeStmt(Stmt& stmt,
                     fail(s->line, s->col,
                          "type mismatch: cannot assign a pointer through dereference (pointer-to-pointer is not supported)");
                 }
-                if (rhs.isArray()) {
+                if (rhs.isArray() || rhs.isMap() || rhs.isFunction()) {
                     fail(s->line, s->col,
-                         "type mismatch: cannot assign an array through pointer dereference (pointers refer to scalar variables)");
+                         "type mismatch: cannot assign an " +
+                             std::string(valueTypeName(rhs)) +
+                             " through pointer dereference (pointers refer to scalar variables)");
                 }
                 if (rhs.isHandle()) {
                     fail(s->line, s->col,
@@ -1748,6 +1929,12 @@ bool Interpreter::truthy(const Value& value, int line, int col) const {
         fail(line, col,
              "string value cannot be used in a condition/logical context (got: string)");
     }
+    if (value.isMap()) {
+        fail(line, col, "map in condition/logical context is not allowed (got: map)");
+    }
+    if (value.isFunction()) {
+        fail(line, col, "function in condition/logical context is not allowed (got: function)");
+    }
     fail(line, col, "array in condition/logical context is not allowed (got: array)");
 }
 
@@ -1827,6 +2014,12 @@ Value Interpreter::convertToDeclared(DeclaredTypeKind type, const Value& value,
             break;
         case DeclaredTypeKind::Array:
             if (value.isArray()) return value;
+            break;
+        case DeclaredTypeKind::Map:
+            if (value.isMap()) return value;
+            break;
+        case DeclaredTypeKind::Function:
+            if (value.isFunction()) return value;
             break;
         case DeclaredTypeKind::Ptr:
             if (value.isPtr()) return value;
@@ -2732,6 +2925,18 @@ Interpreter::CallResult Interpreter::invokeSysBuiltin(
 
 Interpreter::CallResult Interpreter::invokeCall(CallExpr& expr,
                                                 const std::shared_ptr<Environment>& env) {
+    if (expr.calleeExpr) {
+        Value callee = eval(*expr.calleeExpr, env);
+        if (!callee.isFunction() || !callee.asFunction().def) {
+            fail(expr.line, expr.col,
+                 "value of type " + std::string(valueTypeName(callee)) +
+                     " is not callable (expected a function)");
+        }
+        std::vector<Value> args;
+        args.reserve(expr.args.size());
+        for (const auto& a : expr.args) args.push_back(eval(*a, env));
+        return callUserFunction(*callee.asFunction().def, args, expr.line, expr.col);
+    }
     if (expr.callee == "alloc") {
         return withDataPoint(RiskPointKind::Alloc, expr.line, expr.col,
                              [&]() -> CallResult {
@@ -2787,6 +2992,376 @@ Interpreter::CallResult Interpreter::invokeCall(CallExpr& expr,
                                       std::string(valueTypeName(v)) + ")");
     }
 
+    auto builtinAllowed = [&](const char* name) {
+        return expr.callee == name && (forceBuiltin || !userFunction);
+    };
+    auto expectArgCount = [&](size_t count) {
+        if (expr.args.size() != count) {
+            fail(expr.line, expr.col,
+                 "built-in " + expr.callee + " expects " + std::to_string(count) +
+                     (count == 1 ? " argument, but got " : " arguments, but got ") +
+                     std::to_string(expr.args.size()));
+        }
+    };
+    if (builtinAllowed("map_new")) {
+        expectArgCount(0);
+        return CallResult{true, Value(std::make_shared<MapValue>())};
+    }
+    if (builtinAllowed("map_get")) {
+        if (expr.args.size() != 2 && expr.args.size() != 3) {
+            fail(expr.line, expr.col,
+                 "built-in map_get expects 2 or 3 arguments, but got " +
+                     std::to_string(expr.args.size()));
+        }
+        Value map = eval(*expr.args[0], env);
+        Value key = eval(*expr.args[1], env);
+        if (!map.isMap()) {
+            fail(expr.args[0]->line, expr.args[0]->col,
+                 "built-in map_get expects a map as argument 1 (got: " +
+                     std::string(valueTypeName(map)) + ")");
+        }
+        if (!key.isString()) {
+            fail(expr.args[1]->line, expr.args[1]->col,
+                 "built-in map_get expects a string key as argument 2 (got: " +
+                     std::string(valueTypeName(key)) + ")");
+        }
+        const auto& entries = map.asMap()->entries;
+        auto it = entries.find(key.asString());
+        if (it != entries.end()) return CallResult{true, it->second};
+        if (expr.args.size() == 3) {
+            return CallResult{true, eval(*expr.args[2], env)};
+        }
+        fail(expr.line, expr.col, "map key '" + key.asString() + "' is not defined");
+    }
+    if (builtinAllowed("map_set")) {
+        expectArgCount(3);
+        Value map = eval(*expr.args[0], env);
+        Value key = eval(*expr.args[1], env);
+        Value value = eval(*expr.args[2], env);
+        if (!map.isMap()) {
+            fail(expr.args[0]->line, expr.args[0]->col,
+                 "built-in map_set expects a map as argument 1 (got: " +
+                     std::string(valueTypeName(map)) + ")");
+        }
+        if (!key.isString()) {
+            fail(expr.args[1]->line, expr.args[1]->col,
+                 "built-in map_set expects a string key as argument 2 (got: " +
+                     std::string(valueTypeName(key)) + ")");
+        }
+        map.asMap()->entries[key.asString()] = value;
+        return CallResult{true, Value(0LL)};
+    }
+    if (builtinAllowed("map_has")) {
+        expectArgCount(2);
+        Value map = eval(*expr.args[0], env);
+        Value key = eval(*expr.args[1], env);
+        if (!map.isMap()) {
+            fail(expr.args[0]->line, expr.args[0]->col,
+                 "built-in map_has expects a map as argument 1 (got: " +
+                     std::string(valueTypeName(map)) + ")");
+        }
+        if (!key.isString()) {
+            fail(expr.args[1]->line, expr.args[1]->col,
+                 "built-in map_has expects a string key as argument 2 (got: " +
+                     std::string(valueTypeName(key)) + ")");
+        }
+        return CallResult{true,
+                          Value(map.asMap()->entries.find(key.asString()) !=
+                                map.asMap()->entries.end())};
+    }
+    if (builtinAllowed("map_delete") || builtinAllowed("map_remove")) {
+        expectArgCount(2);
+        Value map = eval(*expr.args[0], env);
+        Value key = eval(*expr.args[1], env);
+        if (!map.isMap()) {
+            fail(expr.args[0]->line, expr.args[0]->col,
+                 "built-in " + expr.callee + " expects a map as argument 1 (got: " +
+                     std::string(valueTypeName(map)) + ")");
+        }
+        if (!key.isString()) {
+            fail(expr.args[1]->line, expr.args[1]->col,
+                 "built-in " + expr.callee + " expects a string key as argument 2 (got: " +
+                     std::string(valueTypeName(key)) + ")");
+        }
+        return CallResult{true, Value(map.asMap()->entries.erase(key.asString()) > 0)};
+    }
+    if (builtinAllowed("map_keys")) {
+        expectArgCount(1);
+        Value map = eval(*expr.args[0], env);
+        if (!map.isMap()) {
+            fail(expr.args[0]->line, expr.args[0]->col,
+                 "built-in map_keys expects a map as argument 1 (got: " +
+                     std::string(valueTypeName(map)) + ")");
+        }
+        std::vector<Value> keys;
+        keys.reserve(map.asMap()->entries.size());
+        for (const auto& entry : map.asMap()->entries) keys.push_back(Value(entry.first));
+        return CallResult{true, Value(std::make_shared<ArrayValue>(std::move(keys)))};
+    }
+    if (builtinAllowed("map_len")) {
+        expectArgCount(1);
+        Value map = eval(*expr.args[0], env);
+        if (!map.isMap()) {
+            fail(expr.args[0]->line, expr.args[0]->col,
+                 "built-in map_len expects a map as argument 1 (got: " +
+                     std::string(valueTypeName(map)) + ")");
+        }
+        return CallResult{
+            true, Value(static_cast<long long>(map.asMap()->entries.size()))};
+    }
+    if (builtinAllowed("json_parse")) {
+        expectArgCount(1);
+        Value text = eval(*expr.args[0], env);
+        if (!text.isString()) {
+            fail(expr.args[0]->line, expr.args[0]->col,
+                 "built-in json_parse expects a string (got: " +
+                     std::string(valueTypeName(text)) + ")");
+        }
+        Value parsed;
+        std::string error;
+        if (!jsonParseValue(text.asString(), parsed, error)) {
+            fail(expr.line, expr.col, "json_parse failed: " + error);
+        }
+        return CallResult{true, parsed};
+    }
+    if (builtinAllowed("json_stringify")) {
+        expectArgCount(1);
+        Value value = eval(*expr.args[0], env);
+        std::string encoded;
+        std::string error;
+        if (!jsonStringifyValue(value, encoded, error)) {
+            fail(expr.line, expr.col, "json_stringify failed: " + error);
+        }
+        return CallResult{true, Value(std::move(encoded))};
+    }
+    if (builtinAllowed("to_string")) {
+        expectArgCount(1);
+        return CallResult{true, Value(formatDisplayValue(eval(*expr.args[0], env)))};
+    }
+    if (builtinAllowed("to_int") || builtinAllowed("to_float") || builtinAllowed("to_bool")) {
+        expectArgCount(1);
+        Value v = eval(*expr.args[0], env);
+        if (expr.callee == "to_int") {
+            if (v.isInt()) return CallResult{true, v};
+            if (v.isUInt()) {
+                if (v.asUInt() > static_cast<unsigned long long>(LLONG_MAX)) {
+                    fail(expr.line, expr.col, "to_int: unsigned value is outside the int range");
+                }
+                return CallResult{true, Value(static_cast<long long>(v.asUInt()))};
+            }
+            if (v.isFloat()) {
+                if (!std::isfinite(v.asFloat()) || v.asFloat() > 9.22e18 ||
+                    v.asFloat() < -9.22e18) {
+                    fail(expr.line, expr.col, "to_int: float is outside the int range");
+                }
+                return CallResult{true, Value(static_cast<long long>(v.asFloat()))};
+            }
+            if (v.isBool()) return CallResult{true, Value(v.asBool() ? 1LL : 0LL)};
+            if (v.isString()) {
+                long long parsed = 0;
+                if (!parseIntString(v.asString(), parsed)) {
+                    fail(expr.line, expr.col,
+                         "to_int: invalid integer string '" + v.asString() + "'");
+                }
+                return CallResult{true, Value(parsed)};
+            }
+            fail(expr.line, expr.col,
+                 "to_int: unsupported value type " + std::string(valueTypeName(v)));
+        }
+        if (expr.callee == "to_float") {
+            if (v.isFloat()) return CallResult{true, v};
+            if (v.isInt()) return CallResult{true, Value(static_cast<double>(v.asInt()))};
+            if (v.isUInt()) return CallResult{true, Value(static_cast<double>(v.asUInt()))};
+            if (v.isBool()) return CallResult{true, Value(v.asBool() ? 1.0 : 0.0)};
+            if (v.isString()) {
+                double parsed = 0;
+                if (!parseFloatString(v.asString(), parsed)) {
+                    fail(expr.line, expr.col,
+                         "to_float: invalid float string '" + v.asString() + "'");
+                }
+                return CallResult{true, Value(parsed)};
+            }
+            fail(expr.line, expr.col,
+                 "to_float: unsupported value type " + std::string(valueTypeName(v)));
+        }
+        if (v.isBool()) return CallResult{true, v};
+        if (v.isInt()) return CallResult{true, Value(v.asInt() != 0)};
+        if (v.isUInt()) return CallResult{true, Value(v.asUInt() != 0)};
+        if (v.isFloat()) return CallResult{true, Value(v.asFloat() != 0.0)};
+        if (v.isString()) {
+            std::string lower = toLowerAscii(trimAscii(v.asString()));
+            if (lower == "true" || lower == "1" || lower == "yes") {
+                return CallResult{true, Value(true)};
+            }
+            if (lower == "false" || lower == "0" || lower == "no" || lower.empty()) {
+                return CallResult{true, Value(false)};
+            }
+            fail(expr.line, expr.col,
+                 "to_bool: invalid boolean string '" + v.asString() + "'");
+        }
+        fail(expr.line, expr.col,
+             "to_bool: unsupported value type " + std::string(valueTypeName(v)));
+    }
+    if (builtinAllowed("str_split")) {
+        expectArgCount(2);
+        Value s = eval(*expr.args[0], env);
+        Value sep = eval(*expr.args[1], env);
+        if (!s.isString() || !sep.isString()) {
+            fail(expr.line, expr.col, "built-in str_split expects two strings");
+        }
+        std::vector<Value> parts;
+        const std::string& text = s.asString();
+        const std::string& delimiter = sep.asString();
+        if (delimiter.empty()) {
+            for (char c : text) parts.push_back(Value(std::string(1, c)));
+        } else {
+            size_t start = 0;
+            while (true) {
+                size_t pos = text.find(delimiter, start);
+                if (pos == std::string::npos) {
+                    parts.push_back(Value(text.substr(start)));
+                    break;
+                }
+                parts.push_back(Value(text.substr(start, pos - start)));
+                start = pos + delimiter.size();
+            }
+        }
+        return CallResult{true, Value(std::make_shared<ArrayValue>(std::move(parts)))};
+    }
+    if (builtinAllowed("str_join")) {
+        expectArgCount(2);
+        Value arrValue = eval(*expr.args[0], env);
+        Value sepValue = eval(*expr.args[1], env);
+        if (!arrValue.isArray()) {
+            fail(expr.args[0]->line, expr.args[0]->col,
+                 "built-in str_join expects an array as argument 1 (got: " +
+                     std::string(valueTypeName(arrValue)) + ")");
+        }
+        if (!sepValue.isString()) {
+            fail(expr.args[1]->line, expr.args[1]->col,
+                 "built-in str_join expects a string separator as argument 2 (got: " +
+                     std::string(valueTypeName(sepValue)) + ")");
+        }
+        std::string out;
+        const auto& elements = arrValue.asArray()->elements;
+        for (size_t i = 0; i < elements.size(); ++i) {
+            if (!elements[i].isString()) {
+                fail(expr.args[0]->line, expr.args[0]->col,
+                     "built-in str_join expects an array of strings (element " +
+                         std::to_string(i) + " is " + valueTypeName(elements[i]) + ")");
+            }
+            if (i) out += sepValue.asString();
+            out += elements[i].asString();
+        }
+        return CallResult{true, Value(std::move(out))};
+    }
+    if (builtinAllowed("str_trim") || builtinAllowed("str_lower") ||
+        builtinAllowed("str_upper")) {
+        expectArgCount(1);
+        Value s = eval(*expr.args[0], env);
+        if (!s.isString()) {
+            fail(expr.args[0]->line, expr.args[0]->col,
+                 "built-in " + expr.callee + " expects a string (got: " +
+                     std::string(valueTypeName(s)) + ")");
+        }
+        std::string result = s.asString();
+        if (expr.callee == "str_trim") result = trimAscii(std::move(result));
+        else if (expr.callee == "str_lower") result = toLowerAscii(std::move(result));
+        else result = toUpperAscii(std::move(result));
+        return CallResult{true, Value(std::move(result))};
+    }
+    if (builtinAllowed("str_contains") || builtinAllowed("str_starts_with") ||
+        builtinAllowed("str_ends_with") || builtinAllowed("str_index_of")) {
+        expectArgCount(2);
+        Value s = eval(*expr.args[0], env);
+        Value needle = eval(*expr.args[1], env);
+        if (!s.isString() || !needle.isString()) {
+            fail(expr.line, expr.col, "built-in " + expr.callee + " expects two strings");
+        }
+        const std::string& text = s.asString();
+        const std::string& sub = needle.asString();
+        if (expr.callee == "str_contains") {
+            return CallResult{true, Value(text.find(sub) != std::string::npos)};
+        }
+        if (expr.callee == "str_starts_with") {
+            return CallResult{true, Value(text.rfind(sub, 0) == 0)};
+        }
+        if (expr.callee == "str_ends_with") {
+            return CallResult{
+                true, Value(text.size() >= sub.size() &&
+                            text.compare(text.size() - sub.size(), sub.size(), sub) == 0)};
+        }
+        size_t pos = text.find(sub);
+        return CallResult{true,
+                          Value(pos == std::string::npos ? -1LL
+                                                         : static_cast<long long>(pos))};
+    }
+    if (builtinAllowed("str_replace")) {
+        expectArgCount(3);
+        Value s = eval(*expr.args[0], env);
+        Value from = eval(*expr.args[1], env);
+        Value to = eval(*expr.args[2], env);
+        if (!s.isString() || !from.isString() || !to.isString()) {
+            fail(expr.line, expr.col, "built-in str_replace expects three strings");
+        }
+        const std::string& text = s.asString();
+        const std::string& needle = from.asString();
+        std::string out;
+        if (needle.empty()) {
+            out = text;
+        } else {
+            size_t start = 0;
+            while (true) {
+                size_t pos = text.find(needle, start);
+                if (pos == std::string::npos) {
+                    out += text.substr(start);
+                    break;
+                }
+                out += text.substr(start, pos - start);
+                out += to.asString();
+                start = pos + needle.size();
+            }
+        }
+        return CallResult{true, Value(std::move(out))};
+    }
+    if (builtinAllowed("str_substr")) {
+        expectArgCount(3);
+        Value s = eval(*expr.args[0], env);
+        Value startValue = eval(*expr.args[1], env);
+        Value lengthValue = eval(*expr.args[2], env);
+        if (!s.isString()) {
+            fail(expr.args[0]->line, expr.args[0]->col,
+                 "built-in str_substr expects a string as argument 1");
+        }
+        if (!startValue.isInteger() || !lengthValue.isInteger()) {
+            fail(expr.line, expr.col, "built-in str_substr expects integer start and length");
+        }
+        long long start = startValue.isInt() ? startValue.asInt() : 0;
+        if (startValue.isUInt()) {
+            if (startValue.asUInt() > static_cast<unsigned long long>(LLONG_MAX)) {
+                fail(expr.line, expr.col, "str_substr start is outside the int range");
+            }
+            start = static_cast<long long>(startValue.asUInt());
+        }
+        long long length = lengthValue.isInt() ? lengthValue.asInt() : 0;
+        if (lengthValue.isUInt()) {
+            if (lengthValue.asUInt() > static_cast<unsigned long long>(LLONG_MAX)) {
+                fail(expr.line, expr.col, "str_substr length is outside the int range");
+            }
+            length = static_cast<long long>(lengthValue.asUInt());
+        }
+        const std::string& text = s.asString();
+        if (start < 0 || length < 0 ||
+            static_cast<unsigned long long>(start) > text.size() ||
+            static_cast<unsigned long long>(length) >
+                text.size() - static_cast<unsigned long long>(start)) {
+            fail(expr.line, expr.col, "str_substr range is out of bounds");
+        }
+        return CallResult{true,
+                          Value(text.substr(static_cast<size_t>(start),
+                                            static_cast<size_t>(length)))};
+    }
+
     static const std::set<std::string> kSysBuiltins = {
         "sys_open", "sys_read", "sys_write", "sys_close", "sys_file_exists",
         "sys_file_size", "sys_exec", "sys_spawn", "sys_wait", "sys_time",
@@ -2814,10 +3389,19 @@ Interpreter::CallResult Interpreter::invokeCall(CallExpr& expr,
     if (!sym) {
         fail(expr.line, expr.col, "function '" + expr.callee + "' is not defined");
     }
-    if (sym->kind != Symbol::Kind::Function) {
-        fail(expr.line, expr.col, "name '" + expr.callee + "' is not a function (it is a variable)");
+    std::shared_ptr<FunctionDef> fn;
+    if (sym->kind == Symbol::Kind::Function) {
+        fn = sym->func;
+    } else {
+        Value callee = readCellValue(cellForSymbol(*sym, expr.line, expr.col),
+                                     expr.line, expr.col);
+        if (!callee.isFunction() || !callee.asFunction().def) {
+            fail(expr.line, expr.col,
+                 "name '" + expr.callee + "' is not a function (it is a " +
+                     std::string(valueTypeName(callee)) + ")");
+        }
+        fn = callee.asFunction().def;
     }
-    std::shared_ptr<FunctionDef> fn = sym->func;
     if (expr.args.size() != fn->params.size()) {
         fail(expr.line, expr.col, "function '" + expr.callee + "' expects " +
                                       std::to_string(fn->params.size()) +
@@ -2845,11 +3429,14 @@ Value Interpreter::eval(Expr& expr, const std::shared_ptr<Environment>& env) {
         Symbol* sym = env->find(e->name);
         if (!sym) return recovery_.undefinedVariable(e->name, e->line, e->col);
         if (sym->kind == Symbol::Kind::Function) {
-            fail(e->line, e->col, "function '" + e->name +
-                                      "' is not a first-class value and cannot be used as a value");
+            return Value(FunctionValue{sym->func});
         }
         Cell& cell = cellForSymbol(*sym, e->line, e->col);
         return readCellValue(cell, e->line, e->col);
+    }
+    if (auto* e = dynamic_cast<MemberExpr*>(&expr)) {
+        (void)e;
+        fail(expr.line, expr.col, "member access is not supported at runtime");
     }
     if (auto* e = dynamic_cast<ArrayLitExpr*>(&expr)) {
         std::vector<Value> elems;
@@ -2905,9 +3492,10 @@ Value Interpreter::evalAddressOf(AddressOfExpr& expr,
         cellId = sym->var.cell;
     }
     Cell& cell = *cellPtr;
-    if (cell.value.isArray()) {
+    if (cell.value.isArray() || cell.value.isMap() || cell.value.isFunction()) {
         fail(expr.line, expr.col,
-             "cannot take address of array variable '" + var->name +
+             "cannot take address of " + std::string(valueTypeName(cell.value)) +
+                 " variable '" + var->name +
                  "' (only non-array scalar variables are supported)");
     }
     if (cell.value.isPtr()) {
@@ -3155,12 +3743,26 @@ Value Interpreter::evalIndex(IndexExpr& expr, const std::shared_ptr<Environment>
             fail(expr.target->line, expr.target->col,
                  "index access on Handle values is not supported");
         }
-        if (!target.isArray() && !target.isString()) {
+        if (!target.isArray() && !target.isString() && !target.isMap()) {
             fail(expr.target->line, expr.target->col,
-                 "index access is only allowed on arrays or strings (got: " +
+                 "index access is only allowed on arrays, maps, or strings (got: " +
                      std::string(valueTypeName(target)) + ")");
         }
         Value index = eval(*expr.index, env);
+        if (target.isMap()) {
+            if (!index.isString()) {
+                fail(expr.index->line, expr.index->col,
+                     "map index must be string (got: " +
+                         std::string(valueTypeName(index)) + ")");
+            }
+            const auto& entries = target.asMap()->entries;
+            auto it = entries.find(index.asString());
+            if (it == entries.end()) {
+                fail(expr.line, expr.col,
+                     "map key '" + index.asString() + "' is not defined");
+            }
+            return it->second;
+        }
         if (target.isString()) {
             const std::string& text = target.asString();
             unsigned long long idx = arrayIndex(index, text.size(), expr.line, expr.col);

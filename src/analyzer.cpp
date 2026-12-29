@@ -3,6 +3,7 @@
 #include "diagnostic.hpp"
 
 #include <algorithm>
+#include <initializer_list>
 #include <iomanip>
 #include <set>
 #include <sstream>
@@ -21,9 +22,11 @@ bool isDeclaredCompatible(DeclaredTypeKind declared, const StaticType& rhs) {
         case DeclaredTypeKind::Float: return rhs.kind == StaticTypeKind::Float;
         case DeclaredTypeKind::Bool: return rhs.kind == StaticTypeKind::Bool;
         case DeclaredTypeKind::Array: return rhs.kind == StaticTypeKind::Array;
+        case DeclaredTypeKind::Map: return rhs.kind == StaticTypeKind::Map;
         case DeclaredTypeKind::Ptr: return rhs.kind == StaticTypeKind::Ptr;
         case DeclaredTypeKind::Handle: return rhs.kind == StaticTypeKind::Handle;
         case DeclaredTypeKind::String: return rhs.kind == StaticTypeKind::String;
+        case DeclaredTypeKind::Function: return rhs.kind == StaticTypeKind::Function;
     }
     return false;
 }
@@ -37,9 +40,11 @@ bool isRecoverableNumericMismatch(DeclaredTypeKind declared, const StaticType& r
             return rhs.kind == StaticTypeKind::Int || rhs.kind == StaticTypeKind::UnsignedInt;
         case DeclaredTypeKind::Bool:
         case DeclaredTypeKind::Array:
+        case DeclaredTypeKind::Map:
         case DeclaredTypeKind::Ptr:
         case DeclaredTypeKind::Handle:
-        case DeclaredTypeKind::String: return false;
+        case DeclaredTypeKind::String:
+        case DeclaredTypeKind::Function: return false;
     }
     return false;
 }
@@ -178,9 +183,11 @@ StaticType Analyzer::canonicalDeclared(DeclaredTypeKind declared) {
         case DeclaredTypeKind::Float: return typeOf(StaticTypeKind::Float);
         case DeclaredTypeKind::Bool: return typeOf(StaticTypeKind::Bool);
         case DeclaredTypeKind::Array: return typeOf(StaticTypeKind::Array);
+        case DeclaredTypeKind::Map: return typeOf(StaticTypeKind::Map);
         case DeclaredTypeKind::Ptr: return typeOf(StaticTypeKind::Ptr);
         case DeclaredTypeKind::Handle: return typeOf(StaticTypeKind::Handle);
         case DeclaredTypeKind::String: return typeOf(StaticTypeKind::String);
+        case DeclaredTypeKind::Function: return typeOf(StaticTypeKind::Function);
     }
     return unknownType();
 }
@@ -230,9 +237,11 @@ void Analyzer::checkFixedCompatible(const VarInfo& info, const StaticType& rhs,
         case DeclaredTypeKind::Float: ok = (rhs.kind == StaticTypeKind::Float); break;
         case DeclaredTypeKind::Bool: ok = (rhs.kind == StaticTypeKind::Bool); break;
         case DeclaredTypeKind::Array: ok = (rhs.kind == StaticTypeKind::Array); break;
+        case DeclaredTypeKind::Map: ok = (rhs.kind == StaticTypeKind::Map); break;
         case DeclaredTypeKind::Ptr: ok = (rhs.kind == StaticTypeKind::Ptr); break;
         case DeclaredTypeKind::Handle: ok = (rhs.kind == StaticTypeKind::Handle); break;
         case DeclaredTypeKind::String: ok = (rhs.kind == StaticTypeKind::String); break;
+        case DeclaredTypeKind::Function: ok = (rhs.kind == StaticTypeKind::Function); break;
     }
     if (!ok && deferRecoverable_ && isRecoverableNumericMismatch(info.lock, rhs)) return;
     if (!ok) {
@@ -769,12 +778,36 @@ bool Analyzer::analyzeAssign(AssignStmt& stmt) {
             assignPlain(targetVar->name, resultType, stmt.line, stmt.col);
             return false;
         }
+        if (auto* ix = dynamic_cast<IndexExpr*>(stmt.target.get())) {
+            StaticType tt = analyzeExpr(*ix->target);
+            StaticType it = analyzeExpr(*ix->index);
+            if (tt.kind == StaticTypeKind::String) {
+                error(stmt.line, stmt.col, "cannot assign to a string index (strings are immutable)");
+            }
+            if (tt.kind == StaticTypeKind::Map) {
+                if (!isUnknownType(it) && it.kind != StaticTypeKind::String) {
+                    error(ix->index->line, ix->index->col,
+                          "map index must be string (got: " +
+                              std::string(staticTypeName(it.kind)) + ")");
+                }
+            } else if (!isUnknownType(tt) && tt.kind != StaticTypeKind::Array) {
+                error(ix->target->line, ix->target->col,
+                      "index assignment is only allowed on arrays or maps (got: " +
+                          std::string(staticTypeName(tt.kind)) + ")");
+            } else if (!isUnknownType(tt) && !isUnknownType(it) && !isIntegerType(it)) {
+                error(ix->index->line, ix->index->col,
+                      "array or string index must be int (got: " +
+                          std::string(staticTypeName(it.kind)) + ")");
+            }
+            addTypes(unknownType());
+            return false;
+        }
         if (auto* deref = dynamic_cast<DerefExpr*>(stmt.target.get())) {
             analyzeDeref(*deref);
             addTypes(unknownType());
             return false;
         }
-        error(stmt.line, stmt.col, "invalid += assignment target (expected a variable or *pointer)");
+        error(stmt.line, stmt.col, "invalid += assignment target (expected a variable, index, or *pointer)");
     }
 
     if (stmt.kind == AssignKind::SharedAssign || stmt.kind == AssignKind::SharedDeclare) {
@@ -852,15 +885,48 @@ bool Analyzer::analyzeAssign(AssignStmt& stmt) {
         }
         return false;
     }
+    if (auto* ix = dynamic_cast<IndexExpr*>(stmt.target.get())) {
+        StaticType tt = analyzeExpr(*ix->target);
+        StaticType it = analyzeExpr(*ix->index);
+        if (tt.kind == StaticTypeKind::Ptr) {
+            error(ix->target->line, ix->target->col,
+                  "index access on pointer values is not supported (pointer indexing is disabled)");
+        }
+        if (tt.kind == StaticTypeKind::Handle) {
+            error(ix->target->line, ix->target->col,
+                  "index access on Handle values is not supported");
+        }
+        if (tt.kind == StaticTypeKind::String) {
+            error(stmt.line, stmt.col, "cannot assign to a string index (strings are immutable)");
+        }
+        if (tt.kind == StaticTypeKind::Map) {
+            if (!isUnknownType(it) && it.kind != StaticTypeKind::String) {
+                error(ix->index->line, ix->index->col,
+                      "map index must be string (got: " +
+                          std::string(staticTypeName(it.kind)) + ")");
+            }
+        } else if (!isUnknownType(tt) && tt.kind != StaticTypeKind::Array) {
+            error(ix->target->line, ix->target->col,
+                  "index assignment is only allowed on arrays or maps (got: " +
+                      std::string(staticTypeName(tt.kind)) + ")");
+        } else if (!isUnknownType(tt) && !isUnknownType(it) && !isIntegerType(it)) {
+            error(ix->index->line, ix->index->col,
+                  "array or string index must be int (got: " +
+                      std::string(staticTypeName(it.kind)) + ")");
+        }
+        return false;
+    }
     if (auto* deref = dynamic_cast<DerefExpr*>(stmt.target.get())) {
         analyzeDeref(*deref);
         if (rhs.kind == StaticTypeKind::Ptr) {
             error(stmt.line, stmt.col,
                   "type mismatch: cannot assign a pointer through dereference (pointer-to-pointer is not supported)");
         }
-        if (rhs.kind == StaticTypeKind::Array) {
+        if (rhs.kind == StaticTypeKind::Array || rhs.kind == StaticTypeKind::Map ||
+            rhs.kind == StaticTypeKind::Function) {
             error(stmt.line, stmt.col,
-                  "type mismatch: cannot assign an array through pointer dereference (pointers refer to scalar variables)");
+                  "type mismatch: cannot assign an " + std::string(staticTypeName(rhs.kind)) +
+                      " through pointer dereference (pointers refer to scalar variables)");
         }
         if (rhs.kind == StaticTypeKind::Handle) {
             error(stmt.line, stmt.col,
@@ -868,7 +934,7 @@ bool Analyzer::analyzeAssign(AssignStmt& stmt) {
         }
         return false;
     }
-    error(stmt.line, stmt.col, "invalid assignment target (expected a variable or *pointer)");
+    error(stmt.line, stmt.col, "invalid assignment target (expected a variable, index, or *pointer)");
 }
 
 bool Analyzer::analyzeTypedDecl(TypedDeclStmt& stmt) {
@@ -939,6 +1005,15 @@ bool Analyzer::analyzeImport(ImportStmt& stmt) {
     if (inFunction_ || scopes_.size() != 1) {
         error(stmt.line, stmt.col, "import is only allowed at top level");
     }
+    if (!stmt.alias.empty()) {
+        if (stmt.isPath) {
+            error(stmt.line, stmt.col,
+                  "namespaced file import '" + stmt.target + "' was not expanded before analysis");
+        }
+        error(stmt.line, stmt.col,
+              "namespace aliases are only supported for file imports (not module '" +
+                  stmt.target + "')");
+    }
     if (stmt.isPath) {
         error(stmt.line, stmt.col,
               "file import '" + stmt.target + "' was not expanded before analysis");
@@ -989,6 +1064,12 @@ StaticType Analyzer::analyzeExpr(Expr& expr) {
     if (auto* e = dynamic_cast<BoolLitExpr*>(&expr)) { (void)e; return typeOf(StaticTypeKind::Bool); }
     if (auto* e = dynamic_cast<StringLitExpr*>(&expr)) { (void)e; return typeOf(StaticTypeKind::String); }
     if (auto* e = dynamic_cast<VarExpr*>(&expr)) return analyzeVar(*e);
+    if (auto* e = dynamic_cast<MemberExpr*>(&expr)) {
+        analyzeExpr(*e->object);
+        error(expr.line, expr.col,
+              "member access '." + e->name +
+                  "' is not supported (use 'import \"file.rh\" as namespace' for namespaced imports)");
+    }
     if (auto* e = dynamic_cast<ArrayLitExpr*>(&expr)) {
         for (const auto& el : e->elements) analyzeExpr(*el);
         return typeOf(StaticTypeKind::Array);
@@ -1019,9 +1100,11 @@ StaticType Analyzer::analyzeAddressOf(AddressOfExpr& expr) {
     var->slot = sym->slot;
     var->depth = static_cast<int>((scopes_.size() - 1) - scopeIdx);
     StaticType t = sym->var.type;
-    if (t.kind == StaticTypeKind::Array) {
+    if (t.kind == StaticTypeKind::Array || t.kind == StaticTypeKind::Map ||
+        t.kind == StaticTypeKind::Function) {
         error(expr.line, expr.col,
-              "cannot take address of array variable '" + var->name +
+              "cannot take address of " + std::string(staticTypeName(t.kind)) +
+                  " variable '" + var->name +
                   "' (only non-array scalar variables are supported)");
     }
     if (t.kind == StaticTypeKind::Ptr) {
@@ -1065,8 +1148,9 @@ StaticType Analyzer::analyzeVar(VarExpr& expr) {
         error(expr.line, expr.col, "variable '" + expr.name + "' is not defined");
     }
     if (sym->isFunction) {
-        error(expr.line, expr.col,
-              "function '" + expr.name + "' is not a first-class value and cannot be used as a value");
+        expr.slot = -1;
+        expr.depth = 0;
+        return typeOf(StaticTypeKind::Function);
     }
     expr.slot = sym->slot;
     expr.depth = static_cast<int>((scopes_.size() - 1) - scopeIdx);
@@ -1252,11 +1336,20 @@ StaticType Analyzer::analyzeIndex(IndexExpr& expr) {
               "index access on Handle values is not supported");
     }
     if (!isUnknownType(targetT) && targetT.kind != StaticTypeKind::Array &&
-        targetT.kind != StaticTypeKind::String) {
+        targetT.kind != StaticTypeKind::String && targetT.kind != StaticTypeKind::Map) {
         error(expr.target->line, expr.target->col,
-              "index access is only allowed on arrays or strings (got: " +
+              "index access is only allowed on arrays, maps, or strings (got: " +
                   std::string(staticTypeName(targetT.kind)) + ")");
     }
+    if (targetT.kind == StaticTypeKind::Map) {
+        if (!isUnknownType(indexT) && indexT.kind != StaticTypeKind::String) {
+            error(expr.index->line, expr.index->col,
+                  "map index must be string (got: " +
+                      std::string(staticTypeName(indexT.kind)) + ")");
+        }
+        return unknownType();
+    }
+    if (isUnknownType(targetT)) return unknownType();
     if (!isUnknownType(indexT) && !isIntegerType(indexT)) {
         error(expr.index->line, expr.index->col,
               "array or string index must be int (got: " +
@@ -1267,6 +1360,21 @@ StaticType Analyzer::analyzeIndex(IndexExpr& expr) {
 }
 
 StaticType Analyzer::analyzeCall(CallExpr& expr) {
+    if (expr.calleeExpr) {
+        StaticType calleeType = analyzeExpr(*expr.calleeExpr);
+        if (calleeType.kind == StaticTypeKind::Void) {
+            error(expr.line, expr.col, "expression does not return a value and cannot be called");
+        }
+        for (const auto& arg : expr.args) {
+            StaticType argType = analyzeExpr(*arg);
+            if (argType.kind == StaticTypeKind::Void) {
+                error(arg->line, arg->col,
+                      "free(...) does not return a value and cannot be used as an argument");
+            }
+        }
+        degradeGlobals();
+        return unknownType();
+    }
     if (expr.callee == "alloc") {
         if (!accessibleMemory_) {
             error(expr.line, expr.col, "alloc/free require accessibleMemory = true");
@@ -1327,6 +1435,160 @@ StaticType Analyzer::analyzeCall(CallExpr& expr) {
                                            std::string(staticTypeName(t.kind)) + ")");
         }
         return typeOf(StaticTypeKind::Int);
+    }
+
+    auto builtinActive = [&](const char* name) {
+        return expr.callee == name && (currentTrustedStdlib_ || !userFunction);
+    };
+    auto expectCount = [&](const std::string& name, size_t minArgs, size_t maxArgs) {
+        size_t n = expr.args.size();
+        if (n >= minArgs && n <= maxArgs) return;
+        if (minArgs == maxArgs) {
+            error(expr.line, expr.col, "built-in " + name + " expects " +
+                                           std::to_string(minArgs) +
+                                           (minArgs == 1 ? " argument, but got "
+                                                         : " arguments, but got ") +
+                                           std::to_string(n));
+        }
+        error(expr.line, expr.col, "built-in " + name + " expects between " +
+                                       std::to_string(minArgs) + " and " +
+                                       std::to_string(maxArgs) +
+                                       " arguments, but got " + std::to_string(n));
+    };
+    auto requireArg = [&](const std::string& name, size_t index,
+                          std::initializer_list<StaticTypeKind> allowed,
+                          const std::string& expected) -> StaticType {
+        StaticType t = analyzeExpr(*expr.args[index]);
+        if (t.kind == StaticTypeKind::Void) {
+            error(expr.args[index]->line, expr.args[index]->col,
+                  "free(...) does not return a value and cannot be used as an argument");
+        }
+        if (!isUnknownType(t)) {
+            bool ok = false;
+            for (StaticTypeKind k : allowed) {
+                if (t.kind == k) ok = true;
+            }
+            if (!ok) {
+                error(expr.args[index]->line, expr.args[index]->col,
+                      "type mismatch: argument " + std::to_string(index + 1) +
+                          " of built-in " + name + " must be " + expected +
+                          " (got: " + staticTypeName(t.kind) + ")");
+            }
+        }
+        return t;
+    };
+    auto requireAnyArg = [&](const std::string&, size_t index) {
+        StaticType t = analyzeExpr(*expr.args[index]);
+        if (t.kind == StaticTypeKind::Void) {
+            error(expr.args[index]->line, expr.args[index]->col,
+                  "free(...) does not return a value and cannot be used as an argument");
+        }
+        return t;
+    };
+
+    if (builtinActive("map_new")) {
+        expectCount("map_new", 0, 0);
+        return typeOf(StaticTypeKind::Map);
+    }
+    if (builtinActive("map_get") || builtinActive("map_set") || builtinActive("map_has") ||
+        builtinActive("map_delete") || builtinActive("map_remove") ||
+        builtinActive("map_keys") || builtinActive("map_len")) {
+        const std::string name = expr.callee;
+        if (name == "map_get") {
+            expectCount(name, 2, 3);
+            requireArg(name, 0, {StaticTypeKind::Map}, "map");
+            requireArg(name, 1, {StaticTypeKind::String}, "string");
+            for (size_t i = 2; i < expr.args.size(); ++i) requireAnyArg(name, i);
+            return unknownType();
+        }
+        if (name == "map_set") {
+            expectCount(name, 3, 3);
+            requireArg(name, 0, {StaticTypeKind::Map}, "map");
+            requireArg(name, 1, {StaticTypeKind::String}, "string");
+            requireAnyArg(name, 2);
+            return typeOf(StaticTypeKind::Int);
+        }
+        if (name == "map_has" || name == "map_delete" || name == "map_remove") {
+            expectCount(name, 2, 2);
+            requireArg(name, 0, {StaticTypeKind::Map}, "map");
+            requireArg(name, 1, {StaticTypeKind::String}, "string");
+            return typeOf(StaticTypeKind::Bool);
+        }
+        if (name == "map_keys") {
+            expectCount(name, 1, 1);
+            requireArg(name, 0, {StaticTypeKind::Map}, "map");
+            return typeOf(StaticTypeKind::Array);
+        }
+        expectCount(name, 1, 1);
+        requireArg(name, 0, {StaticTypeKind::Map}, "map");
+        return typeOf(StaticTypeKind::Int);
+    }
+    if (builtinActive("json_parse")) {
+        expectCount("json_parse", 1, 1);
+        requireArg("json_parse", 0, {StaticTypeKind::String}, "string");
+        return unknownType();
+    }
+    if (builtinActive("json_stringify") || builtinActive("to_string")) {
+        const std::string name = expr.callee;
+        expectCount(name, 1, 1);
+        requireAnyArg(name, 0);
+        return typeOf(StaticTypeKind::String);
+    }
+    if (builtinActive("to_int") || builtinActive("to_float") || builtinActive("to_bool")) {
+        const std::string name = expr.callee;
+        expectCount(name, 1, 1);
+        requireArg(name, 0, {StaticTypeKind::String, StaticTypeKind::Int,
+                             StaticTypeKind::UnsignedInt, StaticTypeKind::Float,
+                             StaticTypeKind::Bool},
+                   "string or numeric value");
+        return typeOf(name == "to_float" ? StaticTypeKind::Float
+                                         : (name == "to_bool" ? StaticTypeKind::Bool
+                                                              : StaticTypeKind::Int));
+    }
+    if (builtinActive("str_split") || builtinActive("str_join") ||
+        builtinActive("str_trim") || builtinActive("str_contains") ||
+        builtinActive("str_starts_with") || builtinActive("str_ends_with") ||
+        builtinActive("str_replace") || builtinActive("str_substr") ||
+        builtinActive("str_lower") || builtinActive("str_upper") ||
+        builtinActive("str_index_of")) {
+        const std::string name = expr.callee;
+        if (name == "str_split") {
+            expectCount(name, 2, 2);
+            requireArg(name, 0, {StaticTypeKind::String}, "string");
+            requireArg(name, 1, {StaticTypeKind::String}, "string");
+            return typeOf(StaticTypeKind::Array);
+        }
+        if (name == "str_join") {
+            expectCount(name, 2, 2);
+            requireArg(name, 0, {StaticTypeKind::Array}, "array");
+            requireArg(name, 1, {StaticTypeKind::String}, "string");
+            return typeOf(StaticTypeKind::String);
+        }
+        if (name == "str_trim" || name == "str_lower" || name == "str_upper") {
+            expectCount(name, 1, 1);
+            requireArg(name, 0, {StaticTypeKind::String}, "string");
+            return typeOf(StaticTypeKind::String);
+        }
+        if (name == "str_contains" || name == "str_starts_with" ||
+            name == "str_ends_with" || name == "str_index_of") {
+            expectCount(name, 2, 2);
+            requireArg(name, 0, {StaticTypeKind::String}, "string");
+            requireArg(name, 1, {StaticTypeKind::String}, "string");
+            return typeOf(name == "str_index_of" ? StaticTypeKind::Int
+                                                 : StaticTypeKind::Bool);
+        }
+        if (name == "str_replace") {
+            expectCount(name, 3, 3);
+            requireArg(name, 0, {StaticTypeKind::String}, "string");
+            requireArg(name, 1, {StaticTypeKind::String}, "string");
+            requireArg(name, 2, {StaticTypeKind::String}, "string");
+            return typeOf(StaticTypeKind::String);
+        }
+        expectCount(name, 3, 3);
+        requireArg(name, 0, {StaticTypeKind::String}, "string");
+        requireArg(name, 1, {StaticTypeKind::Int}, "int");
+        requireArg(name, 2, {StaticTypeKind::Int}, "int");
+        return typeOf(StaticTypeKind::String);
     }
 
     static const std::set<std::string> kSysBuiltins = {
@@ -1587,7 +1849,19 @@ StaticType Analyzer::analyzeCall(CallExpr& expr) {
                                        "' is not defined (or was called before its definition)");
     }
     if (!sym->isFunction) {
-        error(expr.line, expr.col, "name '" + expr.callee + "' is not a function (it is a variable)");
+        if (sym->var.type.kind != StaticTypeKind::Function && !isUnknownType(sym->var.type)) {
+            error(expr.line, expr.col,
+                  "name '" + expr.callee + "' is not a function (it is a variable)");
+        }
+        for (const auto& arg : expr.args) {
+            StaticType argType = analyzeExpr(*arg);
+            if (argType.kind == StaticTypeKind::Void) {
+                error(arg->line, arg->col,
+                      "free(...) does not return a value and cannot be used as an argument");
+            }
+        }
+        degradeGlobals();
+        return unknownType();
     }
     if (expr.args.size() != sym->func.params.size()) {
         error(expr.line, expr.col, "function '" + expr.callee + "' expects " +
@@ -1665,12 +1939,17 @@ private:
             scanExpr(e->index.get());
             return;
         }
+        if (auto* e = dynamic_cast<const MemberExpr*>(expr)) {
+            scanExpr(e->object.get());
+            return;
+        }
         if (auto* e = dynamic_cast<const CallExpr*>(expr)) {
             if (e->callee == "alloc") {
                 add(MemoryAnalysisKind::Alloc, e->line, e->col, "", e->callee);
             } else if (e->callee == "free") {
                 add(MemoryAnalysisKind::Free, e->line, e->col, "", e->callee);
             }
+            scanExpr(e->calleeExpr.get());
             for (const auto& arg : e->args) scanExpr(arg.get());
             return;
         }

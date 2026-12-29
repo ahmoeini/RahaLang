@@ -441,7 +441,8 @@ TEST_CASE(parser_syntax_statement_shapes_and_literals) {
     EXPECT_PARSE_ERROR("x\n", 1, "after variable name");
     std::string callStmt = PARSE_OK("f(1)\n");
     CHECK_CONTAINS(callStmt, "ExprStmt");
-    EXPECT_PARSE_ERROR("arr = [1, 2]\narr[0] = 5\n", 2, "after variable name");
+    std::string indexAssign = PARSE_OK("arr = [1, 2]\narr[0] = 5\n");
+    CHECK_CONTAINS(indexAssign, "Assign");
     EXPECT_PARSE_ERROR("x = 9223372036854775808\n", 1, "int64");
     EXPECT_PARSE_ERROR("x = [1, 2,]\n", 1, "comma");
     EXPECT_PARSE_ERROR("x = 1..2\n", 1, "end of statement");

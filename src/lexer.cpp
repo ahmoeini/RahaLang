@@ -43,6 +43,9 @@ const char* tokenKindName(TokenKind kind) {
         case TokenKind::KwString: return "string";
         case TokenKind::KwSysAccess: return "sysAccess";
         case TokenKind::KwImport: return "import";
+        case TokenKind::KwMap: return "map";
+        case TokenKind::KwFunc: return "func";
+        case TokenKind::KwAs: return "as";
         case TokenKind::Plus: return "+";
         case TokenKind::PlusEq: return "+=";
         case TokenKind::Minus: return "-";
@@ -62,6 +65,7 @@ const char* tokenKindName(TokenKind kind) {
         case TokenKind::Semicolon: return ";";
         case TokenKind::Comma: return ",";
         case TokenKind::DotDot: return "..";
+        case TokenKind::Dot: return ".";
         case TokenKind::LParen: return "(";
         case TokenKind::RParen: return ")";
         case TokenKind::LBracket: return "[";
@@ -142,6 +146,9 @@ bool lookupWord(const std::string& word, TokenKind& kind, std::string& err) {
     if (word == "string") { kind = TokenKind::KwString; return true; }
     if (word == "sysAccess") { kind = TokenKind::KwSysAccess; return true; }
     if (word == "import") { kind = TokenKind::KwImport; return true; }
+    if (word == "map") { kind = TokenKind::KwMap; return true; }
+    if (word == "func") { kind = TokenKind::KwFunc; return true; }
+    if (word == "as") { kind = TokenKind::KwAs; return true; }
 
     if (word == "struct") { err = "struct is not supported in this stage"; return true; }
     if (word == "enum") {
@@ -462,7 +469,8 @@ std::vector<Token> Lexer::tokenize() {
             case '{': pushSimple(TokenKind::LBrace, 1, sl, sc); continue;
             case '}': pushSimple(TokenKind::RBrace, 1, sl, sc); continue;
             case '.':
-                fail(sl, sc, "invalid '.' token (use '..' for a range)");
+                pushSimple(TokenKind::Dot, 1, sl, sc);
+                continue;
             case '|':
                 fail(sl, sc, "operator '|' is not supported in this stage; use or for logical or");
             case '!':

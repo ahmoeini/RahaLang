@@ -72,6 +72,7 @@ add_library(raha_core STATIC
     src/cache.cpp
     src/data_collector.cpp
     src/environment.cpp
+    src/json_utils.cpp
     src/interpreter.cpp
 )
 target_include_directories(raha_core PUBLIC src)
@@ -118,6 +119,7 @@ add_executable(raha_tests
     tests/test_stage14.cpp
     tests/test_stage15.cpp
     tests/test_stage16.cpp
+    tests/test_prerequisites.cpp
 )
 target_link_libraries(raha_tests PRIVATE raha_core)
 target_include_directories(raha_tests PRIVATE tests)

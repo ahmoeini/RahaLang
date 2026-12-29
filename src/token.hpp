@@ -10,9 +10,10 @@ enum class TokenKind {
     KwAnd, KwOr, KwNot, KwShared, KwFixed, KwInt, KwUnsigned, KwFloat, KwBool, KwArray,
     KwTrue, KwFalse, KwGoto, KwLabel, KwPtr, KwStartPoint,
     KwHandle, KwAccessibleMemory, KwAutofree, KwString, KwSysAccess, KwImport,
+    KwMap, KwFunc, KwAs,
     Plus, PlusEq, Minus, Star, Slash, Percent, Amp,
     Eq, EqEq, NotEq, Lt, Gt, Le, Ge,
-    ColonEq, Colon, Semicolon, Comma, DotDot,
+    ColonEq, Colon, Semicolon, Comma, DotDot, Dot,
     LParen, RParen, LBracket, RBracket, LBrace, RBrace,
     Newline, Eof
 };

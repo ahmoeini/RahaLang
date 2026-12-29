@@ -112,8 +112,15 @@ std::string IndexExpr::dump(int indent) const {
     s += index->dump(indent + 1);
     return s;
 }
+std::string MemberExpr::dump(int indent) const {
+    std::string s = pad(indent) + "Member \"" + name + "\"" + loc(line) + "\n";
+    s += object->dump(indent + 1);
+    return s;
+}
+
 std::string CallExpr::dump(int indent) const {
-    std::string s = pad(indent) + "Call " + callee + loc(line) + "\n";
+    std::string s = pad(indent) + "Call " + (callee.empty() ? "<expr>" : callee) + loc(line) + "\n";
+    if (calleeExpr) s += calleeExpr->dump(indent + 1);
     for (const auto& a : args) s += a->dump(indent + 1);
     return s;
 }
@@ -266,8 +273,10 @@ std::string SysAccessDecl::dump(int indent) const {
 }
 
 std::string ImportStmt::dump(int indent) const {
-    return pad(indent) + (isPath ? "ImportPath \"" : "ImportModule ") + target + "\"" +
-           loc(line) + "\n";
+    std::string s = pad(indent) + (isPath ? "ImportPath \"" : "ImportModule ") + target + "\"";
+    if (!alias.empty()) s += " as " + alias;
+    s += loc(line) + "\n";
+    return s;
 }
 
 std::string Program::dump() const {

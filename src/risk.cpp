@@ -145,8 +145,12 @@ std::string exprText(const Expr& expr) {
         if (exprPrecedence(*e->target) < 8) target = "(" + target + ")";
         return target + "[" + exprText(*e->index) + "]";
     }
+    if (auto* e = dynamic_cast<const MemberExpr*>(&expr)) {
+        return exprText(*e->object) + "." + e->name;
+    }
     if (auto* e = dynamic_cast<const CallExpr*>(&expr)) {
-        std::string s = e->callee + "(";
+        std::string s = e->calleeExpr ? exprText(*e->calleeExpr) : e->callee;
+        s += "(";
         for (std::size_t i = 0; i < e->args.size(); ++i) {
             if (i) s += ", ";
             s += exprText(*e->args[i]);
@@ -279,7 +283,11 @@ bool exprUsesParams(const Expr& expr, const std::set<std::string>& params) {
     if (auto* e = dynamic_cast<const IndexExpr*>(&expr)) {
         return exprUsesParams(*e->target, params) || exprUsesParams(*e->index, params);
     }
+    if (auto* e = dynamic_cast<const MemberExpr*>(&expr)) {
+        return exprUsesParams(*e->object, params);
+    }
     if (auto* e = dynamic_cast<const CallExpr*>(&expr)) {
+        if (e->calleeExpr && exprUsesParams(*e->calleeExpr, params)) return true;
         for (const auto& arg : e->args) {
             if (exprUsesParams(*arg, params)) return true;
         }
@@ -779,9 +787,20 @@ private:
                      requirementForExpr(e->index.get()), true);
             return;
         }
+        if (auto* e = dynamic_cast<const MemberExpr*>(&expr)) {
+            scanExpr(*e->object, ctx, env, points);
+            return;
+        }
         if (auto* e = dynamic_cast<const CallExpr*>(&expr)) {
+            if (e->calleeExpr) scanExpr(*e->calleeExpr, ctx, env, points);
             for (const auto& arg : e->args) scanExpr(*arg, ctx, env, points);
-            if (e->callee == "alloc") {
+            std::string callee = e->callee;
+            if (callee.empty() && e->calleeExpr) {
+                if (auto* calleeVar = dynamic_cast<const VarExpr*>(e->calleeExpr.get())) {
+                    callee = calleeVar->name;
+                }
+            }
+            if (callee == "alloc") {
                 const Expr* size = e->args.empty() ? nullptr : e->args[0].get();
                 const bool fromInput =
                     size != nullptr && exprUsesParams(*size, activeParams_);
@@ -789,15 +808,15 @@ private:
                          memorySizeHazard(size), ctx, fromInput, false, false);
                 return;
             }
-            if (e->callee == "free") {
+            if (callee == "free") {
                 addPoint(points, RiskPointKind::Free, e->line, e->col, exprText(expr),
                          HazardState::Unknown, ctx, false, false, false);
                 return;
             }
-            if (e->callee == "print") {
+            if (callee == "print") {
                 return;
             }
-            if (e->callee == "len" && userFunctions_.count("len") == 0) {
+            if (callee == "len" && userFunctions_.count("len") == 0) {
                 return;
             }
             bool fromInput = false;
@@ -809,10 +828,10 @@ private:
             }
             RiskPointKind mappedKind = RiskPointKind::Call;
             bool mapped = false;
-            if (userFunctions_.count(e->callee) == 0) {
-                if (riskKindForBuiltinCallee(e->callee, mappedKind)) {
+            if (userFunctions_.count(callee) == 0) {
+                if (riskKindForBuiltinCallee(callee, mappedKind)) {
                     mapped = true;
-                } else if (riskKindForStdlibCallee(e->callee, mappedKind)) {
+                } else if (riskKindForStdlibCallee(callee, mappedKind)) {
                     mapped = true;
                 }
             }
@@ -839,13 +858,13 @@ private:
             }
             bool hasPrecondition = false;
             bool allEntryCheckable = false;
-            callPreconditionInfo(e->callee, hasPrecondition, allEntryCheckable);
+            callPreconditionInfo(callee, hasPrecondition, allEntryCheckable);
             const PackageOrigin* origin = nullptr;
-            auto originIt = packageOrigins_.find(e->callee);
+            auto originIt = packageOrigins_.find(callee);
             if (originIt != packageOrigins_.end()) origin = &originIt->second;
             addPoint(points, RiskPointKind::Call, expr.line, expr.col, exprText(expr),
                      HazardState::Unknown, ctx, fromInput, hasPrecondition,
-                     hasPrecondition && allEntryCheckable, origin, e->callee);
+                     hasPrecondition && allEntryCheckable, origin, callee);
             return;
         }
     }

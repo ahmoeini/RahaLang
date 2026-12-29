@@ -338,8 +338,12 @@ std::string exprText(const Expr& expr) {
         if (exprPrecedence(*e->target) < 8) target = "(" + target + ")";
         return target + "[" + exprText(*e->index) + "]";
     }
+    if (auto* e = dynamic_cast<const MemberExpr*>(&expr)) {
+        return exprText(*e->object) + "." + e->name;
+    }
     if (auto* e = dynamic_cast<const CallExpr*>(&expr)) {
-        std::string s = e->callee + "(";
+        std::string s = e->calleeExpr ? exprText(*e->calleeExpr) : e->callee;
+        s += "(";
         for (std::size_t i = 0; i < e->args.size(); ++i) {
             if (i) s += ", ";
             s += exprText(*e->args[i]);
@@ -371,7 +375,10 @@ void collectExpr(const Expr* expr, std::vector<const Expr*>& out) {
     } else if (auto* e = dynamic_cast<const IndexExpr*>(expr)) {
         collectExpr(e->target.get(), out);
         collectExpr(e->index.get(), out);
+    } else if (auto* e = dynamic_cast<const MemberExpr*>(expr)) {
+        collectExpr(e->object.get(), out);
     } else if (auto* e = dynamic_cast<const CallExpr*>(expr)) {
+        collectExpr(e->calleeExpr.get(), out);
         for (const auto& arg : e->args) collectExpr(arg.get(), out);
     }
 }
@@ -531,7 +538,10 @@ private:
             scanExpr(e->operand.get(), functionName);
         } else if (auto* e = dynamic_cast<const AddressOfExpr*>(expr)) {
             scanExpr(e->operand.get(), functionName);
+        } else if (auto* e = dynamic_cast<const MemberExpr*>(expr)) {
+            scanExpr(e->object.get(), functionName);
         } else if (auto* e = dynamic_cast<const CallExpr*>(expr)) {
+            scanExpr(e->calleeExpr.get(), functionName);
             for (const auto& arg : e->args) scanExpr(arg.get(), functionName);
         }
     }

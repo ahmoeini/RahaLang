@@ -84,8 +84,15 @@ struct IndexExpr : Expr {
     std::string dump(int indent = 0) const override;
 };
 
+struct MemberExpr : Expr {
+    ExprPtr object;
+    std::string name;
+    std::string dump(int indent = 0) const override;
+};
+
 struct CallExpr : Expr {
     std::string callee;
+    ExprPtr calleeExpr;
     std::vector<ExprPtr> args;
     std::string dump(int indent = 0) const override;
 };
@@ -227,6 +234,7 @@ struct StartPointDecl : Stmt {
 struct ImportStmt : Stmt {
     bool isPath = false;
     std::string target;
+    std::string alias;
     std::string dump(int indent = 0) const override;
 };
 

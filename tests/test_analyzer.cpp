@@ -159,13 +159,11 @@ TEST_CASE(analyzer_function_call_checks) {
                  "cannot assign to function");
 }
 
-TEST_CASE(analyzer_first_class_functions_rejected) {
-    EXPECT_ERROR("function f() {\n    return 1\n}\nprint(f)\n", ErrorPhase::Analyze, 4,
-                 "first-class");
-    EXPECT_ERROR("function f() {\n    return 1\n}\nx = f\n", ErrorPhase::Analyze, 4,
-                 "first-class");
+TEST_CASE(analyzer_first_class_functions_supported) {
+    EXPECT_OK("function f() {\n    return 1\n}\nprint(f)\n");
+    EXPECT_OK("function f() {\n    return 1\n}\nx = f\nprint(x())\n");
     EXPECT_ERROR("function f() {\n    return 1\n}\nprint(f + 1)\n", ErrorPhase::Analyze, 4,
-                 "first-class");
+                 "operator + is only allowed on numeric values");
 }
 
 TEST_CASE(analyzer_builtin_names_reserved) {

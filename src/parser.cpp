@@ -95,6 +95,8 @@ StmtPtr Parser::parseStmt() {
         case TokenKind::KwFloat:
         case TokenKind::KwBool:
         case TokenKind::KwArray:
+        case TokenKind::KwMap:
+        case TokenKind::KwFunc:
         case TokenKind::KwPtr:
         case TokenKind::KwHandle:
         case TokenKind::KwString:
@@ -248,7 +250,8 @@ StmtPtr Parser::parseFunction() {
     const Token funcTok = advance();
     auto isTypeKeyword = [](TokenKind k) {
         return k == TokenKind::KwInt || k == TokenKind::KwFloat || k == TokenKind::KwBool ||
-               k == TokenKind::KwArray || k == TokenKind::KwFixed || k == TokenKind::KwUnsigned ||
+               k == TokenKind::KwArray || k == TokenKind::KwMap || k == TokenKind::KwFunc ||
+               k == TokenKind::KwFixed || k == TokenKind::KwUnsigned ||
                k == TokenKind::KwPtr || k == TokenKind::KwHandle || k == TokenKind::KwString;
     };
     if (isTypeKeyword(peek().kind)) {
@@ -288,12 +291,16 @@ StmtPtr Parser::parseFunction() {
                     param.type = DeclaredTypeKind::Bool;
                 } else if (match(TokenKind::KwArray)) {
                     param.type = DeclaredTypeKind::Array;
+                } else if (match(TokenKind::KwMap)) {
+                    param.type = DeclaredTypeKind::Map;
+                } else if (match(TokenKind::KwFunc)) {
+                    param.type = DeclaredTypeKind::Function;
                 } else if (match(TokenKind::KwHandle)) {
                     param.type = DeclaredTypeKind::Handle;
                 } else if (match(TokenKind::KwString)) {
                     param.type = DeclaredTypeKind::String;
                 } else {
-                    error(peek(), "invalid type in typed parameter; allowed types: int, unsigned int, float, bool, array, ptr, Handle, string");
+                    error(peek(), "invalid type in typed parameter; allowed types: int, unsigned int, float, bool, array, map, func, ptr, Handle, string");
                 }
             }
             if (!check(TokenKind::Ident)) {
@@ -399,12 +406,16 @@ StmtPtr Parser::parseTypedDecl() {
         type = DeclaredTypeKind::Bool;
     } else if (match(TokenKind::KwArray)) {
         type = DeclaredTypeKind::Array;
+    } else if (match(TokenKind::KwMap)) {
+        type = DeclaredTypeKind::Map;
+    } else if (match(TokenKind::KwFunc)) {
+        type = DeclaredTypeKind::Function;
     } else if (match(TokenKind::KwHandle)) {
         type = DeclaredTypeKind::Handle;
     } else if (match(TokenKind::KwString)) {
         type = DeclaredTypeKind::String;
     } else {
-        error(peek(), "invalid type in typed declaration; allowed types: int, unsigned int, float, bool, array, ptr, Handle, string");
+        error(peek(), "invalid type in typed declaration; allowed types: int, unsigned int, float, bool, array, map, func, ptr, Handle, string");
     }
 
     if (!check(TokenKind::Ident)) {
@@ -450,9 +461,33 @@ StmtPtr Parser::parseIdentStmt() {
         stmt->value = std::move(value);
         return stmt;
     }
-    if (check(TokenKind::LParen)) {
-        ExprPtr expr = parseCallAfterIdent(id);
+    if (check(TokenKind::LParen) || check(TokenKind::LBracket) || check(TokenKind::Dot)) {
+        ExprPtr expr;
+        if (check(TokenKind::LParen)) {
+            expr = parseCallAfterIdent(id);
+        } else {
+            auto var = std::make_unique<VarExpr>();
+            var->line = id.line;
+            var->col = id.col;
+            var->name = id.lexeme;
+            expr = std::move(var);
+        }
         expr = parsePostfixTail(std::move(expr));
+        if (check(TokenKind::Eq) || check(TokenKind::PlusEq) || check(TokenKind::ColonEq)) {
+            if (check(TokenKind::ColonEq)) {
+                error(peek(), "invalid index declaration; use '=' to assign a map entry or array element");
+            }
+            AssignKind kind = check(TokenKind::PlusEq) ? AssignKind::AddAssign : AssignKind::Assign;
+            advance();
+            ExprPtr value = parseExpr();
+            auto stmt = std::make_unique<AssignStmt>();
+            stmt->line = id.line;
+            stmt->col = id.col;
+            stmt->target = std::move(expr);
+            stmt->kind = kind;
+            stmt->value = std::move(value);
+            return stmt;
+        }
         if (!dynamic_cast<CallExpr*>(expr.get())) {
             error(id, "only function calls can be used as statements");
         }
@@ -543,6 +578,12 @@ StmtPtr Parser::parseImport() {
         stmt->target = advance().lexeme;
     } else {
         error(peek(), "expected a built-in module name or a string path after import");
+    }
+    if (match(TokenKind::KwAs)) {
+        if (!check(TokenKind::Ident)) {
+            error(peek(), "expected a namespace name after 'as'");
+        }
+        stmt->alias = advance().lexeme;
     }
     return stmt;
 }
@@ -823,16 +864,52 @@ ExprPtr Parser::parsePostfix() {
 }
 
 ExprPtr Parser::parsePostfixTail(ExprPtr expr) {
-    while (check(TokenKind::LBracket)) {
-        const Token br = advance();
-        ExprPtr index = parseExpr();
-        expect(TokenKind::RBracket, "']' to close array index");
-        auto ix = std::make_unique<IndexExpr>();
-        ix->line = br.line;
-        ix->col = br.col;
-        ix->target = std::move(expr);
-        ix->index = std::move(index);
-        expr = std::move(ix);
+    while (true) {
+        if (check(TokenKind::LBracket)) {
+            const Token br = advance();
+            ExprPtr index = parseExpr();
+            expect(TokenKind::RBracket, "']' to close array index");
+            auto ix = std::make_unique<IndexExpr>();
+            ix->line = br.line;
+            ix->col = br.col;
+            ix->target = std::move(expr);
+            ix->index = std::move(index);
+            expr = std::move(ix);
+            continue;
+        }
+        if (check(TokenKind::Dot)) {
+            const Token dot = advance();
+            if (!check(TokenKind::Ident)) {
+                error(peek(), "expected a member name after '.'");
+            }
+            const Token name = advance();
+            auto member = std::make_unique<MemberExpr>();
+            member->line = dot.line;
+            member->col = dot.col;
+            member->object = std::move(expr);
+            member->name = name.lexeme;
+            expr = std::move(member);
+            continue;
+        }
+        if (check(TokenKind::LParen)) {
+            const Token lp = advance();
+            auto call = std::make_unique<CallExpr>();
+            call->line = expr->line;
+            call->col = expr->col;
+            call->calleeExpr = std::move(expr);
+            if (!check(TokenKind::RParen)) {
+                while (true) {
+                    call->args.push_back(parseExpr());
+                    if (match(TokenKind::Comma)) continue;
+                    break;
+                }
+            }
+            expect(TokenKind::RParen, "')' to close function arguments");
+            (void)lp;
+            expr = std::move(call);
+            continue;
+        }
+        break;
     }
     return expr;
 }

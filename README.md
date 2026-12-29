@@ -1,6 +1,6 @@
 # Raha Lang
 
-Raha Lang is a small interpreter for the Raha programming language, written in C++17. It implements the stage 1 language core, the stage 2 control-flow and pointer extensions, the stage 3 static precondition analysis, the stage 4 runtime guards, the stage 5 nonfatal runtime recovery policy, the stage 6 deterministic risk heuristic, the stage 7 deterministic analysis cache, the stage 8 deterministic neural-network risk model integrated with the heuristic and cache, the stage 9 manual memory management API with `Handle` values, `accessibleMemory`, `autofree`, and leak cleanup, the stage 10 memory-risk coverage that adds `alloc`, `free`, and `autofree` points to `--risk`, the heuristic, the neural network, and the cache, the stage 11 effect-data collection (`--collect-data` and `--data-out`) with a non-training training-script skeleton, the stage 12 measured interpreter speed optimizations (buffered output and analyzer-assigned variable slots) that preserve all stage 1 through stage 11 behavior and output, and the stage 13 operating-system abstraction layer (`sys_*` builtins, embedded `stdlib/std.rh` wrappers, `string` values, `len`, `--sys-access`, OS guards, effect collection, and expanded `--risk` coverage).
+Raha Lang is a small interpreter for the Raha programming language, written in C++17. It implements the stage 1 language core, the stage 2 control-flow and pointer extensions, the stage 3 static precondition analysis, the stage 4 runtime guards, the stage 5 nonfatal runtime recovery policy, the stage 6 deterministic risk heuristic, the stage 7 deterministic analysis cache, the stage 8 deterministic neural-network risk model integrated with the heuristic and cache, the stage 9 manual memory management API with `Handle` values, `accessibleMemory`, `autofree`, and leak cleanup, the stage 10 memory-risk coverage that adds `alloc`, `free`, and `autofree` points to `--risk`, the heuristic, the neural network, and the cache, the stage 11 effect-data collection (`--collect-data` and `--data-out`) with a non-training training-script skeleton, the stage 12 measured interpreter speed optimizations (buffered output and analyzer-assigned variable slots) that preserve all stage 1 through stage 11 behavior and output, and the stage 13 operating-system abstraction layer (`sys_*` builtins, embedded `stdlib/std.rh` wrappers, `string` values, `len`, `--sys-access`, OS guards, effect collection, and expanded `--risk` coverage). Framework prerequisites are also included: first-class named function values and indirect calls, ordered string-keyed maps, namespaced file imports with `as`, and JSON, string, and conversion built-ins.
 
 ## Building and Testing
 
@@ -60,7 +60,7 @@ x = 10
 y := 20
 ```
 
-Typed declarations require an initializer and support `int`, `unsigned int`, `float`, `bool`, `array`, `ptr`, and `Handle` (stage 9 memory handles):
+Typed declarations require an initializer and support `int`, `unsigned int`, `float`, `bool`, `array`, `map`, `func`, `ptr`, and `Handle` (stage 9 memory handles):
 
 ```
 int n = 5
@@ -82,7 +82,7 @@ Untyped assignments may change the dynamic type of a variable unless it is `fixe
 
 ### Expressions and Statements
 
-Supported expressions include numeric and boolean literals, array literals, variables, parentheses, unary `-` and `not`, binary arithmetic, comparisons, `and`/`or`, array indexing, function calls, the built-in `print`, the built-in `len`, and, when accessible memory is enabled, the built-in `alloc` and `free`.
+Supported expressions include numeric and boolean literals, array literals, variables, parentheses, unary `-` and `not`, binary arithmetic, comparisons, `and`/`or`, array and map indexing, function calls (including indirect calls through function values), the built-in `print`, the built-in `len`, and, when accessible memory is enabled, the built-in `alloc` and `free`.
 
 `print` accepts any number of arguments and writes them space-separated on one line. `len` returns the length of an array. `alloc` and `free` are described in Stage 9 and are reserved built-in names in every scope.
 
@@ -120,6 +120,47 @@ function keep(fixed int n) {
 ```
 
 Typed parameters are checked at the call site when the argument has a statically known type, and again at runtime when the argument comes from a dynamically typed expression. A `fixed` parameter cannot later be assigned a value of another type. Untyped parameters remain dynamically typed as before.
+
+### Framework Prerequisites
+
+Named functions are first-class values. A function name can be assigned, stored in arrays or maps, passed as an argument, returned from another function, and called through a variable with `f(...)`:
+
+```
+function add(a, b) {
+    return a + b
+}
+
+function apply(func callback, int x, int y) {
+    return callback(x, y)
+}
+
+f := add
+func saved = apply
+print(f(2, 3))
+print(apply(add, 4, 5))
+```
+
+Function values are references to named top-level functions; anonymous function literals and nested function definitions are not part of the language. A value that is not a function produces a runtime error when called.
+
+Maps are ordered string-keyed collections with reference semantics, so assignments through one variable are visible through aliases. Use `map` for typed declarations, `m["key"]` for indexing and assignment, and the map built-ins `map_new`, `map_get(map, key[, default])`, `map_set(map, key, value)`, `map_has`, `map_delete` (also spelled `map_remove`), `map_keys`, and `map_len`. Missing keys are runtime errors unless `map_get` is given a default; iterating with `map_keys` returns keys in sorted order.
+
+```
+map person = map_new()
+person["name"] = "Raha"
+person["age"] = 2
+print(map_get(person, "name"), map_has(person, "name"), map_len(person))
+```
+
+Files can be imported into a namespace with `import "path.rh" as name`. Namespaced imports expose the imported file's top-level functions and variables as `name.symbol`, do not leak those names into the global scope, and still include transitive imports used by that file. Plain `import "path.rh"` keeps the original behavior and expands imported top-level names into the global scope. Imported files cannot contain `sysAccess` or `accessibleMemory` declarations.
+
+```
+import "math.rh" as math
+print(math.add(2, 3))
+```
+
+Global conversion and JSON helpers are available alongside the standard library: `to_string`, `to_int`, `to_float`, `to_bool`, `json_parse`, and `json_stringify`. JSON objects become maps, JSON arrays become arrays, JSON `null` becomes integer `0`, and `json_stringify` encodes maps in sorted-key order. Invalid JSON and values that cannot be represented in JSON (such as functions or non-finite floats) are runtime errors.
+
+String helpers are `str_split(text, separator)`, `str_join(array, separator)`, `str_trim`, `str_lower`, `str_upper`, `str_contains`, `str_starts_with`, `str_ends_with`, `str_index_of`, `str_replace(text, search, replacement)`, and `str_substr(text, start, length)`. String helpers and conversion helpers are ordinary built-ins that yield to user-defined functions with the same name.
 
 ### Comments
 
