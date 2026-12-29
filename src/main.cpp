@@ -2,6 +2,7 @@
 #include "cache.hpp"
 #include "data_collector.hpp"
 #include "diagnostic.hpp"
+#include "imports.hpp"
 #include "interpreter.hpp"
 #include "lexer.hpp"
 #include "parser.hpp"
@@ -214,10 +215,9 @@ int main(int argc, char** argv) {
     int exitCode = 0;
     int programExitCode = 0;
     try {
-        raha::Lexer lexer(source);
-        std::vector<raha::Token> tokens = lexer.tokenize();
-        raha::Parser parser(std::move(tokens));
-        raha::Program program = parser.parseProgram();
+        bool usedFileImports = false;
+        raha::Program program = raha::parseProgramWithImports(source, path, &usedFileImports);
+        if (usedFileImports) noCache = true;
         raha::injectStdlib(program);
         if (analyzeOnly) {
             raha::Analyzer analyzer;

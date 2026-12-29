@@ -49,6 +49,7 @@ file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/generated/stdlib_embed.hpp"
 add_library(raha_core STATIC
     ${RAHA_PLATFORM_SOURCE}
     src/stdlib.cpp
+    src/imports.cpp
     src/diagnostic.cpp
     src/lexer.cpp
     src/ast.cpp
@@ -75,6 +76,7 @@ else()
         target_include_directories(raha_core PRIVATE ${X11_INCLUDE_DIR})
         target_link_libraries(raha_core PUBLIC ${X11_LIBRARIES})
     endif()
+    target_link_libraries(raha_core PUBLIC ${CMAKE_DL_LIBS})
 endif()
 if(MSVC)
     target_compile_options(raha_core PRIVATE /utf-8 /W4)
@@ -103,6 +105,7 @@ add_executable(raha_tests
     tests/test_examples.cpp
     tests/test_stage13.cpp
     tests/test_stage14.cpp
+    tests/test_stage15.cpp
 )
 target_link_libraries(raha_tests PRIVATE raha_core)
 target_include_directories(raha_tests PRIVATE tests)

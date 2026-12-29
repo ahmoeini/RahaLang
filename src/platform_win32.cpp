@@ -6,6 +6,7 @@
 #include <windows.h>
 
 #include <chrono>
+#include <cstring>
 #include <deque>
 #include <map>
 #include <string>
@@ -877,6 +878,104 @@ SysResult sysEndFrame(long long window) {
     if (dc == nullptr) return failResult(SystemStatus::IoError);
     BitBlt(dc, 0, 0, entry->width, entry->height, entry->memoryDC, 0, 0, SRCCOPY);
     ReleaseDC(entry->hwnd, dc);
+    return SysResult{0, SystemStatus::Ok};
+}
+
+namespace {
+
+struct LibSymbolEntry {
+    long long library = 0;
+    FARPROC address = nullptr;
+};
+
+std::map<long long, HMODULE>& libraryHandles() {
+    static std::map<long long, HMODULE> handles;
+    return handles;
+}
+
+std::map<long long, LibSymbolEntry>& librarySymbols() {
+    static std::map<long long, LibSymbolEntry> symbols;
+    return symbols;
+}
+
+long long nextLibraryId() {
+    static long long next = 1;
+    return next++;
+}
+
+long long nextSymbolId() {
+    static long long next = 1;
+    return next++;
+}
+
+}  // namespace
+
+SysResult sysLibOpen(const std::string& path) {
+    if (path.empty() || !isValidOsText(path)) {
+        return failResult(SystemStatus::InvalidArgument);
+    }
+    std::wstring widePath;
+    if (!utf8ToWide(path, widePath)) {
+        return failResult(SystemStatus::InvalidArgument);
+    }
+    HMODULE module = LoadLibraryW(widePath.c_str());
+    if (module == nullptr) {
+        return failResult(SystemStatus::NotFound);
+    }
+    long long handle = nextLibraryId();
+    libraryHandles()[handle] = module;
+    return SysResult{handle, SystemStatus::Ok};
+}
+
+SysResult sysLibSymbol(long long library, const std::string& name) {
+    auto it = libraryHandles().find(library);
+    if (it == libraryHandles().end()) {
+        return failResult(SystemStatus::InvalidHandle);
+    }
+    if (name.empty() || !isValidOsText(name)) {
+        return failResult(SystemStatus::InvalidArgument);
+    }
+    FARPROC address = GetProcAddress(it->second, name.c_str());
+    if (address == nullptr) {
+        return failResult(SystemStatus::NotFound);
+    }
+    long long handle = nextSymbolId();
+    librarySymbols()[handle] = LibSymbolEntry{library, address};
+    return SysResult{handle, SystemStatus::Ok};
+}
+
+SysResult sysLibCallInt(long long symbol, const int* args, int argCount) {
+    auto it = librarySymbols().find(symbol);
+    if (it == librarySymbols().end()) {
+        return failResult(SystemStatus::InvalidHandle);
+    }
+    if (argCount < 0 || argCount > 6 || (argCount > 0 && args == nullptr)) {
+        return failResult(SystemStatus::InvalidArgument);
+    }
+    int values[6] = {0, 0, 0, 0, 0, 0};
+    for (int i = 0; i < argCount; ++i) values[i] = args[i];
+    using IntFn = int (*)(int, int, int, int, int, int);
+    IntFn fn = nullptr;
+    static_assert(sizeof(fn) == sizeof(FARPROC), "unexpected function pointer size");
+    std::memcpy(&fn, &it->second.address, sizeof(fn));
+    int result = fn(values[0], values[1], values[2], values[3], values[4], values[5]);
+    return SysResult{static_cast<long long>(result), SystemStatus::Ok};
+}
+
+SysResult sysLibClose(long long library) {
+    auto it = libraryHandles().find(library);
+    if (it == libraryHandles().end()) {
+        return failResult(SystemStatus::InvalidHandle);
+    }
+    for (auto symIt = librarySymbols().begin(); symIt != librarySymbols().end();) {
+        if (symIt->second.library == library) {
+            symIt = librarySymbols().erase(symIt);
+        } else {
+            ++symIt;
+        }
+    }
+    FreeLibrary(it->second);
+    libraryHandles().erase(it);
     return SysResult{0, SystemStatus::Ok};
 }
 

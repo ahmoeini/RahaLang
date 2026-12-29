@@ -42,6 +42,7 @@ const char* tokenKindName(TokenKind kind) {
         case TokenKind::KwAutofree: return "autofree";
         case TokenKind::KwString: return "string";
         case TokenKind::KwSysAccess: return "sysAccess";
+        case TokenKind::KwImport: return "import";
         case TokenKind::Plus: return "+";
         case TokenKind::PlusEq: return "+=";
         case TokenKind::Minus: return "-";
@@ -140,6 +141,7 @@ bool lookupWord(const std::string& word, TokenKind& kind, std::string& err) {
     if (word == "autofree") { kind = TokenKind::KwAutofree; return true; }
     if (word == "string") { kind = TokenKind::KwString; return true; }
     if (word == "sysAccess") { kind = TokenKind::KwSysAccess; return true; }
+    if (word == "import") { kind = TokenKind::KwImport; return true; }
 
     if (word == "struct") { err = "struct is not supported in this stage"; return true; }
     if (word == "enum") {

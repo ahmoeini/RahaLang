@@ -9,7 +9,7 @@ enum class TokenKind {
     KwIf, KwElse, KwWhile, KwFor, KwIn, KwOf, KwForeach, KwFunction, KwReturn,
     KwAnd, KwOr, KwNot, KwShared, KwFixed, KwInt, KwUnsigned, KwFloat, KwBool, KwArray,
     KwTrue, KwFalse, KwGoto, KwLabel, KwPtr, KwStartPoint,
-    KwHandle, KwAccessibleMemory, KwAutofree, KwString, KwSysAccess,
+    KwHandle, KwAccessibleMemory, KwAutofree, KwString, KwSysAccess, KwImport,
     Plus, PlusEq, Minus, Star, Slash, Percent, Amp,
     Eq, EqEq, NotEq, Lt, Gt, Le, Ge,
     ColonEq, Colon, Semicolon, Comma, DotDot,

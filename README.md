@@ -638,6 +638,14 @@ The public trusted wrappers in `stdlib/std.rh` are `create_window`, `show_window
 
 Events are polled without callbacks: `0` none/timeout, `1` quit, `2` key_down, `3` key_up, `4` mouse_move, `5` mouse_down, `6` mouse_up, `7` resize. Mouse buttons are `1` (left), `2` (right), and `3` (middle). Rendering uses an off-screen 32-bit backbuffer that is resized with the window and presented to the window on `sys_end_frame`; `WM_PAINT` repaints from the backbuffer. Invalid handles, dimensions, titles, colors, text, sizes, timeouts, and coordinates follow the existing guard/`--no-guards` sentinel behavior; remaining windows are destroyed at interpreter exit.
 
+## Stage 15 Features
+
+### Imports, Built-in Modules, and Native FFI
+
+- **File imports**: `import "path.rh"` parses the target file and expands its top-level statements at the import site before analysis. Paths are resolved relative to the importing file (or the current directory when there is no source path). Duplicate imports are loaded once, and circular imports are rejected with a syntax error. Imported functions are ordinary user code, not trusted stdlib: guards, risk analysis, and `sysAccess` rules still apply, and imported files cannot declare `sysAccess` or `accessibleMemory`.
+- **Built-in modules**: `import std` and `import gui` are accepted as top-level declarations (stdlib is always auto-injected). `import net` reports that the module is not available, and unknown module names are rejected by the analyzer.
+- **Dynamic libraries / FFI**: core builtins `sys_lib_open(path)`, `sys_lib_symbol(library, name)`, `sys_lib_call_int(symbol, arg1, ... arg6)`, and `sys_lib_close(library)` load a shared library (`.dll`/`.so`/`.dylib`), resolve a symbol, call it through the C ABI with up to six signed 32-bit integer arguments and a 32-bit integer return value, and unload it. These builtins require `--sys-access` or `sysAccess = true`. Invalid handles and malformed paths/names follow the existing guard/`--no-guards` sentinel (`-1`) behavior. All OS-specific loading code lives in the platform layer (`LoadLibraryW`/`GetProcAddress` on Win32, `dlopen`/`dlsym` on POSIX).
+
 ## Examples
 
 The `examples` directory contains language examples and acceptance checks:

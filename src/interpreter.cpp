@@ -1003,6 +1003,7 @@ void Interpreter::Compiler::compileStmt(Stmt& stmt) {
     if (dynamic_cast<StartPointDecl*>(&stmt)) return;
     if (dynamic_cast<AccessibleMemoryDecl*>(&stmt)) return;
     if (dynamic_cast<SysAccessDecl*>(&stmt)) return;
+    if (dynamic_cast<ImportStmt*>(&stmt)) return;
     if (auto* s = dynamic_cast<FuncDeclStmt*>(&stmt)) {
         interp.fail(s->line, s->col, "function definitions are only allowed at top level");
     }
@@ -1706,6 +1707,7 @@ Interpreter::Flow Interpreter::executeStmt(Stmt& stmt,
     if (dynamic_cast<StartPointDecl*>(&stmt)) return Flow{};
     if (dynamic_cast<AccessibleMemoryDecl*>(&stmt)) return Flow{};
     if (dynamic_cast<SysAccessDecl*>(&stmt)) return Flow{};
+    if (dynamic_cast<ImportStmt*>(&stmt)) return Flow{};
 
     if (auto* s = dynamic_cast<LabelStmt*>(&stmt)) {
         fail(s->line, s->col, "label is only allowed inside a function");
@@ -2410,6 +2412,85 @@ Interpreter::CallResult Interpreter::invokeSysBuiltin(
         }
         return CallResult{true, Value(0LL)};
     }
+    if (callee == "sys_lib_open") {
+        ensureArgs(1);
+        std::string path = stringArg(0);
+        if (path.empty() || !platform::isValidOsText(path)) {
+            invalid("invalid library path (not valid UTF-8 / contains NUL)");
+            return CallResult{true, Value(-1LL)};
+        }
+        platform::SysResult result = platform::sysLibOpen(path);
+        if (!result.ok()) return CallResult{true, Value(-1LL)};
+        return CallResult{true, Value(result.value)};
+    }
+    if (callee == "sys_lib_symbol") {
+        ensureArgs(2);
+        long long library = handleFrom(intArg(0));
+        std::string name = stringArg(1);
+        if (name.empty() || !platform::isValidOsText(name)) {
+            invalid("invalid library symbol name (not valid UTF-8 / contains NUL)");
+            return CallResult{true, Value(-1LL)};
+        }
+        if (library < 0) {
+            invalid("invalid or unknown library handle " + std::to_string(library));
+            return CallResult{true, Value(-1LL)};
+        }
+        platform::SysResult result = platform::sysLibSymbol(library, name);
+        if (!result.ok()) {
+            if (result.status == platform::SystemStatus::InvalidHandle) {
+                invalid("invalid or unknown library handle " + std::to_string(library));
+            }
+            return CallResult{true, Value(-1LL)};
+        }
+        return CallResult{true, Value(result.value)};
+    }
+    if (callee == "sys_lib_close") {
+        ensureArgs(1);
+        long long library = handleFrom(intArg(0));
+        if (library < 0) {
+            invalid("invalid or unknown library handle " + std::to_string(library));
+            return CallResult{true, Value(-1LL)};
+        }
+        platform::SysResult result = platform::sysLibClose(library);
+        if (!result.ok()) {
+            if (result.status == platform::SystemStatus::InvalidHandle) {
+                invalid("invalid or unknown library handle " + std::to_string(library));
+            }
+            return CallResult{true, Value(-1LL)};
+        }
+        return CallResult{true, Value(0LL)};
+    }
+    if (callee == "sys_lib_call_int") {
+        if (expr.args.empty() || expr.args.size() > 7) {
+            fail(expr.line, expr.col,
+                 "built-in sys_lib_call_int expects between 1 and 7 arguments, but got " +
+                     std::to_string(expr.args.size()));
+        }
+        long long symbol = handleFrom(intArg(0));
+        int callArgs[6] = {0, 0, 0, 0, 0, 0};
+        const int argCount = static_cast<int>(expr.args.size() - 1);
+        for (int i = 0; i < argCount; ++i) {
+            long long value = handleFrom(intArg(static_cast<size_t>(i + 1)));
+            if (value < INT_MIN || value > INT_MAX) {
+                invalid("argument " + std::to_string(i + 1) +
+                        " of sys_lib_call_int is outside the int range");
+                return CallResult{true, Value(-1LL)};
+            }
+            callArgs[i] = static_cast<int>(value);
+        }
+        if (symbol < 0) {
+            invalid("invalid or unknown symbol handle " + std::to_string(symbol));
+            return CallResult{true, Value(-1LL)};
+        }
+        platform::SysResult result = platform::sysLibCallInt(symbol, callArgs, argCount);
+        if (!result.ok()) {
+            if (result.status == platform::SystemStatus::InvalidHandle) {
+                invalid("invalid or unknown symbol handle " + std::to_string(symbol));
+            }
+            return CallResult{true, Value(-1LL)};
+        }
+        return CallResult{true, Value(result.value)};
+    }
     fail(expr.line, expr.col, "unknown built-in '" + callee + "'");
 }
 
@@ -2477,7 +2558,8 @@ Interpreter::CallResult Interpreter::invokeCall(CallExpr& expr,
         "sys_create_window", "sys_show_window", "sys_destroy_window", "sys_poll_event",
         "sys_window_should_close", "sys_event_key", "sys_event_x", "sys_event_y",
         "sys_event_button", "sys_event_width", "sys_event_height", "sys_begin_frame",
-        "sys_clear", "sys_fill_rect", "sys_draw_text", "sys_end_frame"};
+        "sys_clear", "sys_fill_rect", "sys_draw_text", "sys_end_frame",
+        "sys_lib_open", "sys_lib_symbol", "sys_lib_call_int", "sys_lib_close"};
     if (kSysBuiltins.find(expr.callee) != kSysBuiltins.end() &&
         (forceBuiltin || !userFunction)) {
         if (!forceBuiltin && !sysAccessEnabled_) {

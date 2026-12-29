@@ -77,7 +77,7 @@ function set_env(string name, string value) {
     return sys_set_env(name, value)
 }
 
-// GUI windows (Win32 backend implemented; POSIX currently reports unsupported).
+// GUI windows (Win32/GDI on Windows, Xlib/X11 on POSIX when available).
 
 function create_window(string title, int width, int height) {
     return sys_create_window(title, width, height)

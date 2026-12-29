@@ -133,6 +133,7 @@ private:
     bool analyzeAutofree(AutofreeDeclStmt& stmt);
     bool analyzeAccessibleMemory(AccessibleMemoryDecl& stmt);
     bool analyzeSysAccess(SysAccessDecl& stmt);
+    bool analyzeImport(ImportStmt& stmt);
     bool analyzeExprStmt(ExprStmt& stmt);
     bool analyzeLabel(LabelStmt& stmt);
     bool analyzeGoto(GotoStmt& stmt);

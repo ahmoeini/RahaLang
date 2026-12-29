@@ -3,6 +3,7 @@
 #include "analyzer.hpp"
 #include "cache.hpp"
 #include "diagnostic.hpp"
+#include "imports.hpp"
 #include "interpreter.hpp"
 #include "lexer.hpp"
 #include "parser.hpp"
@@ -79,15 +80,13 @@ struct RunOutcome {
 inline RunOutcome runSource(const std::string& source, const std::string& cliStart = {},
                             bool guardsEnabled = true, bool strict = false,
                             bool accessibleMemory = false, bool gcEnabled = true,
-                            bool gcWarnOnly = false, bool sysAccess = false) {
+                            bool gcWarnOnly = false, bool sysAccess = false,
+                            const std::string& sourcePath = {}) {
     RunOutcome result;
     std::ostringstream warnings;
     std::ostringstream out;
     try {
-        raha::Lexer lexer(source);
-        std::vector<raha::Token> tokens = lexer.tokenize();
-        raha::Parser parser(std::move(tokens));
-        raha::Program program = parser.parseProgram();
+        raha::Program program = raha::parseProgramWithImports(source, sourcePath);
         raha::injectStdlib(program);
         raha::Analyzer analyzer;
         analyzer.analyze(program, true, accessibleMemory, sysAccess);
@@ -127,13 +126,10 @@ inline RunOutcome runSourceStrict(const std::string& source,
 }
 
 inline RunOutcome analyzeSource(const std::string& source, bool accessibleMemory = false,
-                                bool sysAccess = false) {
+                                bool sysAccess = false, const std::string& sourcePath = {}) {
     RunOutcome result;
     try {
-        raha::Lexer lexer(source);
-        std::vector<raha::Token> tokens = lexer.tokenize();
-        raha::Parser parser(std::move(tokens));
-        raha::Program program = parser.parseProgram();
+        raha::Program program = raha::parseProgramWithImports(source, sourcePath);
         raha::injectStdlib(program);
         raha::Analyzer analyzer;
         analyzer.analyze(program, false, accessibleMemory, sysAccess);
@@ -151,13 +147,10 @@ inline RunOutcome analyzeSource(const std::string& source, bool accessibleMemory
 }
 
 inline RunOutcome riskSource(const std::string& source, bool accessibleMemory = false,
-                             bool sysAccess = false) {
+                             bool sysAccess = false, const std::string& sourcePath = {}) {
     RunOutcome result;
     try {
-        raha::Lexer lexer(source);
-        std::vector<raha::Token> tokens = lexer.tokenize();
-        raha::Parser parser(std::move(tokens));
-        raha::Program program = parser.parseProgram();
+        raha::Program program = raha::parseProgramWithImports(source, sourcePath);
         raha::injectStdlib(program);
         raha::Analyzer analyzer;
         analyzer.analyze(program, true, accessibleMemory, sysAccess);
@@ -186,10 +179,7 @@ inline DetailedRiskOutcome runRiskDetailed(
     DetailedRiskOutcome result;
     std::ostringstream warnings;
     try {
-        raha::Lexer lexer(source);
-        std::vector<raha::Token> tokens = lexer.tokenize();
-        raha::Parser parser(std::move(tokens));
-        raha::Program program = parser.parseProgram();
+        raha::Program program = raha::parseProgramWithImports(source);
         raha::injectStdlib(program);
         raha::Analyzer analyzer;
         analyzer.analyze(program, true, accessibleMemory, sysAccess);
@@ -256,10 +246,7 @@ inline CachedRunResult runSourceWithCache(
     std::ostringstream warnings;
     std::ostringstream out;
     try {
-        raha::Lexer lexer(source);
-        std::vector<raha::Token> tokens = lexer.tokenize();
-        raha::Parser parser(std::move(tokens));
-        raha::Program program = parser.parseProgram();
+        raha::Program program = raha::parseProgramWithImports(source);
         raha::injectStdlib(program);
         raha::CacheConfig config;
         config.guardsEnabled = guardsEnabled;

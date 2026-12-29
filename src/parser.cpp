@@ -105,6 +105,7 @@ StmtPtr Parser::parseStmt() {
         case TokenKind::KwStartPoint: return parseStartPoint();
         case TokenKind::KwAccessibleMemory: return parseAccessibleMemory();
         case TokenKind::KwSysAccess: return parseSysAccess();
+        case TokenKind::KwImport: return parseImport();
         case TokenKind::KwAutofree: return parseAutofree();
         case TokenKind::Star: return parseDerefAssign();
         case TokenKind::KwElse:
@@ -525,6 +526,23 @@ StmtPtr Parser::parseSysAccess() {
         stmt->value = false;
     } else {
         error(peek(), "expected 'true' or 'false' after sysAccess =");
+    }
+    return stmt;
+}
+
+StmtPtr Parser::parseImport() {
+    const Token tok = advance();
+    auto stmt = std::make_unique<ImportStmt>();
+    stmt->line = tok.line;
+    stmt->col = tok.col;
+    if (check(TokenKind::StringLit)) {
+        stmt->isPath = true;
+        stmt->target = advance().lexeme;
+    } else if (check(TokenKind::Ident)) {
+        stmt->isPath = false;
+        stmt->target = advance().lexeme;
+    } else {
+        error(peek(), "expected a built-in module name or a string path after import");
     }
     return stmt;
 }

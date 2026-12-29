@@ -221,6 +221,12 @@ struct StartPointDecl : Stmt {
     std::string dump(int indent = 0) const override;
 };
 
+struct ImportStmt : Stmt {
+    bool isPath = false;
+    std::string target;
+    std::string dump(int indent = 0) const override;
+};
+
 struct Program {
     std::vector<StmtPtr> statements;
     std::string dump() const;

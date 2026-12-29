@@ -265,6 +265,11 @@ std::string SysAccessDecl::dump(int indent) const {
     return pad(indent) + "SysAccess " + boolStr(value) + loc(line) + "\n";
 }
 
+std::string ImportStmt::dump(int indent) const {
+    return pad(indent) + (isPath ? "ImportPath \"" : "ImportModule ") + target + "\"" +
+           loc(line) + "\n";
+}
+
 std::string Program::dump() const {
     std::string s = "Program\n";
     for (const auto& st : statements) s += st->dump(1);

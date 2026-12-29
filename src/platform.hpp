@@ -95,5 +95,14 @@ SysResult sysFillRect(long long window, long long x, long long y, long long widt
 SysResult sysDrawText(long long window, long long x, long long y,
                       const std::string& text, long long size, long long color);
 SysResult sysEndFrame(long long window);
+
+// Dynamic libraries (FFI).  Library and symbol handles are opaque non-negative
+// integer identifiers owned by the platform layer.  sysLibCallInt invokes a
+// symbol using the C calling convention with up to six signed 32-bit integer
+// arguments and a signed 32-bit integer return value.
+SysResult sysLibOpen(const std::string& path);
+SysResult sysLibSymbol(long long library, const std::string& name);
+SysResult sysLibCallInt(long long symbol, const int* args, int argCount);
+SysResult sysLibClose(long long library);
 }  // namespace platform
 }  // namespace raha

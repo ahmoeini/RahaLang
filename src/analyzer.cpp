@@ -380,6 +380,7 @@ bool Analyzer::analyzeStmt(Stmt& stmt) {
     if (auto* s = dynamic_cast<AutofreeDeclStmt*>(&stmt)) return analyzeAutofree(*s);
     if (auto* s = dynamic_cast<AccessibleMemoryDecl*>(&stmt)) return analyzeAccessibleMemory(*s);
     if (auto* s = dynamic_cast<SysAccessDecl*>(&stmt)) return analyzeSysAccess(*s);
+    if (auto* s = dynamic_cast<ImportStmt*>(&stmt)) return analyzeImport(*s);
     if (auto* s = dynamic_cast<ExprStmt*>(&stmt)) return analyzeExprStmt(*s);
     if (auto* s = dynamic_cast<LabelStmt*>(&stmt)) return analyzeLabel(*s);
     if (auto* s = dynamic_cast<GotoStmt*>(&stmt)) return analyzeGoto(*s);
@@ -934,6 +935,23 @@ bool Analyzer::analyzeSysAccess(SysAccessDecl& stmt) {
     return false;
 }
 
+bool Analyzer::analyzeImport(ImportStmt& stmt) {
+    if (inFunction_ || scopes_.size() != 1) {
+        error(stmt.line, stmt.col, "import is only allowed at top level");
+    }
+    if (stmt.isPath) {
+        error(stmt.line, stmt.col,
+              "file import '" + stmt.target + "' was not expanded before analysis");
+    }
+    if (stmt.target == "std" || stmt.target == "gui") return false;
+    if (stmt.target == "net") {
+        error(stmt.line, stmt.col,
+              "built-in module 'net' is not available in this version");
+    }
+    error(stmt.line, stmt.col,
+          "unknown built-in module '" + stmt.target + "' (available: std, gui)");
+}
+
 bool Analyzer::analyzeExprStmt(ExprStmt& stmt) {
     analyzeExpr(*stmt.expr);
     return false;
@@ -1322,7 +1340,8 @@ StaticType Analyzer::analyzeCall(CallExpr& expr) {
         "sys_create_window", "sys_show_window", "sys_destroy_window", "sys_poll_event",
         "sys_window_should_close", "sys_event_key", "sys_event_x", "sys_event_y",
         "sys_event_button", "sys_event_width", "sys_event_height", "sys_begin_frame",
-        "sys_clear", "sys_fill_rect", "sys_draw_text", "sys_end_frame"};
+        "sys_clear", "sys_fill_rect", "sys_draw_text", "sys_end_frame",
+        "sys_lib_open", "sys_lib_symbol", "sys_lib_call_int", "sys_lib_close"};
 
     if (kSysBuiltins.find(expr.callee) != kSysBuiltins.end() &&
         (currentTrustedStdlib_ || !userFunction)) {
@@ -1470,6 +1489,31 @@ StaticType Analyzer::analyzeCall(CallExpr& expr) {
             requireString(3);
             requireInt(4);
             requireInt(5);
+            return typeOf(StaticTypeKind::Int);
+        }
+        if (expr.callee == "sys_lib_open") {
+            expectArgs(1);
+            requireString(0);
+            return typeOf(StaticTypeKind::Int);
+        }
+        if (expr.callee == "sys_lib_symbol") {
+            expectArgs(2);
+            requireInt(0);
+            requireString(1);
+            return typeOf(StaticTypeKind::Int);
+        }
+        if (expr.callee == "sys_lib_close") {
+            expectArgs(1);
+            requireInt(0);
+            return typeOf(StaticTypeKind::Int);
+        }
+        if (expr.callee == "sys_lib_call_int") {
+            if (expr.args.empty() || expr.args.size() > 7) {
+                error(expr.line, expr.col,
+                      "built-in sys_lib_call_int expects between 1 and 7 arguments, but got " +
+                          std::to_string(expr.args.size()));
+            }
+            for (size_t i = 0; i < expr.args.size(); ++i) requireInt(i);
             return typeOf(StaticTypeKind::Int);
         }
     }
