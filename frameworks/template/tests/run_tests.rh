@@ -1,0 +1,121 @@
+sysAccess = true
+import "../template.rh" as tpl
+
+failures = 0
+checks = 0
+
+function check(condition, string desc) {
+    checks += 1
+    if not condition {
+        failures += 1
+        print("FAIL: " + desc)
+    }
+}
+
+function check_eq(actual, expected, string desc) {
+    checks += 1
+    if actual != expected {
+        failures += 1
+        print("FAIL: " + desc + " (got: <" + to_string(actual) + ">, expected: <" +
+              to_string(expected) + ">)")
+    }
+}
+
+function main() {
+    ctx = map_new()
+    map_set(ctx, "name", "Ada <script>\"&")
+    map_set(ctx, "raw_html", "<b>bold</b>")
+    map_set(ctx, "flag", true)
+    map_set(ctx, "hidden", false)
+    map_set(ctx, "kind", "admin")
+    map_set(ctx, "user", map_new())
+    map_set(ctx["user"], "name", "Grace")
+    map_set(ctx["user"], "role", "engineer")
+
+    out = tpl.template_render("Hello {{name}}", ctx)
+    check_eq(out, "Hello Ada &lt;script&gt;&quot;&amp;",
+             "escaped variable interpolation")
+    check_eq(tpl.template_render("{{{raw_html}}}", ctx), "<b>bold</b>",
+             "raw variable interpolation")
+    check_eq(tpl.template_render("Hi {{ user.name }}", ctx), "Hi Grace",
+             "dot path resolution")
+    check_eq(tpl.template_render("Hi {{missing}}!", ctx), "Hi !",
+             "missing variable renders empty")
+    check_eq(tpl.template_render("plain text", ctx), "plain text",
+             "text without tags")
+
+    check_eq(tpl.template_render("{% if flag %}yes{% else %}no{% endif %}", ctx),
+             "yes", "if true branch")
+    check_eq(tpl.template_render("{% if hidden %}yes{% else %}no{% endif %}", ctx),
+             "no", "if else branch")
+    check_eq(tpl.template_render("{% if hidden %}yes{% endif %}", ctx), "",
+             "if false without else")
+    check_eq(tpl.template_render("{% if not hidden %}ok{% endif %}", ctx),
+             "ok", "if not")
+    map_set(ctx, "label", "Raha")
+    map_set(ctx, "empty_label", "")
+    check_eq(tpl.template_render("{% if label %}yes{% else %}no{% endif %}", ctx),
+             "yes", "if non-empty string")
+    check_eq(tpl.template_render("{% if empty_label %}yes{% else %}no{% endif %}", ctx),
+             "no", "if empty string")
+    check_eq(tpl.template_render("{% if kind == \"admin\" %}root{% else %}user{% endif %}",
+                                 ctx), "root", "if string equality")
+    check_eq(tpl.template_render("{% if kind != \"admin\" %}root{% else %}user{% endif %}",
+                                 ctx), "user", "if string inequality")
+    check_eq(tpl.template_render("{% if user.role == \"engineer\" %}eng{% endif %}",
+                                 ctx), "eng", "if nested path equality")
+    check_eq(tpl.template_render(
+                 "{% if flag %}{% if hidden %}a{% else %}b{% endif %}{% endif %}",
+                 ctx), "b", "nested if")
+
+    map_set(ctx, "items", map_new())
+    itemA = map_new()
+    map_set(itemA, "name", "one")
+    map_set(itemA, "show", true)
+    itemB = map_new()
+    map_set(itemB, "name", "two & three")
+    map_set(itemB, "show", false)
+    map_set(ctx["items"], "0", itemA)
+    map_set(ctx["items"], "1", itemB)
+    // Build array for the loop using a fixed array literal.
+    ctx["items"] = [itemA, itemB]
+
+    loop_tpl = "<ul>{% for item in items %}<li>{{item.name}}</li>{% endfor %}</ul>"
+    check_eq(tpl.template_render(loop_tpl, ctx),
+             "<ul><li>one</li><li>two &amp; three</li></ul>", "array loop")
+    conditional_loop = "{% for item in items %}{% if item.show %}{{item.name}}{% endif %}{% endfor %}"
+    check_eq(tpl.template_render(conditional_loop, ctx), "one",
+             "conditional inside loop")
+    nested_loop = "{% for item in items %}{% for sub in items %}{{item.name}}:{{sub.name}};{% endfor %}{% endfor %}"
+    check_eq(tpl.template_render(nested_loop, ctx),
+             "one:one;one:two &amp; three;two &amp; three:one;two &amp; three:two &amp; three;",
+             "nested loops")
+
+    map_set(ctx, "empty", [])
+    check_eq(tpl.template_render("{% for x in empty %}{{x}}{% endfor %}done", ctx),
+             "done", "empty loop")
+    check_eq(tpl.template_render("{% for x in missing %}{{x}}{% endfor %}done", ctx),
+             "done", "missing loop collection")
+
+    check_eq(tpl.template_escape("<a href='x'>&</a>"),
+             "&lt;a href=&#39;x&#39;&gt;&amp;&lt;/a&gt;", "html escape helper")
+
+    // Rendering does not mutate the caller's context with loop variables.
+    tpl.template_render("{% for item in items %}{{item.name}}{% endfor %}", ctx)
+    check(not map_has(ctx, "item"), "loop variable is scoped")
+
+    file_ctx = map_new()
+    map_set(file_ctx, "name", "Raha")
+    map_set(file_ctx, "admin", false)
+    rendered = tpl.template_render_file("frameworks/template/tests/fixtures/greeting.tpl",
+                                        file_ctx)
+    check_eq(rendered, "<h1>Hello Raha</h1>\n<p>guest</p>\n", "render file")
+
+    if failures > 0 {
+        print(to_string(failures) + " of " + to_string(checks) + " checks failed")
+        sys_exit(1)
+    }
+    print("raha.template: " + to_string(checks) + " checks passed")
+}
+
+main()

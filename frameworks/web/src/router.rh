@@ -1,0 +1,240 @@
+// Application state, route registration and request dispatch.
+
+import "request.rh"
+import "http.rh"
+import "static.rh"
+
+function app_new() {
+    app = map_new()
+    map_set(app, "routes", map_new())
+    map_set(app, "route_count", 0)
+    map_set(app, "middlewares", map_new())
+    map_set(app, "middleware_count", 0)
+    map_set(app, "statics", map_new())
+    map_set(app, "static_count", 0)
+    return app
+}
+
+function app_route(map app, string method, string pattern, func handler) {
+    id = to_string(app["route_count"])
+    route = map_new()
+    map_set(route, "method", str_upper(method))
+    map_set(route, "path", pattern)
+    map_set(route, "handler", handler)
+    map_set(app["routes"], id, route)
+    map_set(app, "route_count", app["route_count"] + 1)
+    return app
+}
+
+function app_get(map app, string pattern, func handler) {
+    return app_route(app, "GET", pattern, handler)
+}
+
+function app_post(map app, string pattern, func handler) {
+    return app_route(app, "POST", pattern, handler)
+}
+
+function app_put(map app, string pattern, func handler) {
+    return app_route(app, "PUT", pattern, handler)
+}
+
+function app_delete(map app, string pattern, func handler) {
+    return app_route(app, "DELETE", pattern, handler)
+}
+
+function app_patch(map app, string pattern, func handler) {
+    return app_route(app, "PATCH", pattern, handler)
+}
+
+function app_options(map app, string pattern, func handler) {
+    return app_route(app, "OPTIONS", pattern, handler)
+}
+
+// Middleware receives the request map. Return an empty map (see next()) to
+// continue the chain, or a non-empty response map to stop request handling.
+function app_use(map app, func middleware) {
+    id = to_string(app["middleware_count"])
+    map_set(app["middlewares"], id, middleware)
+    map_set(app, "middleware_count", app["middleware_count"] + 1)
+    return app
+}
+
+function next() {
+    return map_new()
+}
+
+function app_static(map app, string prefix, string dir) {
+    id = to_string(app["static_count"])
+    entry = map_new()
+    map_set(entry, "prefix", prefix)
+    map_set(entry, "dir", dir)
+    map_set(app["statics"], id, entry)
+    map_set(app, "static_count", app["static_count"] + 1)
+    return app
+}
+
+function next_part(array parts, int index) {
+    i = index
+    while i < len(parts) and len(parts[i]) == 0 {
+        i += 1
+    }
+    return i
+}
+
+function tail_from(array parts, int start) {
+    out = ""
+    first = true
+    i = start
+    while i < len(parts) {
+        if len(parts[i]) > 0 {
+            if not first { out += "/" }
+            out += parts[i]
+            first = false
+        }
+        i += 1
+    }
+    return out
+}
+
+// Matches a route pattern such as /users/:id/files/*rest. Captured parameter
+// values are percent-decoded and stored in params.
+function match_path(string pattern, string path, map params) {
+    pparts = str_split(pattern, "/")
+    tparts = str_split(path, "/")
+    pi = 0
+    ti = 0
+    while true {
+        pi = next_part(pparts, pi)
+        ti = next_part(tparts, ti)
+        if pi >= len(pparts) {
+            return ti >= len(tparts)
+        }
+        pseg = pparts[pi]
+        if ti >= len(tparts) {
+            if str_starts_with(pseg, "*") {
+                name = str_substr(pseg, 1, len(pseg) - 1)
+                if len(name) == 0 { name = "wildcard" }
+                map_set(params, name, "")
+                return true
+            }
+            return false
+        }
+        tseg = tparts[ti]
+        if str_starts_with(pseg, "*") {
+            name = str_substr(pseg, 1, len(pseg) - 1)
+            if len(name) == 0 { name = "wildcard" }
+            map_set(params, name, url_decode(tail_from(tparts, ti)))
+            return true
+        }
+        if str_starts_with(pseg, ":") {
+            name = str_substr(pseg, 1, len(pseg) - 1)
+            if len(name) == 0 { return false }
+            map_set(params, name, url_decode(tseg))
+        } else if pseg != tseg {
+            return false
+        }
+        pi += 1
+        ti += 1
+    }
+    return false
+}
+
+function allowed_methods(map app, string path) {
+    allow = ""
+    routes = app["routes"]
+    count = app["route_count"]
+    i = 0
+    while i < count {
+        route = routes[to_string(i)]
+        ignore = map_new()
+        if match_path(route["path"], path, ignore) {
+            method = route["method"]
+            if not str_contains(allow, method) {
+                if len(allow) > 0 { allow += ", " }
+                allow += method
+            }
+        }
+        i += 1
+    }
+    return allow
+}
+
+function static_response(map app, string path, map req) {
+    entries = app["statics"]
+    count = app["static_count"]
+    i = 0
+    while i < count {
+        entry = entries[to_string(i)]
+        prefix = entry["prefix"]
+        matched = false
+        rest = ""
+        if prefix == "/" {
+            matched = true
+            rest = str_substr(path, 1, len(path) - 1)
+        } else if path == prefix {
+            matched = true
+        } else if str_starts_with(path, prefix + "/") {
+            matched = true
+            rest = str_substr(path, len(prefix) + 1, len(path) - len(prefix) - 1)
+        }
+        if matched {
+            return serve_static_file(entry["dir"], rest)
+        }
+        i += 1
+    }
+    return map_new()
+}
+
+function dispatch_routes(map app, map req) {
+    routes = app["routes"]
+    count = app["route_count"]
+    method = req["method"]
+    path = req["path"]
+    i = 0
+    while i < count {
+        route = routes[to_string(i)]
+        if route["method"] == method {
+            params = map_new()
+            if match_path(route["path"], path, params) {
+                map_set(req, "params", params)
+                handler = route["handler"]
+                return handler(req)
+            }
+        }
+        i += 1
+    }
+    return map_new()
+}
+
+// Handles one request without any network I/O. This is the core of the
+// framework and is also the primary unit-test entry point.
+function app_handle(map app, string method, string target, map headers, string body) {
+    req = create_request(method, target, headers, body)
+    middlewares = app["middlewares"]
+    count = app["middleware_count"]
+    i = 0
+    while i < count {
+        mw = middlewares[to_string(i)]
+        decision = mw(req)
+        if map_len(decision) > 0 {
+            return decision
+        }
+        i += 1
+    }
+    result = dispatch_routes(app, req)
+    if map_len(result) > 0 {
+        return result
+    }
+    if req["method"] == "GET" {
+        static_result = static_response(app, req["path"], req)
+        if map_len(static_result) > 0 {
+            return static_result
+        }
+    }
+    allow = allowed_methods(app, req["path"])
+    if len(allow) > 0 {
+        res = text_status(405, "Method Not Allowed\n")
+        return with_header(res, "Allow", allow)
+    }
+    return text_status(404, "Not Found\n")
+}

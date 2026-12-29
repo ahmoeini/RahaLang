@@ -1,0 +1,40 @@
+// Run from the repository root:
+//   .\build\raha.exe frameworks\cli\example\demo.rh -- greet Raha --loud
+//   .\build\raha.exe frameworks\cli\example\demo.rh -- db migrate up
+
+sysAccess = true
+import "../cli.rh" as cli
+
+function greet(map ctx) {
+    name = cli.cli_arg(ctx, 0)
+    if len(name) == 0 { name = "world" }
+    prefix = cli.cli_option_default(ctx, "prefix", "Hello")
+    message = prefix + ", " + name
+    if cli.cli_has_option(ctx, "loud") { message = str_upper(message) }
+    print(message)
+    return 0
+}
+
+function serve(map ctx) {
+    host = cli.cli_option_default(ctx, "host", "127.0.0.1")
+    port = cli.cli_option_default(ctx, "port", "8080")
+    print("Serving on " + host + ":" + port)
+    return 0
+}
+
+function migrate(map ctx) {
+    target = cli.cli_arg(ctx, 0)
+    print("Migrating to " + target)
+    return 0
+}
+
+function main() {
+    app = cli.cli_new("demo", "1.0.0", "raha.cli example application")
+    cli.cli_command(app, "greet", "Greet someone", greet)
+    cli.cli_command(app, "serve", "Start the example server", serve)
+    cli.cli_group(app, "db", "Database tools")
+    cli.cli_subcommand(app, "db", "migrate", "Run migrations", migrate)
+    cli.cli_finish(app)
+}
+
+main()

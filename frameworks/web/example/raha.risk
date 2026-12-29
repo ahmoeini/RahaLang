@@ -1,0 +1,4 @@
+# Example application using raha.web.
+[package]
+name = web_example
+version = 0.1.0

@@ -1,0 +1,76 @@
+sysAccess = true
+import "../test.rh" as t
+
+function add(a, b) {
+    return a + b
+}
+
+function test_math() {
+    t.assert_eq(add(2, 3), 5, "addition")
+    t.assert_ne(add(2, 3), 6, "not equal")
+    t.assert_true(add(2, 3) == 5, "true check")
+    t.assert_false(add(2, 3) == 6, "false check")
+    t.assert_lt(2, 3, "less than")
+    t.assert_gt(3, 2, "greater than")
+}
+
+function test_strings() {
+    t.assert_contains("raha framework", "work", "contains")
+    t.assert_not_contains("raha framework", "python", "not contains")
+}
+
+function test_deliberate_failure() {
+    t.assert_eq(1, 2, "intentional mismatch")
+    t.assert_true(false, "intentional false")
+}
+
+function test_passing_summary() {
+    // Reaching this test proves that a previous assertion failure does not
+    // abort the suite.
+    t.assert_true(true, "still running")
+}
+
+function main() {
+    passing = t.suite_new("sample")
+    t.suite_add(passing, "math helpers", test_math)
+    t.suite_add(passing, "string helpers", test_strings)
+    t.suite_add(passing, "passing after failures", test_passing_summary)
+
+    // Smoke-test the harness's own failure reporting with a separate suite.
+    failing = t.suite_new("expected failure")
+    t.suite_add(failing, "deliberate failure", test_deliberate_failure)
+    failedSummary = t.suite_run(failing)
+    if failedSummary["ok"] {
+        print("harness self-test failed: failing suite reported ok")
+        sys_exit(1)
+    }
+    if failedSummary["failed_tests"] != 1 {
+        print("harness self-test failed: wrong failed test count")
+        sys_exit(1)
+    }
+    if failedSummary["failed_checks"] != 2 {
+        print("harness self-test failed: wrong failed check count")
+        sys_exit(1)
+    }
+    if failedSummary["passed"] != 0 {
+        print("harness self-test failed: wrong passed count")
+        sys_exit(1)
+    }
+
+    summary = t.suite_run(passing)
+    if summary["total"] != 3 {
+        print("expected 3 tests")
+        sys_exit(1)
+    }
+    if summary["passed"] != 3 {
+        print("expected 3 passed tests")
+        sys_exit(1)
+    }
+    if not t.suite_ok(summary) {
+        print("passing suite reported failure")
+        sys_exit(1)
+    }
+    t.finish(summary)
+}
+
+main()

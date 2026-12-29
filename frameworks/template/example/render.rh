@@ -1,0 +1,24 @@
+import "../template.rh" as tpl
+
+function main() {
+    context = map_new()
+    map_set(context, "title", "Raha <Templates>")
+    map_set(context, "show_items", true)
+    map_set(context, "user", map_new())
+    map_set(context["user"], "name", "Ada")
+    itemA = map_new()
+    map_set(itemA, "label", "web")
+    itemB = map_new()
+    map_set(itemB, "label", "test")
+    itemC = map_new()
+    map_set(itemC, "label", "cli & template")
+    map_set(context, "items", [itemA, itemB, itemC])
+
+    page = "<h1>{{title}}</h1>\n<p>Hello {{user.name}}</p>\n"
+    page += "{% if show_items %}<ul>"
+    page += "{% for item in items %}<li>{{item.label}}</li>{% endfor %}"
+    page += "</ul>{% endif %}\n"
+    print(tpl.template_render(page, context))
+}
+
+main()

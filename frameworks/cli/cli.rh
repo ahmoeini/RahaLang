@@ -1,0 +1,235 @@
+// raha.cli: command and subcommand dispatch for Raha command-line programs.
+//
+// Use `command_args()` (or sys_args()) to obtain process arguments passed
+// after the `--` separator, then call `cli_run(app, args)` and exit with the
+// returned status code.
+
+function cli_new(string name, string version, string description) {
+    app = map_new()
+    map_set(app, "name", name)
+    map_set(app, "version", version)
+    map_set(app, "description", description)
+    map_set(app, "commands", map_new())
+    return app
+}
+
+function cli_command(map app, string name, string description, func handler) {
+    cmd = map_new()
+    map_set(cmd, "name", name)
+    map_set(cmd, "description", description)
+    map_set(cmd, "handler", handler)
+    map_set(cmd, "is_group", false)
+    map_set(cmd, "subcommands", map_new())
+    map_set(app["commands"], name, cmd)
+    return app
+}
+
+function cli_group(map app, string name, string description) {
+    cmd = map_new()
+    map_set(cmd, "name", name)
+    map_set(cmd, "description", description)
+    map_set(cmd, "handler", 0)
+    map_set(cmd, "is_group", true)
+    map_set(cmd, "subcommands", map_new())
+    map_set(app["commands"], name, cmd)
+    return app
+}
+
+function cli_subcommand(map app, string groupName, string name, string description, func handler) {
+    groups = app["commands"]
+    if not map_has(groups, groupName) { return app }
+    group = groups[groupName]
+    if not group["is_group"] { return app }
+    cmd = map_new()
+    map_set(cmd, "name", name)
+    map_set(cmd, "description", description)
+    map_set(cmd, "handler", handler)
+    map_set(cmd, "is_group", false)
+    map_set(cmd, "subcommands", map_new())
+    map_set(group["subcommands"], name, cmd)
+    return app
+}
+
+function cli_help(map app) {
+    text = app["name"] + " " + app["version"] + " - " + app["description"] + "\n"
+    text += "Usage: " + app["name"] + " <command> [options]\n\n"
+    text += "Commands:\n"
+    commands = app["commands"]
+    for key of map_keys(commands) {
+        cmd = commands[key]
+        text += "  " + key + "  " + cmd["description"] + "\n"
+    }
+    text += "\nOptions:\n"
+    text += "  -h, --help     Show help\n"
+    text += "  -v, --version  Show version\n"
+    return text
+}
+
+function cli_command_help(map app, string commandName) {
+    commands = app["commands"]
+    if not map_has(commands, commandName) { return cli_help(app) }
+    cmd = commands[commandName]
+    text = app["name"] + " " + commandName + " - " + cmd["description"] + "\n"
+    if cmd["is_group"] {
+        text += "Usage: " + app["name"] + " " + commandName + " <subcommand> [options]\n\n"
+        text += "Subcommands:\n"
+        subs = cmd["subcommands"]
+        for key of map_keys(subs) {
+            sub = subs[key]
+            text += "  " + key + "  " + sub["description"] + "\n"
+        }
+    } else {
+        text += "Usage: " + app["name"] + " " + commandName + " [options]\n"
+    }
+    text += "\nOptions:\n"
+    text += "  -h, --help  Show help\n"
+    return text
+}
+
+function cli_start_index(map app, string commandName, string subName) {
+    base = app["name"] + " " + commandName
+    if len(subName) > 0 { base += " " + subName }
+    return len(base)
+}
+
+function parse_cli_options(array raw, int start) {
+    ctx = map_new()
+    map_set(ctx, "args", map_new())
+    map_set(ctx, "arg_count", 0)
+    map_set(ctx, "options", map_new())
+    map_set(ctx, "raw", raw)
+    optionsEnded = false
+    i = start
+    while i < len(raw) {
+        tok = raw[i]
+        if not optionsEnded and tok == "--" {
+            optionsEnded = true
+        } else if not optionsEnded and str_starts_with(tok, "--") and len(tok) > 2 {
+            body = str_substr(tok, 2, len(tok) - 2)
+            eq = str_index_of(body, "=")
+            if eq >= 0 {
+                map_set(ctx["options"], str_substr(body, 0, eq),
+                        str_substr(body, eq + 1, len(body) - eq - 1))
+            } else {
+                map_set(ctx["options"], body, true)
+            }
+        } else if not optionsEnded and str_starts_with(tok, "-") and len(tok) > 1 {
+            body = str_substr(tok, 1, len(tok) - 1)
+            eq = str_index_of(body, "=")
+            if eq >= 0 {
+                map_set(ctx["options"], str_substr(body, 0, eq),
+                        str_substr(body, eq + 1, len(body) - eq - 1))
+            } else {
+                map_set(ctx["options"], body, true)
+            }
+        } else {
+            index = ctx["arg_count"]
+            map_set(ctx["args"], to_string(index), tok)
+            map_set(ctx, "arg_count", index + 1)
+        }
+        i += 1
+    }
+    return ctx
+}
+
+function cli_arg(map ctx, int index) {
+    args = ctx["args"]
+    key = to_string(index)
+    if map_has(args, key) { return args[key] }
+    return ""
+}
+
+function cli_arg_count(map ctx) {
+    return ctx["arg_count"]
+}
+
+function cli_has_option(map ctx, string name) {
+    return map_has(ctx["options"], name)
+}
+
+function cli_option(map ctx, string name) {
+    options = ctx["options"]
+    if map_has(options, name) { return to_string(options[name]) }
+    return ""
+}
+
+function cli_option_default(map ctx, string name, string fallback) {
+    options = ctx["options"]
+    if map_has(options, name) { return to_string(options[name]) }
+    return fallback
+}
+
+function cli_show_version(map app) {
+    print(app["name"] + " " + app["version"])
+    return 0
+}
+
+function cli_show_help(map app) {
+    print(cli_help(app))
+    return 0
+}
+
+function cli_unknown(map app, string commandName) {
+    print("Unknown command: " + commandName)
+    print("Run '" + app["name"] + " --help' for usage.")
+    return 2
+}
+
+// Dispatches an argument array without reading process state. Returns the
+// command's exit code (0 success, 1 handler failure, 2 usage error).
+function cli_run(map app, array raw) {
+    if len(raw) == 0 {
+        return cli_show_help(app)
+    }
+    first = raw[0]
+    if first == "--help" or first == "-h" or first == "help" {
+        return cli_show_help(app)
+    }
+    if first == "--version" or first == "-v" {
+        return cli_show_version(app)
+    }
+    commands = app["commands"]
+    if not map_has(commands, first) {
+        return cli_unknown(app, first)
+    }
+    cmd = commands[first]
+    start = 1
+    subName = ""
+    if cmd["is_group"] {
+        if len(raw) < 2 or raw[1] == "--help" or raw[1] == "-h" {
+            print(cli_command_help(app, first))
+            if len(raw) < 2 { return 2 }
+            return 0
+        }
+        subs = cmd["subcommands"]
+        if not map_has(subs, raw[1]) {
+            print("Unknown subcommand: " + raw[1])
+            print(cli_command_help(app, first))
+            return 2
+        }
+        subName = raw[1]
+        cmd = subs[subName]
+        start = 2
+    }
+    ctx = parse_cli_options(raw, start)
+    map_set(ctx, "command", first)
+    map_set(ctx, "subcommand", subName)
+    if cli_has_option(ctx, "help") or cli_has_option(ctx, "h") {
+        if len(subName) > 0 {
+            print(cli_command_help(app, first))
+            print("Subcommand: " + subName + " - " + cmd["description"])
+        } else {
+            print(cli_command_help(app, first))
+        }
+        return 0
+    }
+    handler = cmd["handler"]
+    return handler(ctx)
+}
+
+// Convenience for real programs: reads arguments after `--` and exits with
+// the command status. Requires `sysAccess = true` in the main program.
+function cli_finish(map app) {
+    code = cli_run(app, command_args())
+    sys_exit(code)
+}

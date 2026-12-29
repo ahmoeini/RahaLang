@@ -1,0 +1,23 @@
+sysAccess = true
+import "../web.rh" as web
+
+function hello(map req) {
+    payload = map_new()
+    map_set(payload, "framework", "raha.web")
+    map_set(payload, "name", web.request_query_default(req, "name", "nobody"))
+    return web.json(payload)
+}
+
+function main() {
+    args = command_args()
+    port = to_int(args[0])
+    limit = to_int(args[1])
+    staticDir = args[2]
+
+    app = web.app_new()
+    web.app_get(app, "/hello", hello)
+    web.app_static(app, "/static", staticDir)
+    web.app_serve_limit(app, "127.0.0.1", port, limit)
+}
+
+main()

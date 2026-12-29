@@ -1594,7 +1594,7 @@ StaticType Analyzer::analyzeCall(CallExpr& expr) {
     static const std::set<std::string> kSysBuiltins = {
         "sys_open", "sys_read", "sys_write", "sys_close", "sys_file_exists",
         "sys_file_size", "sys_exec", "sys_spawn", "sys_wait", "sys_time",
-        "sys_sleep", "sys_get_env", "sys_set_env", "sys_exit",
+        "sys_sleep", "sys_get_env", "sys_set_env", "sys_exit", "sys_args",
         "sys_create_window", "sys_show_window", "sys_destroy_window", "sys_poll_event",
         "sys_window_should_close", "sys_event_key", "sys_event_x", "sys_event_y",
         "sys_event_button", "sys_event_width", "sys_event_height", "sys_begin_frame",
@@ -1685,6 +1685,10 @@ StaticType Analyzer::analyzeCall(CallExpr& expr) {
             expectArgs(1);
             requireString(0);
             return typeOf(StaticTypeKind::Int);
+        }
+        if (expr.callee == "sys_args") {
+            expectArgs(0);
+            return typeOf(StaticTypeKind::Array);
         }
         if (expr.callee == "sys_time") {
             expectArgs(0);

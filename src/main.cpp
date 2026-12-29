@@ -57,8 +57,10 @@ int main(int argc, char** argv) {
     std::string dataOut = "raha_data.jsonl";
     bool riskDebugSet = false;
     raha::RiskDebugMode riskDebugMode = raha::RiskDebugMode::None;
+    std::vector<std::string> scriptArgs;
+    bool sawScriptArgSeparator = false;
     const std::string usage =
-        "Usage: raha <file.rh> [--start <name>] [--no-guards] [--strict] [--no-cache] [--accessibleMemory] [--sys-access] [--no-gc | --gc-warn-only] [--collect-data [--data-out=<path>]] | raha <file.rh> --clear-cache | raha <file.rh> --analyze [--accessibleMemory] [--sys-access] | raha <file.rh> --risk [--accessibleMemory] [--sys-access] [--risk-debug=nn|heuristic|both] | raha risk train|validate|info|trust|untrust <package-dir> [--project <dir>] | raha install <name>[@<version>] [--registry <url>] | raha remove <name> | raha list | raha search [<query>] | raha info <name> | raha update [<name>] | raha mirror add|remove|list|sync ... | raha pack <package-dir> | raha registry build <packages-root> --out <dir> [--name <name>]\n";
+        "Usage: raha <file.rh> [--start <name>] [--no-guards] [--strict] [--no-cache] [--accessibleMemory] [--sys-access] [--no-gc | --gc-warn-only] [--collect-data [--data-out=<path>]] [-- <program-args...>] | raha <file.rh> --clear-cache | raha <file.rh> --analyze [--accessibleMemory] [--sys-access] | raha <file.rh> --risk [--accessibleMemory] [--sys-access] [--risk-debug=nn|heuristic|both] | raha risk train|validate|info|trust|untrust <package-dir> [--project <dir>] | raha install <name>[@<version>] [--registry <url>] | raha remove <name> | raha list | raha search [<query>] | raha info <name> | raha update [<name>] | raha mirror add|remove|list|sync ... | raha pack <package-dir> | raha registry build <packages-root> --out <dir> [--name <name>]\n";
     if (argc < 2) {
         std::cerr << usage;
         return 2;
@@ -83,6 +85,11 @@ int main(int argc, char** argv) {
     path = argv[1];
     for (int i = 2; i < argc; ++i) {
         std::string arg = argv[i];
+        if (arg == "--") {
+            sawScriptArgSeparator = true;
+            for (int j = i + 1; j < argc; ++j) scriptArgs.emplace_back(argv[j]);
+            break;
+        }
         if (arg == "--analyze") {
             if (analyzeOnly) {
                 std::cerr << usage;
@@ -222,6 +229,10 @@ int main(int argc, char** argv) {
         std::cerr << usage;
         return 2;
     }
+    if (sawScriptArgSeparator && (analyzeOnly || riskOnly || clearCache)) {
+        std::cerr << usage;
+        return 2;
+    }
     if (clearCache) {
         return raha::clearCache(path) ? 0 : 1;
     }
@@ -329,6 +340,7 @@ int main(int argc, char** argv) {
         options.gcWarnOnly = gcWarnOnly;
         options.sysAccess = sysAccess;
         options.dataCollector = collector.get();
+        options.scriptArgs = scriptArgs;
         raha::Interpreter interpreter(std::cout, options);
         interpreter.run(program, cliStart);
         programExitCode = interpreter.exitCode();

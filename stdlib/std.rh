@@ -65,6 +65,11 @@ function current_time() {
     return sys_time()
 }
 
+// Returns the arguments passed to the program after the `--` separator.
+function command_args() {
+    return sys_args()
+}
+
 function sleep(milliseconds) {
     return sys_sleep(milliseconds)
 }

@@ -1,0 +1,168 @@
+sysAccess = true
+import "../web.rh" as web
+
+failures = 0
+checks = 0
+
+function check(condition, string desc) {
+    checks += 1
+    if not condition {
+        failures += 1
+        print("FAIL: " + desc)
+    }
+}
+
+function check_eq(actual, expected, string desc) {
+    checks += 1
+    if actual != expected {
+        failures += 1
+        print("FAIL: " + desc + " (got: " + to_string(actual) + ", expected: " + to_string(expected) + ")")
+    }
+}
+
+function hello(map req) {
+    payload = map_new()
+    payload["message"] = "hello"
+    return web.json(payload)
+}
+
+function create_user(map req) {
+    data = web.request_json(req)
+    out = map_new()
+    out["id"] = web.request_param(req, "id")
+    out["name"] = data["name"]
+    out["kind"] = web.request_query_default(req, "kind", "standard")
+    out["agent"] = web.request_header(req, "X-Agent")
+    return web.json_status(201, out)
+}
+
+function echo_wild(map req) {
+    out = map_new()
+    out["path"] = web.request_param(req, "path")
+    return web.json(out)
+}
+
+function add_header(map req) {
+    map_set(req, "tag", "seen")
+    return web.next()
+}
+
+function require_token(map req) {
+    if web.request_header(req, "Authorization") != "Bearer secret" {
+        res = web.text_status(401, "unauthorized")
+        return web.with_header(res, "WWW-Authenticate", "Bearer")
+    }
+    return web.next()
+}
+
+function tagged(map req) {
+    out = map_new()
+    out["tag"] = req["tag"]
+    out["url"] = req["path"]
+    return web.json(out)
+}
+
+function redirect_handler(map req) {
+    return web.redirect("/new")
+}
+
+function main() {
+    app = web.app_new()
+    web.app_get(app, "/hello", hello)
+    web.app_post(app, "/users/:id", create_user)
+    web.app_get(app, "/files/*path", echo_wild)
+    web.app_get(app, "/old", redirect_handler)
+    web.app_get(app, "/tagged", tagged)
+    web.app_use(app, add_header)
+    web.app_use(app, require_token)
+
+    r = web.app_handle(app, "GET", "/hello", map_new(), "")
+    check_eq(r["status"], 401, "middleware short circuit")
+    check_eq(r["body"], "unauthorized", "middleware response body")
+    check_eq(web.response_header(r, "www-authenticate"), "Bearer", "middleware header")
+
+    auth = map_new()
+    auth["Authorization"] = "Bearer secret"
+    r = web.app_handle(app, "GET", "/hello", auth, "")
+    check_eq(r["status"], 200, "json route status")
+    check_eq(web.response_header(r, "content-type"), "application/json; charset=utf-8", "json content type")
+    check_eq(r["body"], "{\"message\":\"hello\"}", "json route body")
+
+    r = web.app_handle(app, "POST", "/users/a%20b", auth, "{\"name\":\"Ada\"}")
+    check_eq(r["status"], 201, "post route status")
+    check_eq(r["body"], "{\"agent\":\"\",\"id\":\"a b\",\"kind\":\"standard\",\"name\":\"Ada\"}", "post route body")
+
+    headers = map_new()
+    headers["Authorization"] = "Bearer secret"
+    headers["X-Agent"] = "raha-test"
+    r = web.app_handle(app, "POST", "/users/7?kind=admin", headers, "{\"name\":\"Grace\"}")
+    check_eq(r["status"], 201, "query and header route")
+    check_eq(r["body"], "{\"agent\":\"raha-test\",\"id\":\"7\",\"kind\":\"admin\",\"name\":\"Grace\"}", "query and header body")
+
+    r = web.app_handle(app, "GET", "/files/a/b/c.txt", auth, "")
+    check_eq(r["status"], 200, "wildcard status")
+    check_eq(r["body"], "{\"path\":\"a/b/c.txt\"}", "wildcard body")
+
+    r = web.app_handle(app, "GET", "/hello?x=1&y=two+words", auth, "")
+    check_eq(r["status"], 200, "query on get")
+    r = web.app_handle(app, "GET", "/tagged", auth, "")
+    check_eq(r["body"], "{\"tag\":\"seen\",\"url\":\"/tagged\"}", "middleware mutation")
+
+    r = web.app_handle(app, "DELETE", "/hello", auth, "")
+    check_eq(r["status"], 405, "method not allowed")
+    check_eq(web.response_header(r, "allow"), "GET", "allow header")
+
+    r = web.app_handle(app, "GET", "/missing", auth, "")
+    check_eq(r["status"], 404, "not found")
+
+    r = web.app_handle(app, "GET", "/old", auth, "")
+    check_eq(r["status"], 302, "redirect status")
+    check_eq(web.response_header(r, "location"), "/new", "redirect location")
+
+    // Static files and traversal protection.
+    web.app_static(app, "/static", "frameworks/web/tests/fixtures")
+    r = web.app_handle(app, "GET", "/static/hello.txt", auth, "")
+    check_eq(r["status"], 200, "static file status")
+    check_eq(r["body"], "hello from raha.web static files\n", "static file body")
+    check_eq(web.response_header(r, "content-type"), "text/plain; charset=utf-8", "static content type")
+
+    r = web.app_handle(app, "GET", "/static/../web.rh", auth, "")
+    check_eq(r["status"], 404, "static traversal blocked")
+    r = web.app_handle(app, "GET", "/static/%2e%2e/web.rh", auth, "")
+    check_eq(r["status"], 404, "encoded static traversal blocked")
+    r = web.app_handle(app, "GET", "/static/missing.txt", auth, "")
+    check_eq(r["status"], 404, "static missing file")
+
+    // Query and path decoding helpers.
+    check_eq(web.url_decode("a+b%20c%2Fd"), "a b c/d", "url decode ascii")
+    check_eq(web.url_decode("%C3%A9"), "\xC3\xA9", "url decode utf-8")
+
+    // Raw HTTP request parsing.
+    raw = "POST /x?q=1 HTTP/1.1\r\nHost: localhost\r\nContent-Length: 5\r\n\r\nhelloextra"
+    parsed = web.parse_http_request(raw, 1024)
+    check(parsed["ok"], "parse raw request")
+    check_eq(parsed["method"], "POST", "parsed method")
+    check_eq(parsed["body"], "hello", "parsed content-length body")
+    check_eq(parsed["headers"]["host"], "localhost", "parsed header")
+
+    bad = web.parse_http_request("GET / HTTP/1.1\r\nContent-Length: nope\r\n\r\n", 1024)
+    check(not bad["ok"], "reject bad content length")
+    check_eq(bad["status"], 400, "bad request status")
+    large = web.parse_http_request("POST / HTTP/1.1\r\nContent-Length: 9999\r\n\r\n", 10)
+    check(not large["ok"], "reject large body")
+    check_eq(large["status"], 413, "large body status")
+
+    serialized = web.serialize_response(web.text("ok"))
+    check(str_contains(serialized, "HTTP/1.1 200 OK\r\n"), "serialize status line")
+    check(str_contains(serialized, "content-length: 2\r\n"), "serialize content length")
+    check(str_ends_with(serialized, "\r\n\r\nok"), "serialize body")
+
+    if failures > 0 {
+        print(to_string(failures) + " of " + to_string(checks) + " checks failed")
+        sys_exit(1)
+    }
+    print("raha.web: " + to_string(checks) + " checks passed")
+}
+
+main()
+

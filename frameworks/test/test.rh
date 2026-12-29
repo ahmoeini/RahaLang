@@ -1,0 +1,168 @@
+// raha.test: a small TAP-style test harness for Raha programs and packages.
+//
+// Tests are ordinary named top-level functions registered with suite_add.
+// Assertions record failures and return booleans so execution continues.
+
+current_context = map_new()
+
+function suite_new(string name) {
+    suite = map_new()
+    map_set(suite, "name", name)
+    map_set(suite, "tests", map_new())
+    map_set(suite, "count", 0)
+    return suite
+}
+
+function suite_add(map suite, string name, func test_fn) {
+    id = to_string(suite["count"])
+    entry = map_new()
+    map_set(entry, "name", name)
+    map_set(entry, "fn", test_fn)
+    map_set(suite["tests"], id, entry)
+    map_set(suite, "count", suite["count"] + 1)
+    return suite
+}
+
+function reset_current(map suite) {
+    map_set(current_context, "suite", suite["name"])
+    map_set(current_context, "failed", 0)
+    map_set(current_context, "messages", map_new())
+}
+
+function report_failure(string message) {
+    count = current_context["failed"]
+    map_set(current_context["messages"], to_string(count), message)
+    map_set(current_context, "failed", count + 1)
+}
+
+function assert_true(condition, string message) {
+    if not condition {
+        report_failure(message + ": expected condition to be true")
+        return false
+    }
+    return true
+}
+
+function assert_false(condition, string message) {
+    if condition {
+        report_failure(message + ": expected condition to be false")
+        return false
+    }
+    return true
+}
+
+function assert_eq(actual, expected, string message) {
+    if actual != expected {
+        report_failure(message + ": expected <" + to_string(expected) + "> but got <" +
+                       to_string(actual) + ">")
+        return false
+    }
+    return true
+}
+
+function assert_ne(actual, unexpected, string message) {
+    if actual == unexpected {
+        report_failure(message + ": did not expect <" + to_string(unexpected) + ">")
+        return false
+    }
+    return true
+}
+
+function assert_contains(string text, string needle, string message) {
+    if not str_contains(text, needle) {
+        report_failure(message + ": expected <" + text + "> to contain <" + needle + ">")
+        return false
+    }
+    return true
+}
+
+function assert_not_contains(string text, string needle, string message) {
+    if str_contains(text, needle) {
+        report_failure(message + ": expected <" + text + "> not to contain <" + needle + ">")
+        return false
+    }
+    return true
+}
+
+function assert_lt(left, right, string message) {
+    if not (left < right) {
+        report_failure(message + ": expected " + to_string(left) + " < " + to_string(right))
+        return false
+    }
+    return true
+}
+
+function assert_gt(left, right, string message) {
+    if not (left > right) {
+        report_failure(message + ": expected " + to_string(left) + " > " + to_string(right))
+        return false
+    }
+    return true
+}
+
+// Runs every registered test, prints TAP lines, and returns a summary map:
+// {name, total, passed, failed_tests, failed_checks, ok}.
+function suite_run(map suite) {
+    name = suite["name"]
+    tests = suite["tests"]
+    count = suite["count"]
+    print("TAP version 13")
+    print("# suite: " + name)
+    passed = 0
+    failedTests = 0
+    failedChecks = 0
+    i = 0
+    while i < count {
+        entry = tests[to_string(i)]
+        testName = entry["name"]
+        fn = entry["fn"]
+        reset_current(suite)
+        fn()
+        testFailed = current_context["failed"]
+        if testFailed == 0 {
+            passed += 1
+            print("ok " + to_string(i + 1) + " - " + testName)
+        } else {
+            failedTests += 1
+            failedChecks += testFailed
+            print("not ok " + to_string(i + 1) + " - " + testName)
+            messages = current_context["messages"]
+            j = 0
+            while j < testFailed {
+                print("  # " + messages[to_string(j)])
+                j += 1
+            }
+        }
+        i += 1
+    }
+    print("1.." + to_string(count))
+    print("# passed " + to_string(passed) + ", failed " + to_string(failedTests) +
+          ", checks failed " + to_string(failedChecks))
+    summary = map_new()
+    map_set(summary, "name", name)
+    map_set(summary, "total", count)
+    map_set(summary, "passed", passed)
+    map_set(summary, "failed_tests", failedTests)
+    map_set(summary, "failed_checks", failedChecks)
+    map_set(summary, "ok", failedTests == 0)
+    return summary
+}
+
+function suite_ok(map summary) {
+    return summary["ok"]
+}
+
+function exit_code(map summary) {
+    if summary["ok"] { return 0 }
+    return 1
+}
+
+// Convenience for executable test runners. Requires sysAccess = true in the
+// main program because it calls sys_exit.
+function finish(map summary) {
+    code = exit_code(summary)
+    if code == 0 {
+        print("# " + summary["name"] + " passed")
+    }
+    sys_exit(code)
+}

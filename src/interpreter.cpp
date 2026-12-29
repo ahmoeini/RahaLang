@@ -227,7 +227,7 @@ Interpreter::Interpreter(std::ostream& out, InterpreterOptions options)
       cachedPreconditions_(options.preconditions), gcEnabled_(options.gcEnabled),
       gcWarnOnly_(options.gcWarnOnly), warnings_(options.warnings),
       dataCollector_(options.dataCollector), sysAccessCli_(options.sysAccess),
-      sysAccessEnabled_(options.sysAccess) {
+      sysAccessEnabled_(options.sysAccess), scriptArgs_(std::move(options.scriptArgs)) {
     outBuffer_.reserve(kOutputFlushThreshold + 1024);
     recovery_.setRecoverObserver([this](const std::string& reason) {
         if (dataCollector_ != nullptr) dataCollector_->noteRecovery(reason);
@@ -2331,6 +2331,13 @@ Interpreter::CallResult Interpreter::invokeSysBuiltin(
         }
         return CallResult{true, Value(result.value)};
     }
+    if (callee == "sys_args") {
+        ensureArgs(0);
+        std::vector<Value> args;
+        args.reserve(scriptArgs_.size());
+        for (const auto& arg : scriptArgs_) args.emplace_back(arg);
+        return CallResult{true, Value(std::make_shared<ArrayValue>(std::move(args)))};
+    }
     if (callee == "sys_time") {
         ensureArgs(0);
         platform::SysResult result = platform::sysTime();
@@ -3365,7 +3372,7 @@ Interpreter::CallResult Interpreter::invokeCall(CallExpr& expr,
     static const std::set<std::string> kSysBuiltins = {
         "sys_open", "sys_read", "sys_write", "sys_close", "sys_file_exists",
         "sys_file_size", "sys_exec", "sys_spawn", "sys_wait", "sys_time",
-        "sys_sleep", "sys_get_env", "sys_set_env", "sys_exit",
+        "sys_sleep", "sys_get_env", "sys_set_env", "sys_exit", "sys_args",
         "sys_create_window", "sys_show_window", "sys_destroy_window", "sys_poll_event",
         "sys_window_should_close", "sys_event_key", "sys_event_x", "sys_event_y",
         "sys_event_button", "sys_event_width", "sys_event_height", "sys_begin_frame",

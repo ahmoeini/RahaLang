@@ -1,0 +1,206 @@
+// Sequential HTTP/1.1 server over the standard net module.
+
+import net
+import "request.rh"
+import "http.rh"
+import "router.rh"
+
+function trim_space(string s) {
+    a = 0
+    n = len(s)
+    trimming = true
+    while trimming and a < n {
+        ch = str_substr(s, a, 1)
+        if ch == " " or ch == "\t" or ch == "\r" or ch == "\n" {
+            a += 1
+        } else {
+            trimming = false
+        }
+    }
+    b = n
+    trimming = true
+    while trimming and b > a {
+        ch = str_substr(s, b - 1, 1)
+        if ch == " " or ch == "\t" or ch == "\r" or ch == "\n" {
+            b = b - 1
+        } else {
+            trimming = false
+        }
+    }
+    return str_substr(s, a, b - a)
+}
+
+function parse_nonnegative_int(string text) {
+    if len(text) == 0 { return -1 }
+    value = 0
+    i = 0
+    while i < len(text) {
+        ch = str_substr(text, i, 1)
+        if not str_contains("0123456789", ch) { return -1 }
+        digit = to_int(ch)
+        value = value * 10 + digit
+        if value > 2147483647 { return -1 }
+        i += 1
+    }
+    return value
+}
+
+function error_request(int status, string message) {
+    result = map_new()
+    map_set(result, "ok", false)
+    map_set(result, "status", status)
+    map_set(result, "error", message)
+    return result
+}
+
+// Parses a request line plus CRLF-separated headers. The body is supplied
+// separately after Content-Length framing has been applied by the caller.
+function parse_request_head(string head, int maxBody) {
+    lines = str_split(head, "\r\n")
+    if len(lines) == 0 { return error_request(400, "bad request") }
+    requestLine = lines[0]
+    p1 = str_index_of(requestLine, " ")
+    if p1 <= 0 { return error_request(400, "bad request") }
+    method = str_substr(requestLine, 0, p1)
+    rest = str_substr(requestLine, p1 + 1, len(requestLine) - p1 - 1)
+    p2 = str_index_of(rest, " ")
+    if p2 <= 0 { return error_request(400, "bad request") }
+    target = str_substr(rest, 0, p2)
+    version = str_substr(rest, p2 + 1, len(rest) - p2 - 1)
+    if len(target) == 0 or not str_starts_with(version, "HTTP/") {
+        return error_request(400, "bad request")
+    }
+    headers = map_new()
+    i = 1
+    while i < len(lines) {
+        line = lines[i]
+        if len(line) > 0 {
+            colon = str_index_of(line, ":")
+            if colon <= 0 { return error_request(400, "bad request") }
+            name = str_lower(trim_space(str_substr(line, 0, colon)))
+            value = trim_space(str_substr(line, colon + 1, len(line) - colon - 1))
+            map_set(headers, name, value)
+        }
+        i += 1
+    }
+    contentLength = 0
+    if map_has(headers, "content-length") {
+        contentLength = parse_nonnegative_int(headers["content-length"])
+        if contentLength < 0 { return error_request(400, "invalid content-length") }
+        if contentLength > maxBody { return error_request(413, "payload too large") }
+    }
+    result = map_new()
+    map_set(result, "ok", true)
+    map_set(result, "method", method)
+    map_set(result, "target", target)
+    map_set(result, "version", version)
+    map_set(result, "headers", headers)
+    map_set(result, "content_length", contentLength)
+    return result
+}
+
+function error_response(int status, string message) {
+    res = text_status(status, message + "\n")
+    return res
+}
+
+function send_all(int conn, string data) {
+    offset = 0
+    while offset < len(data) {
+        chunk = str_substr(data, offset, len(data) - offset)
+        sent = tcp_send(conn, chunk, 5000)
+        if sent <= 0 { return false }
+        offset += sent
+    }
+    return true
+}
+
+function read_connection_request(int conn, int maxHeader, int maxBody) {
+    buffer = ""
+    headerEnd = -1
+    closed = false
+    while headerEnd < 0 and not closed {
+        chunk = tcp_recv(conn, 4096, 5000)
+        if len(chunk) == 0 {
+            closed = true
+        } else {
+            buffer += chunk
+            headerEnd = str_index_of(buffer, "\r\n\r\n")
+            if headerEnd < 0 and len(buffer) > maxHeader {
+                return error_request(413, "headers too large")
+            }
+        }
+    }
+    if headerEnd < 0 {
+        return error_request(400, "bad request")
+    }
+    head = str_substr(buffer, 0, headerEnd)
+    body = str_substr(buffer, headerEnd + 4, len(buffer) - headerEnd - 4)
+    parsed = parse_request_head(head, maxBody)
+    if not parsed["ok"] { return parsed }
+    needed = parsed["content_length"]
+    incomplete = false
+    while len(body) < needed and not incomplete {
+        chunk = tcp_recv(conn, 4096, 5000)
+        if len(chunk) == 0 {
+            incomplete = true
+        } else {
+            body += chunk
+            if len(body) > maxBody { return error_request(413, "payload too large") }
+        }
+    }
+    if len(body) < needed { return error_request(400, "incomplete body") }
+    map_set(parsed, "body", str_substr(body, 0, needed))
+    return parsed
+}
+
+function parse_http_request(string raw, int maxBody) {
+    headerEnd = str_index_of(raw, "\r\n\r\n")
+    if headerEnd < 0 { return error_request(400, "bad request") }
+    head = str_substr(raw, 0, headerEnd)
+    body = str_substr(raw, headerEnd + 4, len(raw) - headerEnd - 4)
+    parsed = parse_request_head(head, maxBody)
+    if not parsed["ok"] { return parsed }
+    needed = parsed["content_length"]
+    if len(body) < needed { return error_request(400, "incomplete body") }
+    map_set(parsed, "body", str_substr(body, 0, needed))
+    return parsed
+}
+
+function serve_connection(map app, int conn) {
+    parsed = read_connection_request(conn, 65536, 1048576)
+    res = map_new()
+    if parsed["ok"] {
+        res = app_handle(app, parsed["method"], parsed["target"], parsed["headers"], parsed["body"])
+    } else {
+        res = error_response(parsed["status"], parsed["error"])
+    }
+    send_all(conn, serialize_response(res))
+}
+
+// Serves the application until maxRequests requests have been handled. Pass 0
+// for maxRequests to run until the process is stopped.
+function app_serve_limit(map app, string host, int port, int maxRequests) {
+    listener = tcp_listen(host, port, 64)
+    if listener < 0 { return -1 }
+    handled = 0
+    running = true
+    while running {
+        if maxRequests > 0 and handled >= maxRequests {
+            running = false
+        } else {
+            conn = tcp_accept(listener, 250)
+            if conn >= 0 {
+                serve_connection(app, conn)
+                net_close(conn)
+                handled += 1
+            }
+        }
+    }
+    net_close(listener)
+    return handled
+}
+
+function app_serve(map app, string host, int port) {
+    return app_serve_limit(app, host, port, 0)
+}

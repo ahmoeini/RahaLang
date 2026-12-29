@@ -30,6 +30,7 @@ struct InterpreterOptions {
     bool gcWarnOnly = false;
     bool sysAccess = false;
     DataCollector* dataCollector = nullptr;
+    std::vector<std::string> scriptArgs;
 };
 
 class Interpreter {
@@ -176,6 +177,7 @@ private:
     DataCollector* dataCollector_ = nullptr;
     bool sysAccessCli_ = false;
     bool sysAccessEnabled_ = false;
+    std::vector<std::string> scriptArgs_;
     bool inTrustedStdlib_ = false;
     int exitCode_ = 0;
     int callDepth_ = 0;

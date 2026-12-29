@@ -1,0 +1,37 @@
+// Run from the repository root:
+//   .\build\raha.exe frameworks\web\example\app.rh
+// Then visit http://127.0.0.1:8080/ or /api/hello?name=Raha
+
+sysAccess = true
+import "../web.rh" as web
+
+function index(map req) {
+    return web.html("<h1>raha.web example</h1><p>Try /api/hello?name=Raha</p>")
+}
+
+function api_hello(map req) {
+    payload = map_new()
+    map_set(payload, "message", "hello " + web.request_query_default(req, "name", "world"))
+    map_set(payload, "method", web.request_method(req))
+    return web.json(payload)
+}
+
+function echo_user(map req) {
+    payload = map_new()
+    map_set(payload, "id", web.request_param(req, "id"))
+    map_set(payload, "body", web.request_body(req))
+    return web.json_status(201, payload)
+}
+
+function main() {
+    app = web.app_new()
+    web.app_get(app, "/", index)
+    web.app_get(app, "/api/hello", api_hello)
+    web.app_post(app, "/users/:id", echo_user)
+    web.app_static(app, "/static", "frameworks/web/example/static")
+
+    print("raha.web example listening on http://127.0.0.1:8080")
+    web.app_serve(app, "127.0.0.1", 8080)
+}
+
+main()

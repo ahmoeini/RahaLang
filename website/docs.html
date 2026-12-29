@@ -175,6 +175,24 @@ net_close(listener)</code></pre>
 
 
 
+  <section>
+    <h2>Raha Frameworks</h2>
+    <p>
+      Five frameworks live as regular Raha packages under <code>frameworks/</code>, each
+      with a <code>raha.risk</code> without risk metadata, source code, a README, tests,
+      and its own example:
+    </p>
+    <ul>
+      <li><code>raha.web</code>: HTTP/1.1 server, parameter and wildcard routing, middleware, JSON/text/HTML/redirect responses, and safe static files.</li>
+      <li><code>raha.test</code>: TAP suites with named test functions, continuing assertions, and summary output.</li>
+      <li><code>raha.cli</code>: commands and subcommands, groups, an option parser, help/version, and program arguments after <code>--</code> via <code>command_args()</code>.</li>
+      <li><code>raha.template</code>: escaped and raw variable interpolation, conditionals, and nested loops over arrays.</li>
+      <li><code>raha.gui</code>: a stateful wrapper over the standard GUI with event/draw callbacks, headless tests, and color helpers.</li>
+    </ul>
+    <pre><code>build/raha frameworks/web/tests/run_tests.rh --no-cache
+build/raha frameworks/cli/example/demo.rh -- greet Raha --loud
+ctest --test-dir build --output-on-failure</code></pre>
+  </section>
 
   <section>
     <h2>Security, Cache, and Risk Data</h2>

@@ -1,0 +1,6 @@
+# Package manifest for the raha.cli framework.
+# Optional package risk metadata is intentionally omitted; the package is inert
+# unless a model is explicitly trained and trusted by the user.
+[package]
+name = raha.cli
+version = 0.1.0

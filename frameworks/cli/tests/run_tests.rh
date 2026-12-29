@@ -1,0 +1,80 @@
+sysAccess = true
+import "../cli.rh" as cli
+
+last = ""
+
+function greet(map ctx) {
+    name = cli.cli_arg(ctx, 0)
+    loud = cli.cli_has_option(ctx, "loud")
+    prefix = cli.cli_option_default(ctx, "prefix", "Hello")
+    last = prefix + ", " + name
+    if loud { last = str_upper(last) }
+    if cli.cli_has_option(ctx, "fail") { return 1 }
+    print(last)
+    return 0
+}
+
+function serve(map ctx) {
+    host = cli.cli_option_default(ctx, "host", "127.0.0.1")
+    port = cli.cli_option_default(ctx, "port", "8080")
+    print("serve " + host + ":" + port)
+    return 0
+}
+
+function migrate(map ctx) {
+    print("migrate " + cli.cli_arg(ctx, 0))
+    return 0
+}
+
+function fail_command(map ctx) {
+    return 1
+}
+
+function main() {
+    app = cli.cli_new("demo", "1.2.3", "Demo CLI")
+    cli.cli_command(app, "greet", "Greet someone", greet)
+    cli.cli_group(app, "db", "Database tools")
+    cli.cli_subcommand(app, "db", "migrate", "Run migrations", migrate)
+    cli.cli_command(app, "fail", "Fail with status", fail_command)
+
+    // Direct dispatch.
+    code = cli.cli_run(app, ["greet", "Ada", "--loud", "--prefix=Hi"])
+    if code != 0 { print("greet failed"); sys_exit(1) }
+    if last != "HI, ADA" { print("greet output wrong: " + last); sys_exit(1) }
+
+    code = cli.cli_run(app, ["greet", "--", "--literal", "Bob"])
+    if code != 0 { print("literal arg failed"); sys_exit(1) }
+    if last != "Hello, --literal" { print("literal arg wrong: " + last); sys_exit(1) }
+
+    code = cli.cli_run(app, ["greet", "Ada", "--fail"])
+    if code != 1 { print("handler status not propagated"); sys_exit(1) }
+
+    code = cli.cli_run(app, ["db", "migrate", "up"])
+    if code != 0 { print("subcommand failed"); sys_exit(1) }
+
+    code = cli.cli_run(app, ["db"])
+    if code != 2 { print("missing subcommand status wrong"); sys_exit(1) }
+
+    code = cli.cli_run(app, ["db", "nope"])
+    if code != 2 { print("unknown subcommand status wrong"); sys_exit(1) }
+
+    code = cli.cli_run(app, ["missing"])
+    if code != 2 { print("unknown command status wrong"); sys_exit(1) }
+
+    code = cli.cli_run(app, ["fail"])
+    if code != 1 { print("fail command status wrong"); sys_exit(1) }
+
+    code = cli.cli_run(app, ["--help"])
+    if code != 0 { print("help status wrong"); sys_exit(1) }
+    code = cli.cli_run(app, ["--version"])
+    if code != 0 { print("version status wrong"); sys_exit(1) }
+    code = cli.cli_run(app, ["greet", "--help"])
+    if code != 0 { print("command help status wrong"); sys_exit(1) }
+    code = cli.cli_run(app, [])
+    if code != 0 { print("empty args help status wrong"); sys_exit(1) }
+
+    if len(command_args()) != 0 { print("unexpected process args in unit test"); sys_exit(1) }
+    print("# raha.cli checks passed")
+}
+
+main()

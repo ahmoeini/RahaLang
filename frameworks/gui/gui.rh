@@ -1,0 +1,210 @@
+// raha.gui: a small stateful wrapper over the standard GUI primitives.
+//
+// Main programs that open windows should grant OS access:
+//     sysAccess = true
+//     import "frameworks/gui/gui.rh" as gui
+//
+// Dispatch and state helpers (gui_dispatch, gui_set_viewport, etc.) work
+// without opening a real window, which keeps application logic testable.
+
+function gui_rgb(int r, int g, int b) {
+    return r * 65536 + g * 256 + b
+}
+
+function hex_digit(string ch) {
+    if ch == "0" { return 0 }
+    if ch == "1" { return 1 }
+    if ch == "2" { return 2 }
+    if ch == "3" { return 3 }
+    if ch == "4" { return 4 }
+    if ch == "5" { return 5 }
+    if ch == "6" { return 6 }
+    if ch == "7" { return 7 }
+    if ch == "8" { return 8 }
+    if ch == "9" { return 9 }
+    if ch == "a" or ch == "A" { return 10 }
+    if ch == "b" or ch == "B" { return 11 }
+    if ch == "c" or ch == "C" { return 12 }
+    if ch == "d" or ch == "D" { return 13 }
+    if ch == "e" or ch == "E" { return 14 }
+    if ch == "f" or ch == "F" { return 15 }
+    return -1
+}
+
+// Parses #RRGGBB or RRGGBB into a packed color. Returns -1 on invalid input.
+function gui_hex_color(string text) {
+    raw = str_trim(text)
+    if str_starts_with(raw, "#") {
+        raw = str_substr(raw, 1, len(raw) - 1)
+    }
+    if len(raw) != 6 { return -1 }
+    value = 0
+    i = 0
+    while i < 6 {
+        d = hex_digit(str_substr(raw, i, 1))
+        if d < 0 { return -1 }
+        value = value * 16 + d
+        i += 1
+    }
+    return value
+}
+
+function gui_new(string title, int width, int height) {
+    app = map_new()
+    map_set(app, "title", title)
+    map_set(app, "width", width)
+    map_set(app, "height", height)
+    map_set(app, "window", -1)
+    map_set(app, "running", true)
+    map_set(app, "event", 0)
+    map_set(app, "key", 0)
+    map_set(app, "mouse_x", 0)
+    map_set(app, "mouse_y", 0)
+    map_set(app, "button", 0)
+    map_set(app, "clear_color", gui_rgb(32, 36, 44))
+    map_set(app, "callbacks", map_new())
+    map_set(app, "draw", map_new())
+    return app
+}
+
+function gui_window(map app) {
+    return app["window"]
+}
+
+function gui_is_open(map app) {
+    return app["window"] >= 0
+}
+
+function gui_open(map app) {
+    existing = app["window"]
+    if existing >= 0 { return existing }
+    width = app["width"]
+    height = app["height"]
+    if width < 1 or width > 10000 or height < 1 or height > 10000 {
+        return -1
+    }
+    win = create_window(app["title"], width, height)
+    if win < 0 { return -1 }
+    map_set(app, "window", win)
+    map_set(app, "running", true)
+    show_window(win)
+    return win
+}
+
+function gui_close(map app) {
+    win = app["window"]
+    if win >= 0 {
+        destroy_window(win)
+        map_set(app, "window", -1)
+    }
+    return true
+}
+
+// Registers a callback for an event code such as event_key_down() or
+// event_mouse_down(). The handler receives the app map.
+function gui_on(map app, int event, func handler) {
+    map_set(app["callbacks"], to_string(event), handler)
+    return app
+}
+
+// Registers the draw callback invoked once per frame by gui_run.
+function gui_on_draw(map app, func handler) {
+    map_set(app["draw"], "fn", handler)
+    return app
+}
+
+function gui_set_clear_color(map app, int color) {
+    map_set(app, "clear_color", color)
+    return app
+}
+
+function gui_set_title(map app, string title) {
+    map_set(app, "title", title)
+    return app
+}
+
+function gui_style(map app, int color, string title) {
+    map_set(app, "clear_color", color)
+    map_set(app, "title", title)
+    return app
+}
+
+function gui_set_viewport(map app, int width, int height) {
+    map_set(app, "width", width)
+    map_set(app, "height", height)
+    return app
+}
+
+// Updates event state and invokes a registered callback. Returns true when a
+// callback ran. This function performs no OS calls.
+function gui_dispatch(map app, int event, int key, int x, int y, int button) {
+    map_set(app, "event", event)
+    map_set(app, "key", key)
+    map_set(app, "mouse_x", x)
+    map_set(app, "mouse_y", y)
+    map_set(app, "button", button)
+    if event == event_quit() {
+        map_set(app, "running", false)
+    } else if event == event_resize() {
+        if x > 0 { map_set(app, "width", x) }
+        if y > 0 { map_set(app, "height", y) }
+    }
+    callbacks = app["callbacks"]
+    id = to_string(event)
+    if map_has(callbacks, id) {
+        handler = callbacks[id]
+        handler(app)
+        return true
+    }
+    return false
+}
+
+function gui_stop(map app) {
+    map_set(app, "running", false)
+    return app
+}
+
+// Draws one frame using the registered draw callback. Requires an open window.
+function gui_draw_frame(map app) {
+    win = app["window"]
+    if win < 0 { return false }
+    begin_frame(win)
+    clear(win, app["clear_color"])
+    draw = app["draw"]
+    if map_len(draw) > 0 {
+        handler = draw["fn"]
+        handler(app)
+    }
+    end_frame(win)
+    return true
+}
+
+function gui_step(map app, int timeoutMs) {
+    win = app["window"]
+    if win < 0 { return map_new() }
+    ev = poll_event(win, timeoutMs)
+    handled = gui_dispatch(app, ev, event_key(win), event_x(win), event_y(win),
+                           event_button(win))
+    info = map_new()
+    map_set(info, "event", ev)
+    map_set(info, "handled", handled)
+    map_set(info, "close_requested", window_should_close(win))
+    return info
+}
+
+// Runs the main loop until the window is closed, quit is requested, or the
+// app is stopped with gui_stop. Returns the number of frames drawn.
+function gui_run(map app) {
+    win = gui_open(app)
+    if win < 0 { return -1 }
+    frames = 0
+    while app["running"] and not window_should_close(win) {
+        info = gui_step(app, 16)
+        if app["running"] and not window_should_close(win) {
+            gui_draw_frame(app)
+            frames += 1
+        }
+    }
+    gui_close(app)
+    return frames
+}

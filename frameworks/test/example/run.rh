@@ -1,0 +1,25 @@
+sysAccess = true
+import "../test.rh" as t
+
+function add(a, b) {
+    return a + b
+}
+
+function test_add() {
+    t.assert_eq(add(2, 3), 5, "adds numbers")
+}
+
+function test_more() {
+    t.assert_true(add(0, 0) == 0, "zero identity")
+    t.assert_contains("raha", "ah", "string contains")
+}
+
+function main() {
+    suite = t.suite_new("example")
+    t.suite_add(suite, "addition", test_add)
+    t.suite_add(suite, "extra assertions", test_more)
+    summary = t.suite_run(suite)
+    t.finish(summary)
+}
+
+main()

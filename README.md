@@ -162,6 +162,54 @@ Global conversion and JSON helpers are available alongside the standard library:
 
 String helpers are `str_split(text, separator)`, `str_join(array, separator)`, `str_trim`, `str_lower`, `str_upper`, `str_contains`, `str_starts_with`, `str_ends_with`, `str_index_of`, `str_replace(text, search, replacement)`, and `str_substr(text, start, length)`. String helpers and conversion helpers are ordinary built-ins that yield to user-defined functions with the same name.
 
+### Frameworks
+
+Five ordinary Raha framework packages live under `frameworks/<name>/`. Each has a
+`raha.risk` manifest (`[package]` `name`/`version`), Raha sources, a README, tests,
+and an example. Optional risk metadata is intentionally omitted from all five, so
+they are inert packages and are never auto-trained or auto-trusted.
+
+- `raha.web` (`frameworks/web/`): HTTP/1.1 server and network-free handler dispatch,
+  routing with `:param` and `*wildcard` patterns, middleware, JSON/text/HTML/redirect
+  response helpers, request query/header/body/JSON accessors, and traversal-safe
+  static file serving. Import `frameworks/web/web.rh` as `web`.
+- `raha.test` (`frameworks/test/`): TAP-style suites with named top-level test
+  functions, assertion helpers that record failures and continue, summary maps, and
+  `finish(summary)` for CLI exit codes. Import `frameworks/test/test.rh` as `t`.
+- `raha.cli` (`frameworks/cli/`): command and subcommand groups, option parsing
+  (`--name`, `--name=value`, `-n`, `--` terminator), generated help/version output,
+  and array-based dispatch for tests. Import `frameworks/cli/cli.rh` as `cli`.
+- `raha.template` (`frameworks/template/`): escaped `{{var}}` and raw `{{{var}}}`
+  interpolation with dot paths, `{% if %}`/`{% else %}`/`{% endif %}` conditionals
+  with `not`/`==`/`!=`, and nested `{% for item in items %}` array loops. Import
+  `frameworks/template/template.rh` as `tpl`.
+- `raha.gui` (`frameworks/gui/`): stateful application map over the standard GUI
+  primitives, event and draw callbacks, headless dispatch testing, color helpers
+  (`gui_rgb`, `gui_hex_color`), and a main loop. Import `frameworks/gui/gui.rh` as
+  `gui`.
+
+Main programs that call network, file, process, GUI, or `sys_exit` functionality
+declare `sysAccess = true`; imported framework files never declare `sysAccess` or
+`accessibleMemory`. Program-specific arguments are passed after `--` and read with
+`command_args()` (or `sys_args()`):
+
+```
+raha app.rh -- greet Raha --loud
+```
+
+Run each framework's tests directly or through CTest:
+
+```
+build/raha frameworks/web/tests/run_tests.rh --no-cache
+cmake --build build --config Debug
+ctest --test-dir build --output-on-failure
+```
+
+CTest registers `raha_framework_web`, `raha_framework_test`, `raha_framework_cli`,
+`raha_framework_template`, and `raha_framework_gui`, plus C++ tests for a real
+localhost HTTP server (`framework_web_real_http_server`) and `--` argument forwarding
+(`framework_cli_separator_arguments`).
+
 ### Comments
 
 Both line comments and block comments are supported by the lexer.

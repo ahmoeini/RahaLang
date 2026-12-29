@@ -1,0 +1,25 @@
+// Run from the repository root:
+//   .\build\raha.exe frameworks\gui\example\demo.rh
+
+sysAccess = true
+import "../gui.rh" as gui
+
+function on_key(map app) {
+    if app["key"] == 27 { gui.gui_stop(app) }
+}
+
+function draw(map app) {
+    win = gui.gui_window(app)
+    fill_rect(win, 40, 40, 240, 80, gui.gui_rgb(255, 136, 0))
+    draw_text(win, 56, 64, "Hello from raha.gui", 20, 16777215)
+}
+
+function main() {
+    app = gui.gui_new("raha.gui example", 640, 360)
+    gui.gui_set_clear_color(app, gui.gui_hex_color("#20242C"))
+    gui.gui_on(app, event_key_down(), on_key)
+    gui.gui_on_draw(app, draw)
+    gui.gui_run(app)
+}
+
+main()

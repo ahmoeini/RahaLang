@@ -1036,7 +1036,7 @@ bool riskKindForBuiltinCallee(const std::string& callee, RiskPointKind& kind) {
         kind = RiskPointKind::Time;
         return true;
     }
-    if (callee == "sys_get_env" || callee == "sys_set_env") {
+    if (callee == "sys_get_env" || callee == "sys_set_env" || callee == "sys_args") {
         kind = RiskPointKind::Environment;
         return true;
     }

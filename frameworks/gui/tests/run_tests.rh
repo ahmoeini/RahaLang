@@ -1,0 +1,115 @@
+sysAccess = true
+import "../gui.rh" as gui
+
+failures = 0
+checks = 0
+dispatch_count = 0
+last_key = 0
+
+function check(condition, string desc) {
+    checks += 1
+    if not condition {
+        failures += 1
+        print("FAIL: " + desc)
+    }
+}
+
+function check_eq(actual, expected, string desc) {
+    checks += 1
+    if actual != expected {
+        failures += 1
+        print("FAIL: " + desc + " (got: <" + to_string(actual) + ">, expected: <" +
+              to_string(expected) + ">)")
+    }
+}
+
+function on_key(map app) {
+    dispatch_count += 1
+    last_key = app["key"]
+}
+
+function on_quit(map app) {
+    map_set(app, "quit_seen", true)
+}
+
+function draw_scene(map app) {
+    w = app["width"]
+    h = app["height"]
+    fill_rect(app["window"], 0, 0, w, 10, gui.gui_rgb(255, 0, 0))
+    draw_text(app["window"], 4, 4, app["title"], 12, 16777215)
+}
+
+function main() {
+    check_eq(gui.gui_rgb(255, 136, 0), 16746496, "rgb packing")
+    check_eq(gui.gui_rgb(0, 0, 0), 0, "rgb black")
+    check_eq(gui.gui_hex_color("#20242C"), 2106412, "hex color")
+    check_eq(gui.gui_hex_color("ff8800"), 16746496, "hex color without hash")
+    check_eq(gui.gui_hex_color("#xyz"), -1, "invalid hex color")
+
+    app = gui.gui_new("Counter", 320, 200)
+    check_eq(app["title"], "Counter", "initial title")
+    check_eq(app["width"], 320, "initial width")
+    check_eq(app["height"], 200, "initial height")
+    check_eq(app["window"], -1, "window starts closed")
+    check(not gui.gui_is_open(app), "app reports closed")
+
+    gui.gui_on(app, event_key_down(), on_key)
+    gui.gui_on(app, event_quit(), on_quit)
+    gui.gui_set_clear_color(app, 1052688)
+    gui.gui_set_title(app, "Renamed")
+    gui.gui_set_viewport(app, 640, 480)
+    check_eq(app["title"], "Renamed", "title updated")
+    check_eq(app["clear_color"], 1052688, "clear color updated")
+    check_eq(app["width"], 640, "viewport width updated")
+    check_eq(app["height"], 480, "viewport height updated")
+
+    // Network/OS-free dispatch.
+    handled = gui.gui_dispatch(app, event_key_down(), 65, 10, 20, 0)
+    check(handled, "key callback handled")
+    check_eq(dispatch_count, 1, "callback invoked once")
+    check_eq(last_key, 65, "callback sees key")
+    check_eq(app["mouse_x"], 10, "event mouse x stored")
+    check_eq(app["mouse_y"], 20, "event mouse y stored")
+
+    handled = gui.gui_dispatch(app, event_mouse_move(), 0, 11, 22, 0)
+    check(not handled, "unregistered event not handled")
+    check_eq(app["mouse_x"], 11, "mouse move updates x")
+    check_eq(app["mouse_y"], 22, "mouse move updates y")
+
+    handled = gui.gui_dispatch(app, event_resize(), 0, 800, 600, 0)
+    check(not handled, "resize without callback")
+    check_eq(app["width"], 800, "resize updates width")
+    check_eq(app["height"], 600, "resize updates height")
+
+    check(app["running"], "app running before quit")
+    handled = gui.gui_dispatch(app, event_quit(), 0, 0, 0, 0)
+    check(handled, "quit callback handled")
+    check(not app["running"], "quit stops app")
+    check(app["quit_seen"], "quit callback invoked")
+
+    // Drawing without an open window is a no-op rather than an OS call.
+    drawing = gui.gui_new("Draw", 100, 50)
+    gui.gui_on_draw(drawing, draw_scene)
+    check(not gui.gui_draw_frame(drawing), "draw frame without window")
+    step = gui.gui_step(drawing, 0)
+    check_eq(map_len(step), 0, "step without window")
+
+    // Unsupported/invalid window dimensions fail cleanly through gui_open.
+    bad = gui.gui_new("Bad", 0, 100)
+    check_eq(gui.gui_open(bad), -1, "invalid window stays closed")
+    check_eq(gui.gui_run(bad), -1, "run invalid window returns -1")
+
+    // gui_close on a closed app is safe.
+    check(gui.gui_close(app), "close closed app")
+    check_eq(gui.gui_window(app), -1, "window remains -1")
+    gui.gui_stop(drawing)
+    check(not drawing["running"], "gui_stop stops app")
+
+    if failures > 0 {
+        print(to_string(failures) + " of " + to_string(checks) + " checks failed")
+        sys_exit(1)
+    }
+    print("raha.gui: " + to_string(checks) + " checks passed")
+}
+
+main()

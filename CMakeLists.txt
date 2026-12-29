@@ -120,11 +120,13 @@ add_executable(raha_tests
     tests/test_stage15.cpp
     tests/test_stage16.cpp
     tests/test_prerequisites.cpp
+    tests/test_frameworks.cpp
 )
 target_link_libraries(raha_tests PRIVATE raha_core)
 target_include_directories(raha_tests PRIVATE tests)
 target_compile_definitions(raha_tests PRIVATE
     RAHA_EXAMPLES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples"
+    RAHA_FRAMEWORKS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/frameworks"
     RAHA_SERVER_PATH="${CMAKE_CURRENT_SOURCE_DIR}/packagemanager-server/server.rh"
     RAHA_BIN_PATH="$<TARGET_FILE:raha>")
 if(MSVC)
@@ -158,6 +160,26 @@ add_test(NAME raha_platform_separation
     COMMAND ${CMAKE_COMMAND}
         -DSRC_DIR=${CMAKE_CURRENT_SOURCE_DIR}/src
         -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_platform_separation.cmake
+)
+add_test(NAME raha_framework_web
+    COMMAND $<TARGET_FILE:raha> ${CMAKE_CURRENT_SOURCE_DIR}/frameworks/web/tests/run_tests.rh --no-cache
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+)
+add_test(NAME raha_framework_test
+    COMMAND $<TARGET_FILE:raha> ${CMAKE_CURRENT_SOURCE_DIR}/frameworks/test/tests/run_tests.rh --no-cache
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+)
+add_test(NAME raha_framework_cli
+    COMMAND $<TARGET_FILE:raha> ${CMAKE_CURRENT_SOURCE_DIR}/frameworks/cli/tests/run_tests.rh --no-cache
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+)
+add_test(NAME raha_framework_template
+    COMMAND $<TARGET_FILE:raha> ${CMAKE_CURRENT_SOURCE_DIR}/frameworks/template/tests/run_tests.rh --no-cache
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+)
+add_test(NAME raha_framework_gui
+    COMMAND $<TARGET_FILE:raha> ${CMAKE_CURRENT_SOURCE_DIR}/frameworks/gui/tests/run_tests.rh --no-cache
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
 )
 add_custom_target(raha_website ALL
     COMMAND ${CMAKE_COMMAND}

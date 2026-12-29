@@ -1,0 +1,58 @@
+// Safe static-file serving rooted at an application directory.
+
+import "request.rh"
+import "http.rh"
+
+function content_type(string path) {
+    parts = str_split(path, ".")
+    if len(parts) < 2 { return "application/octet-stream" }
+    ext = str_lower(parts[len(parts) - 1])
+    if ext == "html" or ext == "htm" { return "text/html; charset=utf-8" }
+    if ext == "css" { return "text/css; charset=utf-8" }
+    if ext == "js" { return "text/javascript; charset=utf-8" }
+    if ext == "json" { return "application/json; charset=utf-8" }
+    if ext == "txt" { return "text/plain; charset=utf-8" }
+    if ext == "md" { return "text/markdown; charset=utf-8" }
+    if ext == "csv" { return "text/csv; charset=utf-8" }
+    if ext == "xml" { return "application/xml; charset=utf-8" }
+    if ext == "svg" { return "image/svg+xml" }
+    if ext == "png" { return "image/png" }
+    if ext == "jpg" or ext == "jpeg" { return "image/jpeg" }
+    if ext == "gif" { return "image/gif" }
+    if ext == "webp" { return "image/webp" }
+    if ext == "ico" { return "image/x-icon" }
+    if ext == "wasm" { return "application/wasm" }
+    if ext == "pdf" { return "application/pdf" }
+    if ext == "woff" { return "font/woff" }
+    if ext == "woff2" { return "font/woff2" }
+    return "application/octet-stream"
+}
+
+function safe_static_relative(string raw) {
+    rel = url_decode(raw)
+    // Strip leading slashes. Absolute paths and drive-qualified names are never
+    // allowed to escape the configured root.
+    while str_starts_with(rel, "/") {
+        rel = str_substr(rel, 1, len(rel) - 1)
+    }
+    if len(rel) == 0 { return "index.html" }
+    if str_contains(rel, "..") { return "" }
+    if str_contains(rel, "\\") { return "" }
+    if str_contains(rel, ":") { return "" }
+    if str_contains(rel, "\0") { return "" }
+    return rel
+}
+
+function serve_static_file(string directory, string raw_relative) {
+    rel = safe_static_relative(raw_relative)
+    if len(rel) == 0 { return map_new() }
+    dir = directory
+    while str_ends_with(dir, "/") and len(dir) > 1 {
+        dir = str_substr(dir, 0, len(dir) - 1)
+    }
+    full = dir + "/" + rel
+    if not file_exists(full) { return map_new() }
+    data = read_file(full)
+    res = response(200, data)
+    return with_header(res, "Content-Type", content_type(rel))
+}

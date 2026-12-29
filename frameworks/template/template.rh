@@ -1,0 +1,286 @@
+// raha.template: a small template engine with escaped variables, raw
+// variables, conditionals, and array loops.
+//
+// Syntax:
+//   {{name}}              HTML-escaped value (dot paths allowed: user.name)
+//   {{{name}}}            raw value
+//   {% if flag %}...{% else %}...{% endif %}
+//   {% if not flag %}...{% endif %}
+//   {% if kind == "admin" %}...{% endif %}
+//   {% for item in items %}...{% endfor %}
+
+function template_escape(string text) {
+    out = str_replace(text, "&", "&amp;")
+    out = str_replace(out, "<", "&lt;")
+    out = str_replace(out, ">", "&gt;")
+    out = str_replace(out, "\"", "&quot;")
+    out = str_replace(out, "'", "&#39;")
+    return out
+}
+
+function append_token(map tm, string kind, string value) {
+    count = tm["count"]
+    tok = map_new()
+    map_set(tok, "kind", kind)
+    map_set(tok, "value", value)
+    map_set(tm["tokens"], to_string(count), tok)
+    map_set(tm, "count", count + 1)
+}
+
+function next_open(string source, int pos, string marker) {
+    if pos >= len(source) { return -1 }
+    rest = str_substr(source, pos, len(source) - pos)
+    found = str_index_of(rest, marker)
+    if found < 0 { return -1 }
+    return pos + found
+}
+
+function tokenize_template(string source) {
+    tm = map_new()
+    map_set(tm, "tokens", map_new())
+    map_set(tm, "count", 0)
+    pos = 0
+    n = len(source)
+    done = false
+    while pos < n and not done {
+        openVar = next_open(source, pos, "{{")
+        openTag = next_open(source, pos, "{%")
+        if openVar < 0 and openTag < 0 {
+            append_token(tm, "text", str_substr(source, pos, n - pos))
+            pos = n
+        } else if openVar >= 0 and (openTag < 0 or openVar <= openTag) {
+            if openVar > pos {
+                append_token(tm, "text", str_substr(source, pos, openVar - pos))
+            }
+            rest = str_substr(source, openVar, n - openVar)
+            if str_starts_with(rest, "{{{") {
+                close = str_index_of(rest, "}}}")
+                if close < 0 {
+                    append_token(tm, "text", rest)
+                    pos = n
+                } else {
+                    inner = str_trim(str_substr(rest, 3, close - 3))
+                    append_token(tm, "raw", inner)
+                    pos = openVar + close + 3
+                }
+            } else {
+                close = str_index_of(rest, "}}")
+                if close < 0 {
+                    append_token(tm, "text", rest)
+                    pos = n
+                } else {
+                    inner = str_trim(str_substr(rest, 2, close - 2))
+                    append_token(tm, "var", inner)
+                    pos = openVar + close + 2
+                }
+            }
+        } else {
+            if openTag > pos {
+                append_token(tm, "text", str_substr(source, pos, openTag - pos))
+            }
+            rest = str_substr(source, openTag, n - openTag)
+            close = str_index_of(rest, "%}")
+            if close < 0 {
+                append_token(tm, "text", rest)
+                pos = n
+            } else {
+                inner = str_trim(str_substr(rest, 2, close - 2))
+                append_token(tm, "tag", inner)
+                pos = openTag + close + 2
+            }
+        }
+    }
+    return tm
+}
+
+function resolve_path(map scope, string rawPath) {
+    path = str_trim(rawPath)
+    parts = str_split(path, ".")
+    if len(parts) == 0 { return "" }
+    cur = scope
+    i = 0
+    while i < len(parts) {
+        key = str_trim(parts[i])
+        if map_has(cur, key) {
+            cur = cur[key]
+        } else {
+            return ""
+        }
+        i += 1
+    }
+    return cur
+}
+
+function resolve_operand(map scope, string operand) {
+    text = str_trim(operand)
+    n = len(text)
+    if n >= 2 and str_starts_with(text, "\"") and str_ends_with(text, "\"") {
+        return str_substr(text, 1, n - 2)
+    }
+    return resolve_path(scope, text)
+}
+
+function condition_truthy(map scope, string rawExpr) {
+    expr = str_trim(rawExpr)
+    if str_starts_with(expr, "not ") {
+        inner = str_substr(expr, 4, len(expr) - 4)
+        return not condition_truthy(scope, inner)
+    }
+    eqPos = str_index_of(expr, " == ")
+    if eqPos >= 0 {
+        left = resolve_operand(scope, str_substr(expr, 0, eqPos))
+        rest = str_substr(expr, eqPos + 4, len(expr) - eqPos - 4)
+        right = resolve_operand(scope, rest)
+        return to_string(left) == to_string(right)
+    }
+    nePos = str_index_of(expr, " != ")
+    if nePos >= 0 {
+        left = resolve_operand(scope, str_substr(expr, 0, nePos))
+        rest = str_substr(expr, nePos + 4, len(expr) - nePos - 4)
+        right = resolve_operand(scope, rest)
+        return to_string(left) != to_string(right)
+    }
+    text = str_lower(str_trim(to_string(resolve_path(scope, expr))))
+    if len(text) == 0 or text == "false" or text == "no" or text == "0" or text == "0.0" {
+        return false
+    }
+    return true
+}
+
+function copy_scope(map scope) {
+    child = map_new()
+    keys = map_keys(scope)
+    i = 0
+    while i < len(keys) {
+        key = keys[i]
+        map_set(child, key, scope[key])
+        i += 1
+    }
+    return child
+}
+
+function scan_if_bounds(map tm, int from, int end) {
+    tokens = tm["tokens"]
+    depth = 0
+    elseIndex = -1
+    i = from
+    found = false
+    endIndex = end
+    while i < end and not found {
+        tok = tokens[to_string(i)]
+        if tok["kind"] == "tag" {
+            tag = tok["value"]
+            if str_starts_with(tag, "if ") {
+                depth += 1
+            } else if tag == "endif" {
+                if depth == 0 {
+                    endIndex = i
+                    found = true
+                } else {
+                    depth = depth - 1
+                }
+            } else if tag == "else" and depth == 0 and elseIndex < 0 {
+                elseIndex = i
+            }
+        }
+        i += 1
+    }
+    result = map_new()
+    map_set(result, "else_index", elseIndex)
+    map_set(result, "end_index", endIndex)
+    return result
+}
+
+function scan_for_end(map tm, int from, int end) {
+    tokens = tm["tokens"]
+    depth = 0
+    i = from
+    found = false
+    endIndex = end
+    while i < end and not found {
+        tok = tokens[to_string(i)]
+        if tok["kind"] == "tag" {
+            tag = tok["value"]
+            if str_starts_with(tag, "for ") {
+                depth += 1
+            } else if tag == "endfor" {
+                if depth == 0 {
+                    endIndex = i
+                    found = true
+                } else {
+                    depth = depth - 1
+                }
+            }
+        }
+        i += 1
+    }
+    return endIndex
+}
+
+function render_range(map tm, int start, int end, map scope) {
+    tokens = tm["tokens"]
+    out = ""
+    i = start
+    while i < end and i < tm["count"] {
+        tok = tokens[to_string(i)]
+        kind = tok["kind"]
+        if kind == "text" {
+            out += tok["value"]
+            i += 1
+        } else if kind == "var" {
+            out += template_escape(to_string(resolve_path(scope, tok["value"])))
+            i += 1
+        } else if kind == "raw" {
+            out += to_string(resolve_path(scope, tok["value"]))
+            i += 1
+        } else if kind == "tag" {
+            tag = tok["value"]
+            if str_starts_with(tag, "if ") {
+                cond = condition_truthy(scope, str_substr(tag, 3, len(tag) - 3))
+                bounds = scan_if_bounds(tm, i + 1, end)
+                if cond {
+                    stop = bounds["end_index"]
+                    if bounds["else_index"] >= 0 { stop = bounds["else_index"] }
+                    out += render_range(tm, i + 1, stop, scope)
+                } else if bounds["else_index"] >= 0 {
+                    out += render_range(tm, bounds["else_index"] + 1,
+                                        bounds["end_index"], scope)
+                }
+                i = bounds["end_index"] + 1
+            } else if str_starts_with(tag, "for ") {
+                spec = str_trim(str_substr(tag, 4, len(tag) - 4))
+                inPos = str_index_of(spec, " in ")
+                endIndex = scan_for_end(tm, i + 1, end)
+                if inPos > 0 {
+                    varName = str_trim(str_substr(spec, 0, inPos))
+                    collName = str_trim(str_substr(spec, inPos + 4,
+                                                   len(spec) - inPos - 4))
+                    items = resolve_path(scope, collName)
+                    idx = 0
+                    while idx < len(items) {
+                        child = copy_scope(scope)
+                        map_set(child, varName, items[idx])
+                        out += render_range(tm, i + 1, endIndex, child)
+                        idx += 1
+                    }
+                }
+                i = endIndex + 1
+            } else {
+                i += 1
+            }
+        } else {
+            i += 1
+        }
+    }
+    return out
+}
+
+function template_render(string source, map context) {
+    tm = tokenize_template(source)
+    scope = copy_scope(context)
+    return render_range(tm, 0, tm["count"], scope)
+}
+
+function template_render_file(string path, map context) {
+    return template_render(read_file(path), context)
+}
