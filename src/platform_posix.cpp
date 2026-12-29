@@ -746,8 +746,13 @@ SysResult sysDrawText(long long window, long long x, long long y, const std::str
     XFontSet fontSet = fontSetFor(display, *entry, static_cast<int>(size));
     XSetForeground(display, entry->gc, allocateColor(display, color));
     if (fontSet != nullptr) {
-        Xutf8DrawString(display, entry->backbuffer, entry->gc, fontSet, static_cast<int>(x),
-                        static_cast<int>(y), text.data(), static_cast<int>(text.size()));
+        int baselineY = static_cast<int>(y);
+        XFontSetExtents* extents = XExtentsOfFontSet(fontSet);
+        if (extents != nullptr) {
+            baselineY -= extents->max_logical_extent.y;
+        }
+        Xutf8DrawString(display, entry->backbuffer, fontSet, entry->gc, static_cast<int>(x),
+                        baselineY, text.data(), static_cast<int>(text.size()));
     } else {
         XDrawString(display, entry->backbuffer, entry->gc, static_cast<int>(x),
                     static_cast<int>(y), text.data(), static_cast<int>(text.size()));
