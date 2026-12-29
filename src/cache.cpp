@@ -820,6 +820,7 @@ CacheKeyBytes computeCacheKey(const std::string& source, const CacheConfig& conf
     appendU8(material, config.sysAccess ? 1 : 0);
     appendString(material, config.startName);
     appendString(material, embeddedStdlibHash());
+    appendString(material, embeddedNetModuleHash());
     return sha256Bytes(material);
 }
 

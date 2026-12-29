@@ -229,6 +229,8 @@ struct ImportStmt : Stmt {
 
 struct Program {
     std::vector<StmtPtr> statements;
+    bool stdlibInjected = false;
+    bool netModuleInjected = false;
     std::string dump() const;
     std::string startPointName() const;
 };

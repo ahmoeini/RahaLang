@@ -21,6 +21,16 @@ const std::string& embeddedStdlibHash() {
     return hash;
 }
 
+const std::string& embeddedNetModuleSource() {
+    static const std::string source = kEmbeddedNetModuleSource;
+    return source;
+}
+
+const std::string& embeddedNetModuleHash() {
+    static const std::string hash = kEmbeddedNetModuleHash;
+    return hash;
+}
+
 bool programRequestsSysAccess(const Program& program) {
     for (const auto& stmt : program.statements) {
         if (auto* decl = dynamic_cast<const SysAccessDecl*>(stmt.get())) {
@@ -30,40 +40,38 @@ bool programRequestsSysAccess(const Program& program) {
     return false;
 }
 
-void injectStdlib(Program& program) {
+namespace {
+
+std::set<std::string> collectTopLevelNames(const Program& program) {
+    std::set<std::string> names;
     for (const auto& stmt : program.statements) {
         if (auto* fn = dynamic_cast<const FuncDeclStmt*>(stmt.get())) {
-            if (fn->trustedStdlib) return;
-        }
-    }
-
-    Lexer lexer(embeddedStdlibSource());
-    Parser parser(lexer.tokenize());
-    Program stdlib = parser.parseProgram();
-
-    std::set<std::string> userNames;
-    for (const auto& stmt : program.statements) {
-        if (auto* fn = dynamic_cast<const FuncDeclStmt*>(stmt.get())) {
-            userNames.insert(fn->name);
+            names.insert(fn->name);
         } else if (auto* decl = dynamic_cast<const TypedDeclStmt*>(stmt.get())) {
-            userNames.insert(decl->name);
+            names.insert(decl->name);
         } else if (auto* assign = dynamic_cast<const AssignStmt*>(stmt.get())) {
             if (auto* var = dynamic_cast<const VarExpr*>(assign->target.get())) {
-                userNames.insert(var->name);
+                names.insert(var->name);
             }
         } else if (auto* autofree = dynamic_cast<const AutofreeDeclStmt*>(stmt.get())) {
-            userNames.insert(autofree->name);
-        } else if (auto* forIn = dynamic_cast<const ForInStmt*>(stmt.get())) {
-            (void)forIn;
+            names.insert(autofree->name);
         }
     }
+    return names;
+}
+
+void injectModule(Program& program, const std::string& source) {
+    Lexer lexer(source);
+    Parser parser(lexer.tokenize());
+    Program module = parser.parseProgram();
+    const std::set<std::string> existingNames = collectTopLevelNames(program);
 
     std::vector<StmtPtr> combined;
-    combined.reserve(program.statements.size() + stdlib.statements.size());
-    for (auto& stmt : stdlib.statements) {
+    combined.reserve(program.statements.size() + module.statements.size());
+    for (auto& stmt : module.statements) {
         auto* fn = dynamic_cast<FuncDeclStmt*>(stmt.get());
         if (fn == nullptr) continue;
-        if (userNames.find(fn->name) != userNames.end()) continue;
+        if (existingNames.find(fn->name) != existingNames.end()) continue;
         fn->trustedStdlib = true;
         combined.push_back(std::move(stmt));
     }
@@ -71,6 +79,28 @@ void injectStdlib(Program& program) {
         combined.push_back(std::move(stmt));
     }
     program.statements = std::move(combined);
+}
+
+bool programImportsModule(const Program& program, const std::string& moduleName) {
+    for (const auto& stmt : program.statements) {
+        if (auto* import = dynamic_cast<const ImportStmt*>(stmt.get())) {
+            if (!import->isPath && import->target == moduleName) return true;
+        }
+    }
+    return false;
+}
+
+}  // namespace
+
+void injectStdlib(Program& program) {
+    if (!program.stdlibInjected) {
+        injectModule(program, embeddedStdlibSource());
+        program.stdlibInjected = true;
+    }
+    if (!program.netModuleInjected && programImportsModule(program, "net")) {
+        injectModule(program, embeddedNetModuleSource());
+        program.netModuleInjected = true;
+    }
 }
 
 }  // namespace raha

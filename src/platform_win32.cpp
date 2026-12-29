@@ -3,12 +3,15 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
 
 #include <chrono>
 #include <cstring>
 #include <deque>
 #include <map>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -419,6 +422,7 @@ const char* systemStatusName(SystemStatus status) {
         case SystemStatus::PermissionDenied: return "permission denied";
         case SystemStatus::IoError: return "I/O error";
         case SystemStatus::Unsupported: return "unsupported";
+        case SystemStatus::Timeout: return "timeout";
     }
     return "unknown";
 }
@@ -976,6 +980,498 @@ SysResult sysLibClose(long long library) {
     }
     FreeLibrary(it->second);
     libraryHandles().erase(it);
+    return SysResult{0, SystemStatus::Ok};
+}
+
+namespace {
+
+bool ensureWinsock() {
+    static std::once_flag flag;
+    static bool ok = false;
+    std::call_once(flag, []() {
+        WSADATA data;
+        ok = WSAStartup(MAKEWORD(2, 2), &data) == 0;
+    });
+    return ok;
+}
+
+struct NetSocketEntry {
+    SOCKET sock = INVALID_SOCKET;
+    bool udp = false;
+    std::string lastPeerIp;
+    long long lastPeerPort = 0;
+};
+
+std::map<long long, NetSocketEntry>& netSocketTable() {
+    static std::map<long long, NetSocketEntry> table;
+    return table;
+}
+
+long long nextNetSocketHandle = 1;
+
+long long addNetSocket(SOCKET sock, bool udp) {
+    long long handle = nextNetSocketHandle++;
+    NetSocketEntry entry;
+    entry.sock = sock;
+    entry.udp = udp;
+    netSocketTable()[handle] = entry;
+    return handle;
+}
+
+NetSocketEntry* findNetSocket(long long handle) {
+    auto it = netSocketTable().find(handle);
+    if (it == netSocketTable().end()) return nullptr;
+    return &it->second;
+}
+
+bool makeNonBlocking(SOCKET sock) {
+    u_long mode = 1;
+    return ioctlsocket(sock, FIONBIO, &mode) == 0;
+}
+
+bool remainingTimeout(long long timeoutMs, std::chrono::steady_clock::time_point start,
+                      long long& remaining) {
+    if (timeoutMs < 0) {
+        remaining = -1;
+        return true;
+    }
+    long long elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::steady_clock::now() - start)
+                            .count();
+    if (elapsed > timeoutMs) return false;
+    remaining = timeoutMs - elapsed;
+    return true;
+}
+
+// Returns a bitmask (1 read, 2 write, 4 exception), 0 on timeout, -1 on error.
+int waitSocket(SOCKET sock, long long timeoutMs, bool wantRead, bool wantWrite) {
+    using Clock = std::chrono::steady_clock;
+    auto start = Clock::now();
+    for (;;) {
+        long long remaining = -1;
+        if (!remainingTimeout(timeoutMs, start, remaining)) return 0;
+        fd_set readSet;
+        fd_set writeSet;
+        fd_set exceptSet;
+        FD_ZERO(&readSet);
+        FD_ZERO(&writeSet);
+        FD_ZERO(&exceptSet);
+        if (wantRead) FD_SET(sock, &readSet);
+        if (wantWrite) FD_SET(sock, &writeSet);
+        FD_SET(sock, &exceptSet);
+        timeval tv;
+        timeval* tvp = nullptr;
+        if (remaining >= 0) {
+            tv.tv_sec = static_cast<long>(remaining / 1000);
+            tv.tv_usec = static_cast<long>((remaining % 1000) * 1000);
+            tvp = &tv;
+        }
+        int rc = select(0, wantRead ? &readSet : nullptr, wantWrite ? &writeSet : nullptr,
+                        &exceptSet, tvp);
+        if (rc == SOCKET_ERROR) {
+            int error = WSAGetLastError();
+            if (error == WSAEINTR) continue;
+            return -1;
+        }
+        if (rc == 0) {
+            if (timeoutMs == 0 || remaining == 0) return 0;
+            continue;
+        }
+        int mask = 0;
+        if (wantRead && FD_ISSET(sock, &readSet)) mask |= 1;
+        if (wantWrite && FD_ISSET(sock, &writeSet)) mask |= 2;
+        if (FD_ISSET(sock, &exceptSet)) mask |= 4;
+        if (mask == 0) return -1;
+        return mask;
+    }
+}
+
+struct AddrList {
+    addrinfo* head = nullptr;
+    ~AddrList() {
+        if (head != nullptr) freeaddrinfo(head);
+    }
+};
+
+bool resolveHost(const std::string& host, long long port, int socktype, bool passive,
+                 AddrList& out) {
+    addrinfo hints;
+    std::memset(&hints, 0, sizeof(hints));
+    hints.ai_socktype = socktype;
+    hints.ai_family = (host.empty() && passive) ? AF_INET : AF_UNSPEC;
+    hints.ai_flags = passive ? AI_PASSIVE : 0;
+    std::string service = std::to_string(port);
+    addrinfo* result = nullptr;
+    int rc = getaddrinfo(host.empty() ? nullptr : host.c_str(), service.c_str(), &hints,
+                         &result);
+    if (rc != 0 || result == nullptr) return false;
+    out.head = result;
+    return true;
+}
+
+std::string addressToIp(const sockaddr* address) {
+    socklen_t length = address->sa_family == AF_INET ? sizeof(sockaddr_in)
+                                                     : sizeof(sockaddr_in6);
+    char buffer[NI_MAXHOST];
+    if (getnameinfo(address, length, buffer, sizeof(buffer), nullptr, 0, NI_NUMERICHOST) != 0) {
+        return {};
+    }
+    return std::string(buffer);
+}
+
+long long portFromAddress(const sockaddr* address) {
+    if (address->sa_family == AF_INET) {
+        const auto* in = reinterpret_cast<const sockaddr_in*>(address);
+        return ntohs(in->sin_port);
+    }
+    if (address->sa_family == AF_INET6) {
+        const auto* in6 = reinterpret_cast<const sockaddr_in6*>(address);
+        return ntohs(in6->sin6_port);
+    }
+    return 0;
+}
+
+}  // namespace
+
+SysResult sysNetTcpConnect(const std::string& host, long long port, long long timeoutMs) {
+    if (host.empty() || !isValidOsText(host) || port < 1 || port > 65535 || timeoutMs < -1) {
+        return failResult(SystemStatus::InvalidArgument);
+    }
+    if (!ensureWinsock()) return failResult(SystemStatus::IoError);
+    AddrList list;
+    if (!resolveHost(host, port, SOCK_STREAM, false, list)) {
+        return failResult(SystemStatus::NotFound);
+    }
+    bool sawTimeout = false;
+    for (addrinfo* ai = list.head; ai != nullptr; ai = ai->ai_next) {
+        if (ai->ai_family != AF_INET && ai->ai_family != AF_INET6) continue;
+        SOCKET sock = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        if (sock == INVALID_SOCKET) continue;
+        if (!makeNonBlocking(sock)) {
+            closesocket(sock);
+            continue;
+        }
+        bool connected = connect(sock, ai->ai_addr, static_cast<int>(ai->ai_addrlen)) == 0;
+        if (!connected) {
+            int error = WSAGetLastError();
+            if (error == WSAEWOULDBLOCK || error == WSAEINPROGRESS || error == WSAEALREADY) {
+                using Clock = std::chrono::steady_clock;
+                auto start = Clock::now();
+                for (;;) {
+                    long long remaining = -1;
+                    if (!remainingTimeout(timeoutMs, start, remaining)) {
+                        sawTimeout = true;
+                        break;
+                    }
+                    int ready = waitSocket(sock, remaining, false, true);
+                    if (ready < 0) break;
+                    if (ready == 0) {
+                        sawTimeout = true;
+                        break;
+                    }
+                    int soError = 0;
+                    int len = static_cast<int>(sizeof(soError));
+                    if (getsockopt(sock, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&soError),
+                                   &len) != 0) {
+                        break;
+                    }
+                    if (soError == 0) connected = true;
+                    break;
+                }
+            }
+        }
+        if (connected) {
+            long long handle = addNetSocket(sock, false);
+            return SysResult{handle, SystemStatus::Ok};
+        }
+        closesocket(sock);
+    }
+    return failResult(sawTimeout ? SystemStatus::Timeout : SystemStatus::IoError);
+}
+
+SysResult sysNetTcpListen(const std::string& host, long long port, long long backlog) {
+    if (!isValidOsText(host) || port < 0 || port > 65535 || backlog < 1 || backlog > 1000) {
+        return failResult(SystemStatus::InvalidArgument);
+    }
+    if (!ensureWinsock()) return failResult(SystemStatus::IoError);
+    AddrList list;
+    if (!resolveHost(host, port, SOCK_STREAM, true, list)) {
+        return failResult(SystemStatus::NotFound);
+    }
+    for (addrinfo* ai = list.head; ai != nullptr; ai = ai->ai_next) {
+        if (ai->ai_family != AF_INET && ai->ai_family != AF_INET6) continue;
+        SOCKET sock = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        if (sock == INVALID_SOCKET) continue;
+        if (!makeNonBlocking(sock)) {
+            closesocket(sock);
+            continue;
+        }
+        if (bind(sock, ai->ai_addr, static_cast<int>(ai->ai_addrlen)) == 0 &&
+            listen(sock, static_cast<int>(backlog)) == 0) {
+            long long handle = addNetSocket(sock, false);
+            return SysResult{handle, SystemStatus::Ok};
+        }
+        closesocket(sock);
+    }
+    return failResult(SystemStatus::IoError);
+}
+
+SysResult sysNetTcpAccept(long long listener, long long timeoutMs) {
+    if (timeoutMs < -1) return failResult(SystemStatus::InvalidArgument);
+    NetSocketEntry* entry = findNetSocket(listener);
+    if (entry == nullptr) return failResult(SystemStatus::InvalidHandle);
+    if (entry->udp) return failResult(SystemStatus::InvalidArgument);
+    using Clock = std::chrono::steady_clock;
+    auto start = Clock::now();
+    for (;;) {
+        long long remaining = -1;
+        if (!remainingTimeout(timeoutMs, start, remaining)) {
+            return failResult(SystemStatus::Timeout);
+        }
+        int ready = waitSocket(entry->sock, remaining, true, false);
+        if (ready < 0) return failResult(SystemStatus::IoError);
+        if (ready == 0) return failResult(SystemStatus::Timeout);
+        sockaddr_storage from;
+        int fromLen = static_cast<int>(sizeof(from));
+        SOCKET client = accept(entry->sock, reinterpret_cast<sockaddr*>(&from), &fromLen);
+        if (client == INVALID_SOCKET) {
+            int error = WSAGetLastError();
+            if (error == WSAEINTR) continue;
+            if (error == WSAEWOULDBLOCK) continue;
+            return failResult(SystemStatus::IoError);
+        }
+        if (!makeNonBlocking(client)) {
+            closesocket(client);
+            return failResult(SystemStatus::IoError);
+        }
+        long long handle = addNetSocket(client, false);
+        return SysResult{handle, SystemStatus::Ok};
+    }
+}
+
+SysResult sysNetTcpSend(long long handle, const std::string& data, long long timeoutMs) {
+    if (timeoutMs < -1) return failResult(SystemStatus::InvalidArgument);
+    NetSocketEntry* entry = findNetSocket(handle);
+    if (entry == nullptr) return failResult(SystemStatus::InvalidHandle);
+    if (entry->udp) return failResult(SystemStatus::InvalidArgument);
+    if (data.empty()) return SysResult{0, SystemStatus::Ok};
+    using Clock = std::chrono::steady_clock;
+    auto start = Clock::now();
+    std::size_t total = 0;
+    while (total < data.size()) {
+        long long remaining = -1;
+        if (!remainingTimeout(timeoutMs, start, remaining)) {
+            return failResult(SystemStatus::Timeout);
+        }
+        int ready = waitSocket(entry->sock, remaining, false, true);
+        if (ready < 0) return failResult(SystemStatus::IoError);
+        if (ready == 0) return failResult(SystemStatus::Timeout);
+        std::size_t chunk = data.size() - total;
+        if (chunk > 0x7FFFFFFFULL) chunk = 0x7FFFFFFFULL;
+        int sent = send(entry->sock, data.data() + total, static_cast<int>(chunk), 0);
+        if (sent == SOCKET_ERROR) {
+            int error = WSAGetLastError();
+            if (error == WSAEINTR || error == WSAEWOULDBLOCK) continue;
+            return failResult(SystemStatus::IoError);
+        }
+        if (sent == 0) return failResult(SystemStatus::IoError);
+        total += static_cast<std::size_t>(sent);
+    }
+    return SysResult{static_cast<long long>(total), SystemStatus::Ok};
+}
+
+TextResult sysNetTcpRecv(long long handle, unsigned long long maxBytes, long long timeoutMs) {
+    if (maxBytes == 0 || maxBytes > kMaxReadSize || timeoutMs < -1) {
+        return failText(SystemStatus::InvalidArgument);
+    }
+    NetSocketEntry* entry = findNetSocket(handle);
+    if (entry == nullptr) return failText(SystemStatus::InvalidHandle);
+    if (entry->udp) return failText(SystemStatus::InvalidArgument);
+    using Clock = std::chrono::steady_clock;
+    auto start = Clock::now();
+    for (;;) {
+        long long remaining = -1;
+        if (!remainingTimeout(timeoutMs, start, remaining)) {
+            return failText(SystemStatus::Timeout);
+        }
+        int ready = waitSocket(entry->sock, remaining, true, false);
+        if (ready < 0) return failText(SystemStatus::IoError);
+        if (ready == 0) return failText(SystemStatus::Timeout);
+        std::string data(static_cast<std::size_t>(maxBytes), '\0');
+        int got = recv(entry->sock, &data[0], static_cast<int>(maxBytes), 0);
+        if (got == SOCKET_ERROR) {
+            int error = WSAGetLastError();
+            if (error == WSAEINTR || error == WSAEWOULDBLOCK) continue;
+            return failText(SystemStatus::IoError);
+        }
+        if (got == 0) return TextResult{{}, SystemStatus::Ok};
+        data.resize(static_cast<std::size_t>(got));
+        return TextResult{data, SystemStatus::Ok};
+    }
+}
+
+SysResult sysNetTcpShutdown(long long handle) {
+    NetSocketEntry* entry = findNetSocket(handle);
+    if (entry == nullptr) return failResult(SystemStatus::InvalidHandle);
+    if (entry->udp) return failResult(SystemStatus::InvalidArgument);
+    if (shutdown(entry->sock, SD_SEND) != 0) return failResult(SystemStatus::IoError);
+    return SysResult{0, SystemStatus::Ok};
+}
+
+SysResult sysNetWait(long long handle, long long timeoutMs, long long mode) {
+    if (timeoutMs < -1 || mode < 1 || mode > 3) {
+        return failResult(SystemStatus::InvalidArgument);
+    }
+    NetSocketEntry* entry = findNetSocket(handle);
+    if (entry == nullptr) return failResult(SystemStatus::InvalidHandle);
+    int ready = waitSocket(entry->sock, timeoutMs, (mode & 1) != 0, (mode & 2) != 0);
+    if (ready < 0) return failResult(SystemStatus::IoError);
+    return SysResult{static_cast<long long>(ready), SystemStatus::Ok};
+}
+
+SysResult sysNetUdpBind(const std::string& host, long long port) {
+    if (!isValidOsText(host) || port < 0 || port > 65535) {
+        return failResult(SystemStatus::InvalidArgument);
+    }
+    if (!ensureWinsock()) return failResult(SystemStatus::IoError);
+    AddrList list;
+    if (!resolveHost(host, port, SOCK_DGRAM, true, list)) {
+        return failResult(SystemStatus::NotFound);
+    }
+    for (addrinfo* ai = list.head; ai != nullptr; ai = ai->ai_next) {
+        if (ai->ai_family != AF_INET && ai->ai_family != AF_INET6) continue;
+        SOCKET sock = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        if (sock == INVALID_SOCKET) continue;
+        if (!makeNonBlocking(sock)) {
+            closesocket(sock);
+            continue;
+        }
+        if (bind(sock, ai->ai_addr, static_cast<int>(ai->ai_addrlen)) == 0) {
+            long long handle = addNetSocket(sock, true);
+            return SysResult{handle, SystemStatus::Ok};
+        }
+        closesocket(sock);
+    }
+    return failResult(SystemStatus::IoError);
+}
+
+SysResult sysNetUdpSend(long long handle, const std::string& host, long long port,
+                        const std::string& data) {
+    if (host.empty() || !isValidOsText(host) || port < 1 || port > 65535) {
+        return failResult(SystemStatus::InvalidArgument);
+    }
+    NetSocketEntry* entry = findNetSocket(handle);
+    if (entry == nullptr) return failResult(SystemStatus::InvalidHandle);
+    if (!entry->udp) return failResult(SystemStatus::InvalidArgument);
+    AddrList list;
+    if (!resolveHost(host, port, SOCK_DGRAM, false, list)) {
+        return failResult(SystemStatus::NotFound);
+    }
+    for (addrinfo* ai = list.head; ai != nullptr; ai = ai->ai_next) {
+        if (ai->ai_family != AF_INET && ai->ai_family != AF_INET6) continue;
+        int sent = sendto(entry->sock, data.data(), static_cast<int>(data.size()), 0,
+                          ai->ai_addr, static_cast<int>(ai->ai_addrlen));
+        if (sent != SOCKET_ERROR) {
+            return SysResult{static_cast<long long>(sent), SystemStatus::Ok};
+        }
+        int error = WSAGetLastError();
+        if (error == WSAEWOULDBLOCK) {
+            int ready = waitSocket(entry->sock, 5000, false, true);
+            if (ready > 0) {
+                sent = sendto(entry->sock, data.data(), static_cast<int>(data.size()), 0,
+                              ai->ai_addr, static_cast<int>(ai->ai_addrlen));
+                if (sent != SOCKET_ERROR) {
+                    return SysResult{static_cast<long long>(sent), SystemStatus::Ok};
+                }
+            }
+        }
+    }
+    return failResult(SystemStatus::IoError);
+}
+
+TextResult sysNetUdpRecv(long long handle, unsigned long long maxBytes, long long timeoutMs) {
+    if (maxBytes == 0 || maxBytes > kMaxReadSize || timeoutMs < -1) {
+        return failText(SystemStatus::InvalidArgument);
+    }
+    NetSocketEntry* entry = findNetSocket(handle);
+    if (entry == nullptr) return failText(SystemStatus::InvalidHandle);
+    if (!entry->udp) return failText(SystemStatus::InvalidArgument);
+    using Clock = std::chrono::steady_clock;
+    auto start = Clock::now();
+    for (;;) {
+        long long remaining = -1;
+        if (!remainingTimeout(timeoutMs, start, remaining)) {
+            return failText(SystemStatus::Timeout);
+        }
+        int ready = waitSocket(entry->sock, remaining, true, false);
+        if (ready < 0) return failText(SystemStatus::IoError);
+        if (ready == 0) return failText(SystemStatus::Timeout);
+        std::string data(static_cast<std::size_t>(maxBytes), '\0');
+        sockaddr_storage from;
+        int fromLen = static_cast<int>(sizeof(from));
+        int got = recvfrom(entry->sock, &data[0], static_cast<int>(maxBytes), 0,
+                           reinterpret_cast<sockaddr*>(&from), &fromLen);
+        if (got == SOCKET_ERROR) {
+            int error = WSAGetLastError();
+            if (error == WSAEINTR || error == WSAEWOULDBLOCK) continue;
+            return failText(SystemStatus::IoError);
+        }
+        if (got == 0) {
+            data.clear();
+        } else {
+            data.resize(static_cast<std::size_t>(got));
+        }
+        entry->lastPeerIp = addressToIp(reinterpret_cast<const sockaddr*>(&from));
+        entry->lastPeerPort = portFromAddress(reinterpret_cast<const sockaddr*>(&from));
+        return TextResult{data, SystemStatus::Ok};
+    }
+}
+
+TextResult sysNetLastPeerIp(long long handle) {
+    NetSocketEntry* entry = findNetSocket(handle);
+    if (entry == nullptr) return failText(SystemStatus::InvalidHandle);
+    return TextResult{entry->lastPeerIp, SystemStatus::Ok};
+}
+
+SysResult sysNetLastPeerPort(long long handle) {
+    NetSocketEntry* entry = findNetSocket(handle);
+    if (entry == nullptr) return failResult(SystemStatus::InvalidHandle);
+    return SysResult{entry->lastPeerPort, SystemStatus::Ok};
+}
+
+SysResult sysNetLocalPort(long long handle) {
+    NetSocketEntry* entry = findNetSocket(handle);
+    if (entry == nullptr) return failResult(SystemStatus::InvalidHandle);
+    sockaddr_storage address;
+    int length = static_cast<int>(sizeof(address));
+    if (getsockname(entry->sock, reinterpret_cast<sockaddr*>(&address), &length) != 0) {
+        return failResult(SystemStatus::IoError);
+    }
+    return SysResult{portFromAddress(reinterpret_cast<const sockaddr*>(&address)),
+                     SystemStatus::Ok};
+}
+
+TextResult sysNetResolve(const std::string& host) {
+    if (host.empty() || !isValidOsText(host)) return failText(SystemStatus::InvalidArgument);
+    if (!ensureWinsock()) return failText(SystemStatus::IoError);
+    AddrList list;
+    if (!resolveHost(host, 0, SOCK_STREAM, false, list)) {
+        return failText(SystemStatus::NotFound);
+    }
+    for (addrinfo* ai = list.head; ai != nullptr; ai = ai->ai_next) {
+        if (ai->ai_family != AF_INET && ai->ai_family != AF_INET6) continue;
+        std::string ip = addressToIp(ai->ai_addr);
+        if (!ip.empty()) return TextResult{ip, SystemStatus::Ok};
+    }
+    return failText(SystemStatus::NotFound);
+}
+
+SysResult sysNetClose(long long handle) {
+    auto it = netSocketTable().find(handle);
+    if (it == netSocketTable().end()) return failResult(SystemStatus::InvalidHandle);
+    SOCKET sock = it->second.sock;
+    netSocketTable().erase(it);
+    if (sock != INVALID_SOCKET) closesocket(sock);
     return SysResult{0, SystemStatus::Ok};
 }
 

@@ -140,6 +140,7 @@ Interpreter::Interpreter(std::ostream& out, InterpreterOptions options)
 }
 
 Interpreter::~Interpreter() {
+    closeOpenSockets();
     closeOpenWindows();
     if (!outBuffer_.empty()) {
         try {
@@ -429,6 +430,13 @@ void Interpreter::closeOpenWindows() {
     windowHandles_.clear();
 }
 
+void Interpreter::closeOpenSockets() {
+    for (long long handle : socketHandles_) {
+        platform::sysNetClose(handle);
+    }
+    socketHandles_.clear();
+}
+
 [[noreturn]] void Interpreter::sysGuardFail(const std::string& operation,
                                             const std::string& reason, int line,
                                             int col) const {
@@ -589,11 +597,13 @@ Interpreter::Cell& Interpreter::derefCell(const Value& pointerValue, int line, i
 }
 
 void Interpreter::run(const Program& program, const std::string& cliStart) {
+    closeOpenSockets();
     closeOpenFileHandles();
     closeOpenWindows();
     fileHandles_.clear();
     processHandles_.clear();
     windowHandles_.clear();
+    socketHandles_.clear();
     cells_.clear();
     freeCells_.clear();
     reservations_.clear();
@@ -627,6 +637,7 @@ void Interpreter::run(const Program& program, const std::string& cliStart) {
         flushOutput();
         cleanupLeaks();
         if (dataCollector_ != nullptr) dataCollector_->beginRun();
+        closeOpenSockets();
         closeOpenFileHandles();
         closeOpenWindows();
         processHandles_.clear();
@@ -634,6 +645,7 @@ void Interpreter::run(const Program& program, const std::string& cliStart) {
         return;
     } catch (...) {
         flushOutput();
+        closeOpenSockets();
         closeOpenFileHandles();
         closeOpenWindows();
         processHandles_.clear();
@@ -643,6 +655,7 @@ void Interpreter::run(const Program& program, const std::string& cliStart) {
     cleanupLeaks();
     closeOpenFileHandles();
     closeOpenWindows();
+    closeOpenSockets();
     processHandles_.clear();
 }
 
@@ -2491,6 +2504,229 @@ Interpreter::CallResult Interpreter::invokeSysBuiltin(
         }
         return CallResult{true, Value(result.value)};
     }
+
+    auto socketArg = [&](size_t index, long long& handle) -> bool {
+        handle = handleFrom(intArg(index));
+        if (handle < 0 || socketHandles_.find(handle) == socketHandles_.end()) {
+            invalid("invalid or unknown socket handle " + std::to_string(handle));
+            return false;
+        }
+        return true;
+    };
+    auto timeoutArg = [&](size_t index, long long& out) -> bool {
+        out = handleFrom(intArg(index));
+        if (out < -1 || out > 3600000) {
+            invalid("timeout must be between -1 and 3600000 milliseconds");
+            return false;
+        }
+        return true;
+    };
+    auto portArg = [&](size_t index, bool allowZero, long long& out) -> bool {
+        out = handleFrom(intArg(index));
+        long long minimum = allowZero ? 0 : 1;
+        if (out < minimum || out > 65535) {
+            invalid(allowZero ? "port must be between 0 and 65535"
+                              : "port must be between 1 and 65535");
+            return false;
+        }
+        return true;
+    };
+    auto bytesArg = [&](size_t index, unsigned long long& out) -> bool {
+        long long value = handleFrom(intArg(index));
+        if (value < 1 || static_cast<unsigned long long>(value) > platform::kMaxReadSize) {
+            invalid("byte count must be between 1 and " +
+                    std::to_string(platform::kMaxReadSize));
+            return false;
+        }
+        out = static_cast<unsigned long long>(value);
+        return true;
+    };
+
+    if (callee == "sys_net_tcp_connect") {
+        ensureArgs(3);
+        std::string host = stringArg(0);
+        long long port = 0;
+        long long timeoutMs = -1;
+        if (!isSafeOsText(host)) {
+            invalid("invalid host (not valid UTF-8 / contains NUL)");
+            return CallResult{true, Value(-1LL)};
+        }
+        if (!portArg(1, false, port) || !timeoutArg(2, timeoutMs)) {
+            return CallResult{true, Value(-1LL)};
+        }
+        platform::SysResult result = platform::sysNetTcpConnect(host, port, timeoutMs);
+        if (!result.ok()) return CallResult{true, Value(-1LL)};
+        socketHandles_.insert(result.value);
+        return CallResult{true, Value(result.value)};
+    }
+    if (callee == "sys_net_tcp_listen") {
+        ensureArgs(3);
+        std::string host = stringArg(0);
+        long long port = 0;
+        long long backlog = 0;
+        if (!platform::isValidOsText(host)) {
+            invalid("invalid bind host (not valid UTF-8 / contains NUL)");
+            return CallResult{true, Value(-1LL)};
+        }
+        if (!portArg(1, true, port)) return CallResult{true, Value(-1LL)};
+        backlog = handleFrom(intArg(2));
+        if (backlog < 1 || backlog > 1000) {
+            invalid("backlog must be between 1 and 1000");
+            return CallResult{true, Value(-1LL)};
+        }
+        platform::SysResult result = platform::sysNetTcpListen(host, port, backlog);
+        if (!result.ok()) return CallResult{true, Value(-1LL)};
+        socketHandles_.insert(result.value);
+        return CallResult{true, Value(result.value)};
+    }
+    if (callee == "sys_net_tcp_accept") {
+        ensureArgs(2);
+        long long listener = -1;
+        long long timeoutMs = -1;
+        if (!socketArg(0, listener) || !timeoutArg(1, timeoutMs)) {
+            return CallResult{true, Value(-1LL)};
+        }
+        platform::SysResult result = platform::sysNetTcpAccept(listener, timeoutMs);
+        if (!result.ok()) return CallResult{true, Value(-1LL)};
+        socketHandles_.insert(result.value);
+        return CallResult{true, Value(result.value)};
+    }
+    if (callee == "sys_net_tcp_send") {
+        ensureArgs(3);
+        long long handle = -1;
+        if (!socketArg(0, handle)) return CallResult{true, Value(-1LL)};
+        std::string data = stringArg(1);
+        long long timeoutMs = -1;
+        if (!timeoutArg(2, timeoutMs)) return CallResult{true, Value(-1LL)};
+        platform::SysResult result = platform::sysNetTcpSend(handle, data, timeoutMs);
+        if (!result.ok()) return CallResult{true, Value(-1LL)};
+        return CallResult{true, Value(result.value)};
+    }
+    if (callee == "sys_net_tcp_recv") {
+        ensureArgs(3);
+        long long handle = -1;
+        unsigned long long maxBytes = 0;
+        long long timeoutMs = -1;
+        if (!socketArg(0, handle)) return CallResult{true, Value(std::string{})};
+        if (!bytesArg(1, maxBytes) || !timeoutArg(2, timeoutMs)) {
+            return CallResult{true, Value(std::string{})};
+        }
+        platform::TextResult result = platform::sysNetTcpRecv(handle, maxBytes, timeoutMs);
+        if (!result.ok()) return CallResult{true, Value(std::string{})};
+        return CallResult{true, Value(result.value)};
+    }
+    if (callee == "sys_net_tcp_shutdown") {
+        ensureArgs(1);
+        long long handle = -1;
+        if (!socketArg(0, handle)) return CallResult{true, Value(-1LL)};
+        platform::SysResult result = platform::sysNetTcpShutdown(handle);
+        if (!result.ok()) return CallResult{true, Value(-1LL)};
+        return CallResult{true, Value(0LL)};
+    }
+    if (callee == "sys_net_wait") {
+        ensureArgs(3);
+        long long handle = -1;
+        long long timeoutMs = -1;
+        long long mode = 0;
+        if (!socketArg(0, handle) || !timeoutArg(1, timeoutMs)) {
+            return CallResult{true, Value(-1LL)};
+        }
+        mode = handleFrom(intArg(2));
+        if (mode < 1 || mode > 3) {
+            invalid("wait mode must be 1 (read), 2 (write), or 3 (both)");
+            return CallResult{true, Value(-1LL)};
+        }
+        platform::SysResult result = platform::sysNetWait(handle, timeoutMs, mode);
+        if (!result.ok()) return CallResult{true, Value(-1LL)};
+        return CallResult{true, Value(result.value)};
+    }
+    if (callee == "sys_net_udp_bind") {
+        ensureArgs(2);
+        std::string host = stringArg(0);
+        long long port = 0;
+        if (!platform::isValidOsText(host)) {
+            invalid("invalid bind host (not valid UTF-8 / contains NUL)");
+            return CallResult{true, Value(-1LL)};
+        }
+        if (!portArg(1, true, port)) return CallResult{true, Value(-1LL)};
+        platform::SysResult result = platform::sysNetUdpBind(host, port);
+        if (!result.ok()) return CallResult{true, Value(-1LL)};
+        socketHandles_.insert(result.value);
+        return CallResult{true, Value(result.value)};
+    }
+    if (callee == "sys_net_udp_send") {
+        ensureArgs(4);
+        long long handle = -1;
+        if (!socketArg(0, handle)) return CallResult{true, Value(-1LL)};
+        std::string host = stringArg(1);
+        if (!isSafeOsText(host)) {
+            invalid("invalid host (not valid UTF-8 / contains NUL)");
+            return CallResult{true, Value(-1LL)};
+        }
+        long long port = 0;
+        if (!portArg(2, false, port)) return CallResult{true, Value(-1LL)};
+        std::string data = stringArg(3);
+        platform::SysResult result = platform::sysNetUdpSend(handle, host, port, data);
+        if (!result.ok()) return CallResult{true, Value(-1LL)};
+        return CallResult{true, Value(result.value)};
+    }
+    if (callee == "sys_net_udp_recv") {
+        ensureArgs(3);
+        long long handle = -1;
+        unsigned long long maxBytes = 0;
+        long long timeoutMs = -1;
+        if (!socketArg(0, handle)) return CallResult{true, Value(std::string{})};
+        if (!bytesArg(1, maxBytes) || !timeoutArg(2, timeoutMs)) {
+            return CallResult{true, Value(std::string{})};
+        }
+        platform::TextResult result = platform::sysNetUdpRecv(handle, maxBytes, timeoutMs);
+        if (!result.ok()) return CallResult{true, Value(std::string{})};
+        return CallResult{true, Value(result.value)};
+    }
+    if (callee == "sys_net_last_peer_ip") {
+        ensureArgs(1);
+        long long handle = -1;
+        if (!socketArg(0, handle)) return CallResult{true, Value(std::string{})};
+        platform::TextResult result = platform::sysNetLastPeerIp(handle);
+        if (!result.ok()) return CallResult{true, Value(std::string{})};
+        return CallResult{true, Value(result.value)};
+    }
+    if (callee == "sys_net_last_peer_port") {
+        ensureArgs(1);
+        long long handle = -1;
+        if (!socketArg(0, handle)) return CallResult{true, Value(-1LL)};
+        platform::SysResult result = platform::sysNetLastPeerPort(handle);
+        if (!result.ok()) return CallResult{true, Value(-1LL)};
+        return CallResult{true, Value(result.value)};
+    }
+    if (callee == "sys_net_local_port") {
+        ensureArgs(1);
+        long long handle = -1;
+        if (!socketArg(0, handle)) return CallResult{true, Value(-1LL)};
+        platform::SysResult result = platform::sysNetLocalPort(handle);
+        if (!result.ok()) return CallResult{true, Value(-1LL)};
+        return CallResult{true, Value(result.value)};
+    }
+    if (callee == "sys_net_resolve") {
+        ensureArgs(1);
+        std::string host = stringArg(0);
+        if (!isSafeOsText(host)) {
+            invalid("invalid host (not valid UTF-8 / contains NUL)");
+            return CallResult{true, Value(std::string{})};
+        }
+        platform::TextResult result = platform::sysNetResolve(host);
+        if (!result.ok()) return CallResult{true, Value(std::string{})};
+        return CallResult{true, Value(result.value)};
+    }
+    if (callee == "sys_net_close") {
+        ensureArgs(1);
+        long long handle = -1;
+        if (!socketArg(0, handle)) return CallResult{true, Value(-1LL)};
+        platform::SysResult result = platform::sysNetClose(handle);
+        socketHandles_.erase(handle);
+        if (!result.ok()) return CallResult{true, Value(-1LL)};
+        return CallResult{true, Value(0LL)};
+    }
     fail(expr.line, expr.col, "unknown built-in '" + callee + "'");
 }
 
@@ -2559,7 +2795,12 @@ Interpreter::CallResult Interpreter::invokeCall(CallExpr& expr,
         "sys_window_should_close", "sys_event_key", "sys_event_x", "sys_event_y",
         "sys_event_button", "sys_event_width", "sys_event_height", "sys_begin_frame",
         "sys_clear", "sys_fill_rect", "sys_draw_text", "sys_end_frame",
-        "sys_lib_open", "sys_lib_symbol", "sys_lib_call_int", "sys_lib_close"};
+        "sys_lib_open", "sys_lib_symbol", "sys_lib_call_int", "sys_lib_close",
+        "sys_net_tcp_connect", "sys_net_tcp_listen", "sys_net_tcp_accept",
+        "sys_net_tcp_send", "sys_net_tcp_recv", "sys_net_tcp_shutdown",
+        "sys_net_wait", "sys_net_udp_bind", "sys_net_udp_send", "sys_net_udp_recv",
+        "sys_net_last_peer_ip", "sys_net_last_peer_port", "sys_net_local_port",
+        "sys_net_resolve", "sys_net_close"};
     if (kSysBuiltins.find(expr.callee) != kSysBuiltins.end() &&
         (forceBuiltin || !userFunction)) {
         if (!forceBuiltin && !sysAccessEnabled_) {

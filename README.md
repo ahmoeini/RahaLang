@@ -646,6 +646,16 @@ Events are polled without callbacks: `0` none/timeout, `1` quit, `2` key_down, `
 - **Built-in modules**: `import std` and `import gui` are accepted as top-level declarations (stdlib is always auto-injected). `import net` reports that the module is not available, and unknown module names are rejected by the analyzer.
 - **Dynamic libraries / FFI**: core builtins `sys_lib_open(path)`, `sys_lib_symbol(library, name)`, `sys_lib_call_int(symbol, arg1, ... arg6)`, and `sys_lib_close(library)` load a shared library (`.dll`/`.so`/`.dylib`), resolve a symbol, call it through the C ABI with up to six signed 32-bit integer arguments and a 32-bit integer return value, and unload it. These builtins require `--sys-access` or `sysAccess = true`. Invalid handles and malformed paths/names follow the existing guard/`--no-guards` sentinel (`-1`) behavior. All OS-specific loading code lives in the platform layer (`LoadLibraryW`/`GetProcAddress` on Win32, `dlopen`/`dlsym` on POSIX).
 
+## Stage 16 Features
+
+### Network Module (`import net`)
+
+Stage 16 adds raw TCP and UDP sockets behind the neutral platform interface in `src/platform.hpp`. All OS-specific networking code lives in `src/platform_win32.cpp` (Winsock2, linked with `ws2_32`) and `src/platform_posix.cpp` (BSD sockets, `getaddrinfo`, `poll`, `dlopen`-style libc calls only in the platform layer). Core sources remain OS-neutral. Socket handles are opaque non-negative integers separate from file/process/window/library handles, and open sockets are closed when the interpreter exits.
+
+The `net` module uses real module gating: `stdlib/net.rh` is embedded into the binary and its trusted wrappers (`tcp_connect`, `tcp_listen`, `tcp_accept`, `tcp_send`, `tcp_recv`, `tcp_shutdown`, `udp_bind`, `udp_send`, `udp_recv`, `net_wait`, `net_close`, `net_local_port`, `net_last_peer_ip`, `net_last_peer_port`, `net_resolve`, plus `net_wait_read`/`net_wait_write`/`net_wait_both`) are injected only when the program contains `import net`. Direct access to the `sys_net_*` builtins requires `sysAccess = true` or `--sys-access`.
+
+Timeouts use `-1` for infinite wait, `0` for immediate polling, and a positive value in milliseconds. `net_wait(handle, timeout, mode)` returns a bitmask (`1` readable/EOF, `2` writable, `4` error) or `0` on timeout. `tcp_recv`/`udp_recv` return a string that may contain arbitrary bytes and is empty on EOF, timeout, or error; use `net_wait` to distinguish readiness/EOF from timeout. Invalid handles and arguments follow the existing guard/`--no-guards` sentinel (`-1` or empty string) behavior, while network failures such as refused connections, DNS failure, or timeouts return sentinels rather than guard failures. Loopback tests cover TCP and UDP round-trips, binary data, timeouts, shutdown/EOF, invalid handles, and cleanup in `tests/test_stage16.cpp`.
+
 ## Examples
 
 The `examples` directory contains language examples and acceptance checks:

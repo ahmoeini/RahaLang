@@ -100,10 +100,18 @@ TEST_CASE(stage15_builtin_modules) {
     CHECK_EQ(unknown.phase, ErrorPhase::Analyze);
     CHECK_CONTAINS(unknown.message, "unknown built-in module");
 
-    auto net = raha_test::runSource("import net\n");
-    CHECK(net.hasError);
-    CHECK_EQ(net.phase, ErrorPhase::Analyze);
-    CHECK_CONTAINS(net.message, "not available");
+    auto net = raha_test::runSource("import net\nprint(net_wait_read())\n");
+    CHECK(!net.hasError);
+    CHECK_EQ(net.output, std::string("1\n"));
+
+    auto netWithoutImport = raha_test::runSource(
+        "print(tcp_connect(\"127.0.0.1\", 1, 0))\n");
+    CHECK(netWithoutImport.hasError);
+    CHECK_EQ(netWithoutImport.phase, ErrorPhase::Analyze);
+    CHECK_CONTAINS(netWithoutImport.message, "not defined");
+
+    CHECK_CONTAINS(embeddedNetModuleSource(), "function tcp_connect");
+    CHECK(!embeddedNetModuleHash().empty());
 
     auto nested = raha_test::runSource("function f() {\n    import gui\n}\n");
     CHECK(nested.hasError);

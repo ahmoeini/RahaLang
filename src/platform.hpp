@@ -17,7 +17,8 @@ enum class SystemStatus : int {
     NotFound = 3,
     PermissionDenied = 4,
     IoError = 5,
-    Unsupported = 6
+    Unsupported = 6,
+    Timeout = 7
 };
 
 struct SysResult {
@@ -104,5 +105,33 @@ SysResult sysLibOpen(const std::string& path);
 SysResult sysLibSymbol(long long library, const std::string& name);
 SysResult sysLibCallInt(long long symbol, const int* args, int argCount);
 SysResult sysLibClose(long long library);
+
+// Network sockets (TCP/UDP).  Socket handles are opaque non-negative integer
+// identifiers owned by the platform layer, separate from all other handles.
+// Timeout arguments: -1 waits forever, 0 polls immediately, >0 is milliseconds.
+// For sysNetWait, mode/result bits are:
+//   1 = readable (including peer hangup/EOF), 2 = writable, 4 = error/exception.
+constexpr long long kNetWaitRead = 1;
+constexpr long long kNetWaitWrite = 2;
+constexpr long long kNetWaitError = 4;
+
+SysResult sysNetTcpConnect(const std::string& host, long long port, long long timeoutMs);
+SysResult sysNetTcpListen(const std::string& host, long long port, long long backlog);
+SysResult sysNetTcpAccept(long long listener, long long timeoutMs);
+SysResult sysNetTcpSend(long long handle, const std::string& data, long long timeoutMs);
+TextResult sysNetTcpRecv(long long handle, unsigned long long maxBytes, long long timeoutMs);
+SysResult sysNetTcpShutdown(long long handle);
+SysResult sysNetWait(long long handle, long long timeoutMs, long long mode);
+
+SysResult sysNetUdpBind(const std::string& host, long long port);
+SysResult sysNetUdpSend(long long handle, const std::string& host, long long port,
+                        const std::string& data);
+TextResult sysNetUdpRecv(long long handle, unsigned long long maxBytes, long long timeoutMs);
+TextResult sysNetLastPeerIp(long long handle);
+SysResult sysNetLastPeerPort(long long handle);
+
+SysResult sysNetLocalPort(long long handle);
+TextResult sysNetResolve(const std::string& host);
+SysResult sysNetClose(long long handle);
 }  // namespace platform
 }  // namespace raha

@@ -182,6 +182,7 @@ private:
     std::map<long long, std::string> fileHandles_;
     std::set<long long> processHandles_;
     std::set<long long> windowHandles_;
+    std::set<long long> socketHandles_;
     std::vector<Cell> cells_;
     std::vector<std::size_t> freeCells_;
     std::map<std::uint64_t, MemoryReservation> reservations_;
@@ -208,6 +209,7 @@ private:
     void cleanupLeaks();
     void closeOpenFileHandles();
     void closeOpenWindows();
+    void closeOpenSockets();
     [[noreturn]] void sysGuardFail(const std::string& operation, const std::string& reason,
                                    int line, int col) const;
     void noteEffect(const std::string& effect);

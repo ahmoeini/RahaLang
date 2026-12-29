@@ -1,0 +1,67 @@
+// Raha net module.
+// Loaded only when a program contains `import net`.
+// Trusted wrappers over the low-level sys_net_* builtins.
+
+function tcp_connect(string host, int port, int timeoutMs) {
+    return sys_net_tcp_connect(host, port, timeoutMs)
+}
+
+function tcp_listen(string host, int port, int backlog) {
+    return sys_net_tcp_listen(host, port, backlog)
+}
+
+function tcp_accept(int listener, int timeoutMs) {
+    return sys_net_tcp_accept(listener, timeoutMs)
+}
+
+function tcp_send(int handle, string data, int timeoutMs) {
+    return sys_net_tcp_send(handle, data, timeoutMs)
+}
+
+function tcp_recv(int handle, int maxBytes, int timeoutMs) {
+    return sys_net_tcp_recv(handle, maxBytes, timeoutMs)
+}
+
+function tcp_shutdown(int handle) {
+    return sys_net_tcp_shutdown(handle)
+}
+
+function udp_bind(string host, int port) {
+    return sys_net_udp_bind(host, port)
+}
+
+function udp_send(int handle, string host, int port, string data) {
+    return sys_net_udp_send(handle, host, port, data)
+}
+
+function udp_recv(int handle, int maxBytes, int timeoutMs) {
+    return sys_net_udp_recv(handle, maxBytes, timeoutMs)
+}
+
+function net_wait(int handle, int timeoutMs, int mode) {
+    return sys_net_wait(handle, timeoutMs, mode)
+}
+
+function net_close(int handle) {
+    return sys_net_close(handle)
+}
+
+function net_local_port(int handle) {
+    return sys_net_local_port(handle)
+}
+
+function net_last_peer_ip(int handle) {
+    return sys_net_last_peer_ip(handle)
+}
+
+function net_last_peer_port(int handle) {
+    return sys_net_last_peer_port(handle)
+}
+
+function net_resolve(string host) {
+    return sys_net_resolve(host)
+}
+
+function net_wait_read() { return 1 }
+function net_wait_write() { return 2 }
+function net_wait_both() { return 3 }
