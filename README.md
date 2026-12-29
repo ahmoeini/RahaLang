@@ -656,6 +656,40 @@ The `net` module uses real module gating: `stdlib/net.rh` is embedded into the b
 
 Timeouts use `-1` for infinite wait, `0` for immediate polling, and a positive value in milliseconds. `net_wait(handle, timeout, mode)` returns a bitmask (`1` readable/EOF, `2` writable, `4` error) or `0` on timeout. `tcp_recv`/`udp_recv` return a string that may contain arbitrary bytes and is empty on EOF, timeout, or error; use `net_wait` to distinguish readiness/EOF from timeout. Invalid handles and arguments follow the existing guard/`--no-guards` sentinel (`-1` or empty string) behavior, while network failures such as refused connections, DNS failure, or timeouts return sentinels rather than guard failures. Loopback tests cover TCP and UDP round-trips, binary data, timeouts, shutdown/EOF, invalid handles, and cleanup in `tests/test_stage16.cpp`.
 
+## Stage 17 Features
+
+### Optional Per-Package Risk Data and Models
+
+هر کتابخانه می‌تواند به‌صورت کاملاً اختیاری داده و مدل ریسک مخصوص خودش را همراه داشته باشد. نبودِ `raha.risk`، نبودِ داده، یا نبودِ مدل هیچ خطا، هشدار یا محدودیتی ایجاد نمی‌کند و برنامه دقیقاً با رفتار قبلی (امتیاز هیوریستیک و شبکه عصبی سراسری) اجرا می‌شود. این قابلیت بدون نیاز به package manager کار می‌کند و قالب فایل‌ها برای package manager آینده قابل استفاده است. هیچ داده‌ای از کاربر جمع‌آوری یا ارسال نمی‌شود و هیچ آموزش‌دهنده مرکزی وجود ندارد؛ هر کتابخانه فقط داده و مدل ریسک خودش را عرضه می‌کند.
+
+A package is any directory containing `raha.risk`; the nearest ancestor directory of an imported `.rh` file is used to attribute its functions. All risk files are optional:
+
+- `raha.risk`: INI-like manifest with `[package]` (`name`, `version`) and optional `[risk]` (`data = <relative path>`, `model = <relative path>`, either may be `none`). Unknown sections/keys (including any attempt to declare trust) are rejected.
+- `risk_data.jsonl`: one explicit labeled sample per line, schema `1`, with `package`, `version`, `function`, `kind` (`call`), `features` (16 integers), and `label` (`1..10`). Explicit labels are required: the absence of a guard or effect is never treated as a safe label. `--collect-data` emits package provenance (`package`, `package_version`, `package_function`, and package score/trust when present) to help curate data.
+- `risk_model.txt`: versioned `16 -> 16 -> 1` MLP trained deterministically in C++ (`raha risk train <package-dir>`), with package identity, source/data SHA-256 hashes, and trainer version. Each covered function gets a learned bias entry, and uncovered functions never receive a package score. Package models ship prebuilt; Raha never trains at program runtime.
+
+Scoring for a `Call` point that resolves to a package function (the call point is attributed by the resolved callee declaration, not by name guessing):
+
+- No valid package model: existing heuristic/global behavior, with a diagnostic in `--risk-debug` if the point belongs to a package.
+- Untrusted package model: `final = max(heuristic, globalNN, packageNN)` — it can only raise risk.
+- Explicitly trusted package model: `final = clamp(packageNN, 1, 10)` — it may lower risk.
+
+Only `Call` points resolving into that package are affected; non-`Call` risk kinds (array index, division, dereference, etc.) inside package code remain under heuristic/global scoring. Calls to builtins, stdlib, the main program, or another package are not attributed to this package.
+
+Trust is an explicit user action stored in `raha.trust` beside the main program file (`raha risk trust <package-dir> --project <dir>`), recording package name/version and source-tree, data, and model hashes. Editing package source, data, or model automatically invalidates trust; a package manifest can never self-declare trust. Invalid declared data or a stale/invalid model only warns and ignores that model without breaking the package or unrelated programs. A data-only package is valid and inert at runtime until someone trains a model with `raha risk train`.
+
+The deterministic C++ CLI commands are:
+
+```
+raha risk train <package-dir>            # train and write the declared model file
+raha risk validate <package-dir>         # validate manifest/data/model and show fit/trust
+raha risk info <package-dir>             # show hashes, coverage, and trust state
+raha risk trust <package-dir> --project <dir>
+raha risk untrust <package-dir> --project <dir>
+```
+
+Cache format version is now `6`. Cache keys include the risk-package algorithm version and a fingerprint of package source/data/model hashes and trust state, and cached risk records carry package attribution/score/trust fields that are validated on read, so package updates and trust changes invalidate stale cache entries. A complete sample package is in `examples/packages/math` with a usage example in `examples/risk_package_use.rh` (`raha examples/risk_package_use.rh --risk --risk-debug=both`).
+
 ## Examples
 
 The `examples` directory contains language examples and acceptance checks:

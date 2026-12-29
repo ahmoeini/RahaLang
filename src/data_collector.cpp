@@ -237,6 +237,16 @@ void DataCollector::writeRecord(const RiskPointRecord& point, const std::string&
     }
     line << ",\"final\":" << point.finalScore;
     line << ",\"zone\":" << jsonEscape(riskZoneName(point.finalScore));
+    if (!point.packageName.empty()) {
+        line << ",\"package\":" << jsonEscape(point.packageName);
+        line << ",\"package_version\":" << jsonEscape(point.packageVersion);
+        line << ",\"package_function\":" << jsonEscape(point.packageFunction);
+        if (point.packageScore >= 1) {
+            line << ",\"package_nn\":" << point.packageScore;
+            line << ",\"package_trusted\":"
+                 << (point.packageTrusted ? "true" : "false");
+        }
+    }
     line << ",\"outcome\":" << jsonEscape(dataOutcomeName(outcome));
     line << ",\"effect\":"
          << jsonEscape(dataEffectText(outcome, detail));

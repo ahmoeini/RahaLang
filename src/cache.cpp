@@ -566,6 +566,12 @@ void appendRiskPoint(std::vector<std::uint8_t>& out, const RiskPointRecord& poin
     appendI32(out, point.heuristicScore);
     appendI32(out, point.nnScore);
     appendI32(out, point.finalScore);
+    appendString(out, point.packageName);
+    appendString(out, point.packageVersion);
+    appendString(out, point.packageRoot);
+    appendString(out, point.packageFunction);
+    appendI32(out, point.packageScore);
+    appendU8(out, point.packageTrusted ? 1 : 0);
 }
 
 std::vector<std::uint8_t> serializeAnalysis(const CachedAnalysis& analysis) {
@@ -669,13 +675,38 @@ bool readRiskPoint(BinaryReader& reader, RiskPointRecord& point) {
         !reader.readI32(point.finalScore)) {
         return false;
     }
+    if (!reader.readString(point.packageName) || !reader.readString(point.packageVersion) ||
+        !reader.readString(point.packageRoot) || !reader.readString(point.packageFunction) ||
+        !reader.readI32(point.packageScore)) {
+        return false;
+    }
+    std::uint8_t trustedByte = 0;
+    if (!reader.readU8(trustedByte) || trustedByte > 1) return false;
+    point.packageTrusted = trustedByte == 1;
     if (point.heuristicScore < 1 || point.heuristicScore > 10 ||
         point.finalScore < 1 || point.finalScore > 10) {
         return false;
     }
+    if (point.packageName.empty() != point.packageRoot.empty() ||
+        point.packageName.empty() != point.packageFunction.empty()) {
+        return false;
+    }
+    if (point.packageScore < -1 || point.packageScore > 10) return false;
+    if (point.packageScore == 0) return false;
+    if (point.packageScore == -1 && point.packageTrusted) return false;
+    if (point.packageName.empty() &&
+        (point.packageScore != -1 || point.packageTrusted)) {
+        return false;
+    }
     if (riskPointUsesNn(point.kind)) {
         if (point.nnScore < 1 || point.nnScore > 10) return false;
-    } else if (point.nnScore != -1 || point.finalScore != point.heuristicScore) {
+        if (point.finalScore != riskPackageFinalScore(point.heuristicScore, point.nnScore,
+                                                      point.packageScore,
+                                                      point.packageTrusted)) {
+            return false;
+        }
+    } else if (point.nnScore != -1 || point.finalScore != point.heuristicScore ||
+               point.packageScore != -1 || point.packageTrusted) {
         return false;
     }
     return true;
@@ -814,6 +845,8 @@ CacheKeyBytes computeCacheKey(const std::string& source, const CacheConfig& conf
     appendI32(material, inputs.boundaryThreshold);
     appendI32(material, inputs.highThreshold);
     appendI32(material, inputs.formatVersion);
+    appendI32(material, inputs.packageVersion);
+    appendString(material, inputs.packageFingerprint);
     appendU8(material, config.guardsEnabled ? 1 : 0);
     appendU8(material, config.strict ? 1 : 0);
     appendU8(material, config.accessibleMemory ? 1 : 0);
@@ -993,16 +1026,23 @@ CacheLoadResult readCache(const std::string& sourcePath, const std::string& sour
                 cached.line != fresh.line || cached.col != fresh.col ||
                 cached.text != fresh.text ||
                 cached.features.values != fresh.features.values ||
-                cached.heuristicScore != fresh.heuristicScore) {
+                cached.heuristicScore != fresh.heuristicScore ||
+                cached.packageName != fresh.packageName ||
+                cached.packageVersion != fresh.packageVersion ||
+                cached.packageRoot != fresh.packageRoot ||
+                cached.packageFunction != fresh.packageFunction) {
                 return result;
             }
             if (riskPointUsesNn(cached.kind)) {
                 if (cached.nnScore < 1 || cached.nnScore > 10 ||
-                    cached.finalScore != riskFinalScore(cached.heuristicScore, cached.nnScore)) {
+                    cached.finalScore !=
+                        riskPackageFinalScore(cached.heuristicScore, cached.nnScore,
+                                              cached.packageScore, cached.packageTrusted)) {
                     return result;
                 }
             } else if (cached.nnScore != -1 ||
-                       cached.finalScore != cached.heuristicScore) {
+                       cached.finalScore != cached.heuristicScore ||
+                       cached.packageScore != -1 || cached.packageTrusted) {
                 return result;
             }
         }

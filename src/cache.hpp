@@ -12,7 +12,8 @@
 
 namespace raha {
 
-constexpr int kCacheFormatVersion = 5;
+constexpr int kCacheFormatVersion = 6;
+constexpr int kRiskPackageVersion = 1;
 constexpr const char* kInterpreterVersion = "raha-0.11.0";
 
 using CacheKeyBytes = std::array<std::uint8_t, 32>;
@@ -32,6 +33,10 @@ struct CacheKeyInputs {
     int boundaryThreshold = kRiskBoundaryThreshold;
     int highThreshold = kRiskHighThreshold;
     int formatVersion = kCacheFormatVersion;
+    // Hash of package sources, data, models and trust state. Empty when the
+    // program has no risk package metadata.
+    std::string packageFingerprint;
+    int packageVersion = kRiskPackageVersion;
 };
 
 enum class GuardDecisionKind : std::uint8_t {

@@ -66,6 +66,7 @@ add_library(raha_core STATIC
     src/guard.cpp
     src/recovery.cpp
     src/risk_nn.cpp
+    src/risk_package.cpp
     src/risk.cpp
     src/cache.cpp
     src/data_collector.cpp
@@ -105,6 +106,7 @@ add_executable(raha_tests
     tests/test_recovery.cpp
     tests/test_risk.cpp
     tests/test_risk_nn.cpp
+    tests/test_risk_package.cpp
     tests/test_cache.cpp
     tests/test_data_collector.cpp
     tests/test_interpreter.cpp

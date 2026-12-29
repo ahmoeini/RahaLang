@@ -55,6 +55,9 @@ struct ImportLoader {
         Program program = parser.parseProgram();
         for (auto& stmt : program.statements) {
             if (!isRoot) {
+                if (auto* fn = dynamic_cast<FuncDeclStmt*>(stmt.get())) {
+                    fn->sourcePath = sourcePath;
+                }
                 if (auto* decl = dynamic_cast<SysAccessDecl*>(stmt.get())) {
                     throw RahaError(ErrorPhase::Syntax, decl->line, decl->col,
                                     "sysAccess is only allowed in the main program file");
@@ -101,6 +104,7 @@ Program parseProgramWithImports(const std::string& source, const std::string& so
     ImportLoader loader;
     Program program;
     loader.loadInto(source, sourcePath, program.statements);
+    program.mainSourcePath = sourcePath;
     if (usedFileImports != nullptr) *usedFileImports = loader.usedFileImports;
     return program;
 }

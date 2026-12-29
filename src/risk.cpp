@@ -2,10 +2,12 @@
 
 #include "precondition.hpp"
 #include "risk_nn.hpp"
+#include "risk_package.hpp"
 
 #include <algorithm>
 #include <climits>
 #include <cmath>
+#include <filesystem>
 #include <iomanip>
 #include <map>
 #include <optional>
@@ -319,6 +321,10 @@ struct RawRiskPoint {
     int col = 0;
     std::string text;
     RiskFeatures features;
+    std::string packageRoot;
+    std::string packageName;
+    std::string packageVersion;
+    std::string packageFunction;
 };
 
 struct RiskSection {
@@ -376,8 +382,9 @@ struct ScanContext {
 
 class RiskScanner {
 public:
-    RiskScanner(const Program& program, const std::vector<FunctionPreconditions>& preconditions)
-        : program_(program) {
+    RiskScanner(const Program& program, const std::vector<FunctionPreconditions>& preconditions,
+                const std::map<std::string, PackageOrigin>& packageOrigins)
+        : program_(program), packageOrigins_(packageOrigins) {
         for (const auto& info : preconditions) {
             preconditions_[info.functionName] = info;
         }
@@ -441,6 +448,10 @@ public:
                 record.heuristicScore = riskHeuristicScoreForKind(point.kind, point.features);
                 record.nnScore = 0;
                 record.finalScore = 0;
+                record.packageRoot = point.packageRoot;
+                record.packageName = point.packageName;
+                record.packageVersion = point.packageVersion;
+                record.packageFunction = point.packageFunction;
                 records.push_back(std::move(record));
             }
         }
@@ -449,6 +460,7 @@ public:
 
 private:
     const Program& program_;
+    std::map<std::string, PackageOrigin> packageOrigins_;
     std::map<std::string, FunctionPreconditions> preconditions_;
     std::vector<RiskSection> sections_;
     std::set<std::string> activeParams_;
@@ -504,12 +516,20 @@ private:
 
     void addPoint(std::vector<RawRiskPoint>& points, RiskPointKind kind, int line, int col,
                   const std::string& text, HazardState hazard, const ScanContext& ctx,
-                  bool fromInput, bool hasPrecondition, bool hasDirectGuard) {
+                  bool fromInput, bool hasPrecondition, bool hasDirectGuard,
+                  const PackageOrigin* origin = nullptr,
+                  const std::string& originFunction = {}) {
         RawRiskPoint point;
         point.kind = kind;
         point.line = line;
         point.col = col;
         point.text = text;
+        if (origin != nullptr) {
+            point.packageRoot = origin->root;
+            point.packageName = origin->name;
+            point.packageVersion = origin->version;
+            point.packageFunction = originFunction;
+        }
         RiskFeatures& features = point.features;
         const int typeIndex = riskFeatureIndexForKind(kind);
         if (typeIndex >= 0) features.values[static_cast<std::size_t>(typeIndex)] = 1;
@@ -820,9 +840,12 @@ private:
             bool hasPrecondition = false;
             bool allEntryCheckable = false;
             callPreconditionInfo(e->callee, hasPrecondition, allEntryCheckable);
+            const PackageOrigin* origin = nullptr;
+            auto originIt = packageOrigins_.find(e->callee);
+            if (originIt != packageOrigins_.end()) origin = &originIt->second;
             addPoint(points, RiskPointKind::Call, expr.line, expr.col, exprText(expr),
                      HazardState::Unknown, ctx, fromInput, hasPrecondition,
-                     hasPrecondition && allEntryCheckable);
+                     hasPrecondition && allEntryCheckable, origin, e->callee);
             return;
         }
     }
@@ -924,6 +947,23 @@ int riskHeuristicScoreFromFeatures(const RiskFeatures& features) {
 
 int riskFinalScore(int heuristicScore, int nnScore) {
     int value = heuristicScore > nnScore ? heuristicScore : nnScore;
+    if (value < 1) return 1;
+    if (value > 10) return 10;
+    return value;
+}
+
+int riskPackageFinalScore(int heuristicScore, int nnScore, int packageScore,
+                          bool packageTrusted) {
+    if (packageScore < 1 || packageScore > 10) {
+        return riskFinalScore(heuristicScore, nnScore);
+    }
+    if (packageTrusted) {
+        if (packageScore < 1) return 1;
+        if (packageScore > 10) return 10;
+        return packageScore;
+    }
+    int value = riskFinalScore(heuristicScore, nnScore);
+    if (packageScore > value) value = packageScore;
     if (value < 1) return 1;
     if (value > 10) return 10;
     return value;
@@ -1081,6 +1121,16 @@ std::string renderRiskReport(const std::vector<RiskPointRecord>& points,
                 if (nnApplicable) out << formatZone("nn=", point.nnScore, true);
                 else out << "nn=n/a";
             }
+            if (!point.packageName.empty()) {
+                out << " [pkg " << point.packageName << "@" << point.packageVersion;
+                if (point.packageScore >= 1) {
+                    out << (point.packageTrusted ? " trusted" : " untrusted")
+                        << " pkg-nn=" << point.packageScore;
+                } else {
+                    out << " no-model";
+                }
+                out << "]";
+            }
             out << "\n";
         }
         index = end;
@@ -1107,7 +1157,8 @@ int combineRiskScores(const RiskFeatures& features, int heuristicScore,
 
 std::vector<RiskPointRecord> RiskAnalyzer::collectPoints(
     const Program& program, const std::vector<FunctionPreconditions>& preconditions) const {
-    RiskScanner scanner(program, preconditions);
+    const std::map<std::string, PackageOrigin> origins = discoverPackageOrigins(program);
+    RiskScanner scanner(program, preconditions, origins);
     return scanner.collect();
 }
 
@@ -1124,22 +1175,25 @@ RiskAnalysisResult RiskAnalyzer::analyzeDetailed(
     const RiskAnalysisOptions& options) const {
     RiskAnalysisResult result;
     result.points = collectPoints(program, preconditions);
+    RiskPackageContext localPackages;
+    const RiskPackageContext* packages = options.packages;
+    if (packages == nullptr) {
+        std::string projectDir = ".";
+        if (!program.mainSourcePath.empty()) {
+            std::filesystem::path source(program.mainSourcePath);
+            std::filesystem::path parent = source.parent_path();
+            if (!parent.empty()) projectDir = parent.string();
+        }
+        localPackages = loadRiskPackageContext(program, projectDir, options.warnings);
+        packages = &localPackages;
+    }
     const RiskNnWeights& weights =
         options.weights != nullptr ? *options.weights : embeddedRiskNnWeights();
     std::string reason;
-    if (!validateRiskNnWeights(weights, reason)) {
+    const bool globalValid = validateRiskNnWeights(weights, reason);
+    if (!globalValid) {
         if (options.warnings != nullptr) emitRiskNnFallback(*options.warnings, 0, reason);
         result.fallbackCount = 1;
-        for (auto& point : result.points) {
-            if (riskPointUsesNn(point.kind)) {
-                point.nnScore = point.heuristicScore;
-            } else {
-                point.nnScore = -1;
-            }
-            point.finalScore = point.heuristicScore;
-        }
-        result.report = renderRiskReport(result.points, options.debug);
-        return result;
     }
     for (auto& point : result.points) {
         if (!riskPointUsesNn(point.kind)) {
@@ -1147,18 +1201,42 @@ RiskAnalysisResult RiskAnalyzer::analyzeDetailed(
             point.finalScore = point.heuristicScore;
             continue;
         }
-        int nnScore = 0;
-        bool fallback = false;
-        const int finalScore =
+        int nnScore = point.heuristicScore;
+        if (globalValid) {
+            bool fallback = false;
             combineRiskScores(point.features, point.heuristicScore, weights,
                               options.warnings, &nnScore, &fallback);
-        point.nnScore = nnScore;
-        point.finalScore = finalScore;
-        if (fallback) {
-            ++result.fallbackCount;
-        } else {
-            ++result.nnEvaluated;
+            if (fallback) {
+                ++result.fallbackCount;
+            } else {
+                ++result.nnEvaluated;
+            }
         }
+        point.nnScore = nnScore;
+
+        int packageScore = -1;
+        bool packageTrusted = false;
+        if (point.kind == RiskPointKind::Call && !point.packageRoot.empty()) {
+            const RiskPackageInfo* info = packages->find(point.packageRoot);
+            if (info != nullptr && info->modelValid) {
+                const RiskNnResult packageResult = evaluateRiskNnForFunction(
+                    point.features, info->weights, point.packageFunction);
+                if (packageResult.ok) {
+                    packageScore = packageResult.score;
+                    packageTrusted = info->trusted;
+                } else if (options.warnings != nullptr &&
+                           info->weights.functionBiases.find(point.packageFunction) !=
+                               info->weights.functionBiases.end()) {
+                    *options.warnings << "[risk-package] " << info->manifest.name << ": "
+                                      << packageResult.reason << "; model ignored for line "
+                                      << point.line << "\n";
+                }
+            }
+        }
+        point.packageScore = packageScore;
+        point.packageTrusted = packageScore >= 1 && packageTrusted;
+        point.finalScore = riskPackageFinalScore(point.heuristicScore, point.nnScore,
+                                                 point.packageScore, point.packageTrusted);
     }
     result.report = renderRiskReport(result.points, options.debug);
     return result;
@@ -1184,18 +1262,25 @@ RiskAnalysisResult RiskAnalyzer::analyzeWithCached(
             cached.features.line != current.features.line ||
             cached.features.col != current.features.col ||
             cached.features.text != current.features.text ||
-            cached.heuristicScore != current.heuristicScore) {
+            cached.heuristicScore != current.heuristicScore ||
+            cached.packageName != current.packageName ||
+            cached.packageVersion != current.packageVersion ||
+            cached.packageRoot != current.packageRoot ||
+            cached.packageFunction != current.packageFunction) {
             result.cacheConsistent = false;
             return result;
         }
         if (riskPointUsesNn(current.kind)) {
             if (cached.nnScore < 1 || cached.nnScore > 10 ||
-                cached.finalScore != riskFinalScore(cached.heuristicScore, cached.nnScore)) {
+                cached.finalScore !=
+                    riskPackageFinalScore(cached.heuristicScore, cached.nnScore,
+                                          cached.packageScore, cached.packageTrusted)) {
                 result.cacheConsistent = false;
                 return result;
             }
         } else if (cached.nnScore != -1 ||
-                   cached.finalScore != cached.heuristicScore) {
+                   cached.finalScore != cached.heuristicScore ||
+                   cached.packageScore != -1 || cached.packageTrusted) {
             result.cacheConsistent = false;
             return result;
         }
@@ -1209,7 +1294,12 @@ RiskAnalysisResult RiskAnalyzer::analyzeWithCached(
         for (const auto& cached : cachedPoints) {
             RiskPointRecord record = cached;
             record.nnScore = riskPointUsesNn(record.kind) ? record.heuristicScore : -1;
-            record.finalScore = record.heuristicScore;
+            record.finalScore = riskPointUsesNn(record.kind)
+                                    ? riskPackageFinalScore(record.heuristicScore,
+                                                            record.nnScore,
+                                                            record.packageScore,
+                                                            record.packageTrusted)
+                                    : record.heuristicScore;
             result.points.push_back(std::move(record));
         }
         result.report = renderRiskReport(result.points, options.debug);
@@ -1235,12 +1325,16 @@ RiskAnalysisResult RiskAnalyzer::analyzeWithCached(
                 record.finalScore = record.heuristicScore;
             } else {
                 ++result.nnEvaluated;
-                if (nnScore != cached.nnScore || finalScore != cached.finalScore) {
+                const int expectedFinal =
+                    riskPackageFinalScore(cached.heuristicScore, nnScore,
+                                          cached.packageScore, cached.packageTrusted);
+                if (nnScore != cached.nnScore || expectedFinal != cached.finalScore ||
+                    (cached.packageName.empty() && finalScore != expectedFinal)) {
                     result.cacheConsistent = false;
                     return result;
                 }
                 record.nnScore = nnScore;
-                record.finalScore = finalScore;
+                record.finalScore = expectedFinal;
             }
         } else {
             ++result.nnSkippedCached;

@@ -9,8 +9,10 @@
 #include "platform.hpp"
 #include "precondition.hpp"
 #include "risk.hpp"
+#include "risk_package.hpp"
 #include "stdlib.hpp"
 
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <memory>
@@ -55,10 +57,15 @@ int main(int argc, char** argv) {
     bool riskDebugSet = false;
     raha::RiskDebugMode riskDebugMode = raha::RiskDebugMode::None;
     const std::string usage =
-        "Usage: raha <file.rh> [--start <name>] [--no-guards] [--strict] [--no-cache] [--accessibleMemory] [--sys-access] [--no-gc | --gc-warn-only] [--collect-data [--data-out=<path>]] | raha <file.rh> --clear-cache | raha <file.rh> --analyze [--accessibleMemory] [--sys-access] | raha <file.rh> --risk [--accessibleMemory] [--sys-access] [--risk-debug=nn|heuristic|both]\n";
+        "Usage: raha <file.rh> [--start <name>] [--no-guards] [--strict] [--no-cache] [--accessibleMemory] [--sys-access] [--no-gc | --gc-warn-only] [--collect-data [--data-out=<path>]] | raha <file.rh> --clear-cache | raha <file.rh> --analyze [--accessibleMemory] [--sys-access] | raha <file.rh> --risk [--accessibleMemory] [--sys-access] [--risk-debug=nn|heuristic|both] | raha risk train|validate|info|trust|untrust <package-dir> [--project <dir>]\n";
     if (argc < 2) {
         std::cerr << usage;
         return 2;
+    }
+    if (std::string(argv[1]) == "risk") {
+        std::vector<std::string> riskArgs;
+        for (int i = 2; i < argc; ++i) riskArgs.emplace_back(argv[i]);
+        return raha::runRiskCommand(riskArgs, std::cout, std::cerr);
     }
     path = argv[1];
     for (int i = 2; i < argc; ++i) {
@@ -219,6 +226,10 @@ int main(int argc, char** argv) {
         raha::Program program = raha::parseProgramWithImports(source, path, &usedFileImports);
         if (usedFileImports) noCache = true;
         raha::injectStdlib(program);
+        std::string projectDir = std::filesystem::path(path).parent_path().string();
+        if (projectDir.empty()) projectDir = ".";
+        const raha::RiskPackageContext packageContext =
+            raha::loadRiskPackageContext(program, projectDir, &std::cerr);
         if (analyzeOnly) {
             raha::Analyzer analyzer;
             analyzer.analyze(program, false, accessibleMemory, sysAccess);
@@ -235,6 +246,7 @@ int main(int argc, char** argv) {
             raha::RiskAnalysisOptions riskOptions;
             riskOptions.debug = riskDebugMode;
             riskOptions.warnings = &std::cerr;
+            riskOptions.packages = &packageContext;
             raha::RiskAnalyzer riskAnalyzer;
             const raha::RiskAnalysisResult risk =
                 riskAnalyzer.analyzeDetailed(program, preconditions, riskOptions);
@@ -249,13 +261,16 @@ int main(int argc, char** argv) {
         cacheConfig.sysAccess = sysAccess || raha::programRequestsSysAccess(program);
         raha::RiskAnalysisOptions riskOptions;
         riskOptions.warnings = &std::cerr;
+        riskOptions.packages = &packageContext;
+        raha::CacheKeyInputs cacheInputs;
+        cacheInputs.packageFingerprint = packageContext.fingerprint;
         raha::RiskAnalyzer riskAnalyzer;
         raha::RiskAnalysisResult risk;
         bool cacheHit = false;
         raha::CacheLoadResult loaded;
         std::vector<raha::FunctionPreconditions> preconditions;
         if (!noCache) {
-            loaded = raha::readCache(path, source, cacheConfig, program);
+            loaded = raha::readCache(path, source, cacheConfig, program, cacheInputs);
             if (loaded.status == raha::CacheStatus::Hit) {
                 preconditions = loaded.analysis.preconditions;
                 risk = riskAnalyzer.analyzeWithCached(
@@ -280,7 +295,7 @@ int main(int argc, char** argv) {
             if (!noCache && risk.fallbackCount == 0) {
                 raha::CachedAnalysis analysis =
                     raha::buildCachedAnalysis(program, preconditions, risk, !noGuards);
-                raha::writeCache(path, source, cacheConfig, analysis);
+                raha::writeCache(path, source, cacheConfig, analysis, cacheInputs);
             }
         }
         if (collectData) {

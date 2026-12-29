@@ -565,7 +565,7 @@ TEST_CASE(stage13_cache_sys_access_and_stdlib_hash) {
     CHECK(computeCacheKey(sysSource, cfgA) != computeCacheKey(sysSource, cfgB));
     CHECK(computeCacheKey(direct, cfgA) != computeCacheKey(direct, cfgB));
     // Existing format/version bumps.
-    CHECK_EQ(kCacheFormatVersion, 5);
+    CHECK_EQ(kCacheFormatVersion, 6);
     CHECK_EQ(std::string(kInterpreterVersion), std::string("raha-0.11.0"));
 }
 

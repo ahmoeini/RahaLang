@@ -1,0 +1,9 @@
+# Optional package risk metadata for Raha. No trust is declared here;
+# trusting a model is always an explicit user action (`raha risk trust`).
+[package]
+name = math
+version = 0.1.0
+
+[risk]
+data = risk_data.jsonl
+model = risk_model.txt

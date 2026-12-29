@@ -1,0 +1,4 @@
+import "packages/math/math.rh"
+
+value = safe_add(20, 22)
+print(value)

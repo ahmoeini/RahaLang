@@ -176,6 +176,9 @@ struct FuncDeclStmt : Stmt {
     std::vector<Param> params;
     BlockPtr body;
     bool trustedStdlib = false;
+    // Canonical path of the imported file that declared this function, or
+    // empty for functions declared in the main program and injected stdlib.
+    std::string sourcePath;
     std::string dump(int indent = 0) const override;
 };
 
@@ -231,6 +234,7 @@ struct Program {
     std::vector<StmtPtr> statements;
     bool stdlibInjected = false;
     bool netModuleInjected = false;
+    std::string mainSourcePath;
     std::string dump() const;
     std::string startPointName() const;
 };

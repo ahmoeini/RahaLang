@@ -1,0 +1,4 @@
+// Small sample package used to demonstrate optional per-package risk metadata.
+function safe_add(int a, int b) {
+    return a + b
+}

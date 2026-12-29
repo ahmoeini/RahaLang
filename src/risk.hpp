@@ -42,6 +42,13 @@ struct RiskPointRecord {
     int heuristicScore = 0;
     int nnScore = 0;
     int finalScore = 0;
+    // Package attribution for Call points that resolve to a package function.
+    std::string packageName;
+    std::string packageVersion;
+    std::string packageRoot;
+    std::string packageFunction;
+    int packageScore = -1;
+    bool packageTrusted = false;
 };
 
 struct RiskAnalysisResult {
@@ -53,10 +60,14 @@ struct RiskAnalysisResult {
     bool cacheConsistent = true;
 };
 
+struct RiskPackageContext;
+
 struct RiskAnalysisOptions {
     RiskDebugMode debug = RiskDebugMode::None;
     const RiskNnWeights* weights = nullptr;
     std::ostream* warnings = nullptr;
+    // When null, package metadata is discovered from Program::mainSourcePath.
+    const RiskPackageContext* packages = nullptr;
 };
 
 class RiskAnalyzer {
@@ -81,6 +92,10 @@ public:
 int riskHeuristicScoreFromFeatures(const RiskFeatures& features);
 int riskHeuristicScoreForKind(RiskPointKind kind, const RiskFeatures& features);
 int riskFinalScore(int heuristicScore, int nnScore);
+// Untrusted package models can only raise the score. A trusted model for a
+// package Call point replaces the heuristic/global score and may lower it.
+int riskPackageFinalScore(int heuristicScore, int nnScore, int packageScore,
+                          bool packageTrusted);
 const char* riskZoneName(int score);
 const char* riskPointKindName(RiskPointKind kind);
 bool riskPointUsesNn(RiskPointKind kind);

@@ -13,6 +13,7 @@
 
 #include <exception>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <sstream>
 #include <string>
@@ -175,11 +176,11 @@ struct DetailedRiskOutcome {
 inline DetailedRiskOutcome runRiskDetailed(
     const std::string& source, raha::RiskDebugMode debug = raha::RiskDebugMode::None,
     const raha::RiskNnWeights* weights = nullptr, bool accessibleMemory = false,
-    bool sysAccess = false) {
+    bool sysAccess = false, const std::string& sourcePath = {}) {
     DetailedRiskOutcome result;
     std::ostringstream warnings;
     try {
-        raha::Program program = raha::parseProgramWithImports(source);
+        raha::Program program = raha::parseProgramWithImports(source, sourcePath);
         raha::injectStdlib(program);
         raha::Analyzer analyzer;
         analyzer.analyze(program, true, accessibleMemory, sysAccess);
@@ -233,6 +234,16 @@ struct TempDirectory {
 
     std::string file(const std::string& name) const {
         return (path / name).string();
+    }
+
+    std::string write(const std::string& name, const std::string& content) const {
+        const std::filesystem::path target = path / name;
+        std::error_code ec;
+        std::filesystem::create_directories(target.parent_path(), ec);
+        std::ofstream out(target, std::ios::binary | std::ios::trunc);
+        out.write(content.data(), static_cast<std::streamsize>(content.size()));
+        out.close();
+        return target.string();
     }
 };
 

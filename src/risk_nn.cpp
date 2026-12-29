@@ -88,6 +88,13 @@ bool validateRiskNnWeights(const RiskNnWeights& weights, std::string& reason) {
         reason = "neural network weights contain non-finite values";
         return false;
     }
+    for (const auto& entry : weights.functionBiases) {
+        if (entry.first.empty() || !std::isfinite(entry.second) ||
+            std::fabs(entry.second) > 100000.0) {
+            reason = "neural network function bias is invalid";
+            return false;
+        }
+    }
     reason.clear();
     return true;
 }
@@ -131,6 +138,50 @@ RiskNnResult evaluateRiskNn(const RiskFeatures& features, const RiskNnWeights& w
 
 RiskNnResult evaluateRiskNn(const RiskFeatures& features) {
     return evaluateRiskNn(features, embeddedRiskNnWeights());
+}
+
+RiskNnResult evaluateRiskNnForFunction(const RiskFeatures& features,
+                                       const RiskNnWeights& weights,
+                                       const std::string& functionName) {
+    RiskNnResult result;
+    auto bias = weights.functionBiases.find(functionName);
+    if (bias == weights.functionBiases.end()) {
+        result.reason = "function is not covered by the package model";
+        return result;
+    }
+    std::string reason;
+    if (!validateRiskNnWeights(weights, reason)) {
+        result.reason = reason;
+        return result;
+    }
+    if (!validateRiskFeatures(features, reason)) {
+        result.reason = "invalid neural network input: " + reason;
+        return result;
+    }
+    double hidden[kRiskNnHiddenCount];
+    for (int h = 0; h < kRiskNnHiddenCount; ++h) {
+        double sum = weights.hiddenBiases[static_cast<std::size_t>(h)];
+        for (int i = 0; i < kRiskNnInputCount; ++i) {
+            sum += weights.inputWeights[static_cast<std::size_t>(h)]
+                                        [static_cast<std::size_t>(i)] *
+                   static_cast<double>(features.values[static_cast<std::size_t>(i)]);
+        }
+        hidden[h] = sum > 0.0 ? sum : 0.0;
+    }
+    double output = weights.outputBias + bias->second;
+    for (int h = 0; h < kRiskNnHiddenCount; ++h) {
+        output += weights.outputWeights[static_cast<std::size_t>(h)] * hidden[h];
+    }
+    if (!std::isfinite(output)) {
+        result.reason = "neural network output is not finite";
+        return result;
+    }
+    long long rounded = static_cast<long long>(std::floor(output + 0.5));
+    if (rounded < 1) rounded = 1;
+    if (rounded > 10) rounded = 10;
+    result.ok = true;
+    result.score = static_cast<int>(rounded);
+    return result;
 }
 
 }
