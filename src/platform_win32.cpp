@@ -8,6 +8,7 @@
 #include <windows.h>
 
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <map>
@@ -1473,6 +1474,232 @@ SysResult sysNetClose(long long handle) {
     netSocketTable().erase(it);
     if (sock != INVALID_SOCKET) closesocket(sock);
     return SysResult{0, SystemStatus::Ok};
+}
+
+namespace {
+
+struct TerminalState {
+    bool rawActive = false;
+    bool atexitRegistered = false;
+    DWORD savedInputMode = 0;
+    DWORD savedOutputMode = 0;
+    bool savedOutputModeValid = false;
+};
+
+TerminalState& terminalState() {
+    static TerminalState state;
+    return state;
+}
+
+bool consoleHandle(HANDLE handle) {
+    if (handle == nullptr || handle == INVALID_HANDLE_VALUE) return false;
+    DWORD mode = 0;
+    return GetConsoleMode(handle, &mode) != 0;
+}
+
+bool enableVtOutput(HANDLE handle) {
+    if (!consoleHandle(handle)) return false;
+    DWORD mode = 0;
+    if (!GetConsoleMode(handle, &mode)) return false;
+    if ((mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0) return true;
+    return SetConsoleMode(handle, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0;
+}
+
+bool writeAllHandle(HANDLE handle, const char* data, std::size_t size,
+                    std::size_t& written) {
+    written = 0;
+    if (handle == nullptr || handle == INVALID_HANDLE_VALUE) return false;
+    while (written < size) {
+        const std::size_t remaining = size - written;
+        const DWORD chunk = remaining > 0x7FFFFFFF
+                                ? 0x7FFFFFFF
+                                : static_cast<DWORD>(remaining);
+        DWORD count = 0;
+        if (!WriteFile(handle, data + written, chunk, &count, nullptr)) {
+            DWORD error = GetLastError();
+            if (error == ERROR_OPERATION_ABORTED) return false;
+            return false;
+        }
+        if (count == 0) return false;
+        written += count;
+    }
+    return true;
+}
+
+void restoreTerminalAtExit() { sysTermRestore(); }
+
+const char* const kTerminalRestoreSequence =
+    "\x1b[0m\x1b[?1000l\x1b[?1006l\x1b[?2004l\x1b[?25h\x1b[?1049l";
+
+}  // namespace
+
+SysResult sysTermIsTty() {
+    HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
+    HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+    return SysResult{consoleHandle(in) && consoleHandle(out) ? 1LL : 0LL,
+                     SystemStatus::Ok};
+}
+
+SysResult sysTermWidth() {
+    HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+    CONSOLE_SCREEN_BUFFER_INFO info;
+    if (out != nullptr && out != INVALID_HANDLE_VALUE &&
+        GetConsoleScreenBufferInfo(out, &info)) {
+        long long width = static_cast<long long>(info.srWindow.Right) -
+                          static_cast<long long>(info.srWindow.Left) + 1;
+        if (width > 0) return SysResult{width, SystemStatus::Ok};
+    }
+    HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
+    if (in != nullptr && in != INVALID_HANDLE_VALUE &&
+        GetConsoleScreenBufferInfo(in, &info)) {
+        long long width = static_cast<long long>(info.srWindow.Right) -
+                          static_cast<long long>(info.srWindow.Left) + 1;
+        if (width > 0) return SysResult{width, SystemStatus::Ok};
+    }
+    return SysResult{0, SystemStatus::Ok};
+}
+
+SysResult sysTermHeight() {
+    HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+    CONSOLE_SCREEN_BUFFER_INFO info;
+    if (out != nullptr && out != INVALID_HANDLE_VALUE &&
+        GetConsoleScreenBufferInfo(out, &info)) {
+        long long height = static_cast<long long>(info.srWindow.Bottom) -
+                           static_cast<long long>(info.srWindow.Top) + 1;
+        if (height > 0) return SysResult{height, SystemStatus::Ok};
+    }
+    HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
+    if (in != nullptr && in != INVALID_HANDLE_VALUE &&
+        GetConsoleScreenBufferInfo(in, &info)) {
+        long long height = static_cast<long long>(info.srWindow.Bottom) -
+                           static_cast<long long>(info.srWindow.Top) + 1;
+        if (height > 0) return SysResult{height, SystemStatus::Ok};
+    }
+    return SysResult{0, SystemStatus::Ok};
+}
+
+SysResult sysTermRawEnable() {
+    TerminalState& state = terminalState();
+    if (state.rawActive) return SysResult{0, SystemStatus::Ok};
+
+    HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
+    HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (!consoleHandle(in) || !consoleHandle(out)) {
+        return SysResult{-1, SystemStatus::Unsupported};
+    }
+
+    DWORD inputMode = 0;
+    DWORD outputMode = 0;
+    if (!GetConsoleMode(in, &inputMode) || !GetConsoleMode(out, &outputMode)) {
+        return SysResult{-1, SystemStatus::IoError};
+    }
+
+    DWORD rawInput = inputMode;
+    rawInput &= ~static_cast<DWORD>(ENABLE_ECHO_INPUT | ENABLE_LINE_INPUT |
+                                   ENABLE_PROCESSED_INPUT | ENABLE_QUICK_EDIT_MODE);
+    rawInput |= ENABLE_EXTENDED_FLAGS;
+    DWORD rawWithVt = rawInput | ENABLE_VIRTUAL_TERMINAL_INPUT;
+    if (!SetConsoleMode(in, rawWithVt) && !SetConsoleMode(in, rawInput)) {
+        return SysResult{-1, SystemStatus::IoError};
+    }
+
+    DWORD newOutput = outputMode | ENABLE_VIRTUAL_TERMINAL_PROCESSING;
+    state.savedInputMode = inputMode;
+    state.savedOutputMode = outputMode;
+    state.savedOutputModeValid = true;
+    SetConsoleMode(out, newOutput);
+    state.rawActive = true;
+    if (!state.atexitRegistered) {
+        state.atexitRegistered = true;
+        std::atexit(restoreTerminalAtExit);
+    }
+    return SysResult{0, SystemStatus::Ok};
+}
+
+SysResult sysTermRawDisable() {
+    TerminalState& state = terminalState();
+    if (!state.rawActive) return SysResult{0, SystemStatus::Ok};
+    HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
+    HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (consoleHandle(in)) SetConsoleMode(in, state.savedInputMode);
+    if (state.savedOutputModeValid && consoleHandle(out)) {
+        SetConsoleMode(out, state.savedOutputMode);
+    }
+    state.rawActive = false;
+    state.savedOutputModeValid = false;
+    return SysResult{0, SystemStatus::Ok};
+}
+
+SysResult sysTermRestore() {
+    TerminalState& state = terminalState();
+    if (!state.rawActive) return SysResult{0, SystemStatus::Ok};
+    HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (consoleHandle(out)) {
+        enableVtOutput(out);
+        std::size_t written = 0;
+        writeAllHandle(out, kTerminalRestoreSequence,
+                       std::strlen(kTerminalRestoreSequence), written);
+    }
+    return sysTermRawDisable();
+}
+
+TextResult sysTermRead(long long timeoutMs) {
+    if (timeoutMs < -1 || timeoutMs > 3600000) {
+        return failText(SystemStatus::InvalidArgument);
+    }
+    HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
+    if (in == nullptr || in == INVALID_HANDLE_VALUE) {
+        return failText(SystemStatus::InvalidHandle);
+    }
+    const DWORD wait = timeoutMs < 0 ? INFINITE : static_cast<DWORD>(timeoutMs);
+    const DWORD ready = WaitForSingleObject(in, wait);
+    if (ready == WAIT_TIMEOUT) return TextResult{"", SystemStatus::Ok};
+    if (ready != WAIT_OBJECT_0) return failText(SystemStatus::IoError);
+
+    if (consoleHandle(in)) {
+        wchar_t buffer[1025];
+        DWORD count = 0;
+        if (!ReadConsoleW(in, buffer, 1024, &count, nullptr)) {
+            return failText(SystemStatus::IoError);
+        }
+        if (count == 0) return TextResult{"", SystemStatus::Ok};
+        int need = WideCharToMultiByte(CP_UTF8, 0, buffer, static_cast<int>(count),
+                                       nullptr, 0, nullptr, nullptr);
+        if (need <= 0) return TextResult{"", SystemStatus::Ok};
+        std::string out(static_cast<std::size_t>(need), '\0');
+        WideCharToMultiByte(CP_UTF8, 0, buffer, static_cast<int>(count), &out[0],
+                            need, nullptr, nullptr);
+        return TextResult{std::move(out), SystemStatus::Ok};
+    }
+
+    char buffer[4096];
+    DWORD count = 0;
+    if (!ReadFile(in, buffer, sizeof(buffer), &count, nullptr)) {
+        DWORD error = GetLastError();
+        if (error == ERROR_BROKEN_PIPE || error == ERROR_HANDLE_EOF) {
+            return TextResult{"", SystemStatus::Ok};
+        }
+        return failText(SystemStatus::IoError);
+    }
+    if (count == 0) return TextResult{"", SystemStatus::Ok};
+    return TextResult{std::string(buffer, count), SystemStatus::Ok};
+}
+
+SysResult sysTermWrite(const std::string& data) {
+    if (!data.empty() && !isValidUtf8Bytes(data)) {
+        return failResult(SystemStatus::InvalidArgument);
+    }
+    HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (out == nullptr || out == INVALID_HANDLE_VALUE) {
+        return failResult(SystemStatus::InvalidHandle);
+    }
+    if (consoleHandle(out)) enableVtOutput(out);
+    if (data.empty()) return SysResult{0, SystemStatus::Ok};
+    std::size_t written = 0;
+    if (!writeAllHandle(out, data.data(), data.size(), written)) {
+        return failResult(SystemStatus::IoError);
+    }
+    return SysResult{static_cast<long long>(written), SystemStatus::Ok};
 }
 
 }  // namespace platform

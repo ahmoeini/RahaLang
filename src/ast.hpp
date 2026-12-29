@@ -242,6 +242,7 @@ struct Program {
     std::vector<StmtPtr> statements;
     bool stdlibInjected = false;
     bool netModuleInjected = false;
+    bool termModuleInjected = false;
     std::string mainSourcePath;
     std::string dump() const;
     std::string startPointName() const;

@@ -1,0 +1,559 @@
+// Raha terminal/TUI standard module.
+// Loaded only when a program contains `import term`.
+//
+// The low-level sys_term_* builtins only provide OS terminal state and raw
+// byte I/O.  This module contains the ANSI escape-sequence builders and the
+// pure keyboard/mouse parser, so rendering and input decoding can be tested
+// without a real terminal.
+
+// ---------------------------------------------------------------------------
+// ANSI builders (pure string functions)
+// ---------------------------------------------------------------------------
+
+function term_reset() { return "\x1b[0m" }
+function term_bold() { return "\x1b[1m" }
+function term_dim() { return "\x1b[2m" }
+function term_italic() { return "\x1b[3m" }
+function term_underline() { return "\x1b[4m" }
+function term_reverse() { return "\x1b[7m" }
+
+function term_fg(int color) {
+    if color < 0 or color > 15 { return "" }
+    if color < 8 { return "\x1b[" + to_string(30 + color) + "m" }
+    return "\x1b[" + to_string(90 + color - 8) + "m"
+}
+
+function term_bg(int color) {
+    if color < 0 or color > 15 { return "" }
+    if color < 8 { return "\x1b[" + to_string(40 + color) + "m" }
+    return "\x1b[" + to_string(100 + color - 8) + "m"
+}
+
+function term_fg_rgb(int r, int g, int b) {
+    if r < 0 or r > 255 or g < 0 or g > 255 or b < 0 or b > 255 { return "" }
+    return "\x1b[38;2;" + to_string(r) + ";" + to_string(g) + ";" + to_string(b) + "m"
+}
+
+function term_bg_rgb(int r, int g, int b) {
+    if r < 0 or r > 255 or g < 0 or g > 255 or b < 0 or b > 255 { return "" }
+    return "\x1b[48;2;" + to_string(r) + ";" + to_string(g) + ";" + to_string(b) + "m"
+}
+
+function term_clear_screen() { return "\x1b[2J" }
+function term_clear_line() { return "\x1b[2K" }
+function term_clear_to_end() { return "\x1b[J" }
+function term_home() { return "\x1b[H" }
+
+function term_move(int row, int col) {
+    if row < 1 { row = 1 }
+    if col < 1 { col = 1 }
+    return "\x1b[" + to_string(row) + ";" + to_string(col) + "H"
+}
+
+function term_up(int n) {
+    if n < 1 { n = 1 }
+    return "\x1b[" + to_string(n) + "A"
+}
+
+function term_down(int n) {
+    if n < 1 { n = 1 }
+    return "\x1b[" + to_string(n) + "B"
+}
+
+function term_right(int n) {
+    if n < 1 { n = 1 }
+    return "\x1b[" + to_string(n) + "C"
+}
+
+function term_left(int n) {
+    if n < 1 { n = 1 }
+    return "\x1b[" + to_string(n) + "D"
+}
+
+function term_alt_screen_enter() { return "\x1b[?1049h" }
+function term_alt_screen_leave() { return "\x1b[?1049l" }
+function term_cursor_hide() { return "\x1b[?25l" }
+function term_cursor_show() { return "\x1b[?25h" }
+function term_mouse_enable() { return "\x1b[?1000h\x1b[?1006h" }
+function term_mouse_disable() { return "\x1b[?1000l\x1b[?1006l" }
+
+function term_repeat(string text, int count) {
+    if count <= 0 { return "" }
+    result = ""
+    i = 0
+    while i < count {
+        result += text
+        i += 1
+    }
+    return result
+}
+
+// Returns a bracketed progress bar such as "[###---] 50%".
+function term_progress(int current, int total, int width) {
+    if width <= 0 { return "" }
+    if width > 200 { width = 200 }
+    if total <= 0 { total = 1 }
+    if current < 0 { current = 0 }
+    if current > total { current = total }
+    percent = to_int(to_float(current) * 100.0 / to_float(total))
+    filled = to_int(to_float(current) * to_float(width) / to_float(total))
+    if filled < 0 { filled = 0 }
+    if filled > width { filled = width }
+    return "[" + term_repeat("#", filled) + term_repeat("-", width - filled) +
+           "] " + to_string(percent) + "%"
+}
+
+function term_clear_line_text(string text) {
+    return "\r" + term_clear_line() + text
+}
+
+// ---------------------------------------------------------------------------
+// Thin wrappers over the OS primitives
+// ---------------------------------------------------------------------------
+
+function term_isatty() { return sys_term_isatty() }
+function term_width() { return sys_term_width() }
+function term_height() { return sys_term_height() }
+
+function term_size() {
+    width = term_width()
+    height = term_height()
+    if width <= 0 { width = 80 }
+    if height <= 0 { height = 24 }
+    size = map_new()
+    map_set(size, "width", width)
+    map_set(size, "height", height)
+    return size
+}
+
+function term_write(string text) { return sys_term_write(text) }
+function term_read(int timeoutMs) { return sys_term_read(timeoutMs) }
+
+function term_raw_enter() { return sys_term_raw_enable() == 0 }
+function term_raw_leave() { return sys_term_raw_disable() == 0 }
+function term_restore() { return sys_term_restore() == 0 }
+
+// Enters raw mode and switches to the alternate screen.  The interpreter
+// restores the terminal automatically on exit or runtime error.
+function term_enter() {
+    if not term_raw_enter() { return false }
+    written = term_write(term_alt_screen_enter() + term_clear_screen() +
+                         term_home() + term_cursor_hide())
+    if written < 0 {
+        term_raw_leave()
+        return false
+    }
+    return true
+}
+
+function term_leave() {
+    term_write(term_reset() + term_mouse_disable() + term_cursor_show() +
+               term_alt_screen_leave())
+    return term_raw_leave()
+}
+
+// Returns an empty map when the size is unchanged, otherwise a resize event.
+function term_poll_size(int oldWidth, int oldHeight) {
+    size = term_size()
+    width = size["width"]
+    height = size["height"]
+    if width == oldWidth and height == oldHeight { return map_new() }
+    event = map_new()
+    map_set(event, "type", "resize")
+    map_set(event, "name", "resize")
+    map_set(event, "width", width)
+    map_set(event, "height", height)
+    return event
+}
+
+// ---------------------------------------------------------------------------
+// Pure input parser
+// ---------------------------------------------------------------------------
+
+function term_digit_value(string ch) {
+    if len(ch) != 1 { return -1 }
+    if ch >= "0" and ch <= "9" { return to_int(ch) }
+    return -1
+}
+
+function term_parse_int(string text, int fallback) {
+    if len(text) == 0 { return fallback }
+    value = 0
+    i = 0
+    while i < len(text) {
+        d = term_digit_value(str_substr(text, i, 1))
+        if d < 0 { return fallback }
+        next = value * 10 + d
+        if next > 100000000 { return fallback }
+        value = next
+        i += 1
+    }
+    return value
+}
+
+function term_has_bit(int value, int bit) {
+    if bit <= 0 { return false }
+    return (value % (bit * 2)) >= bit
+}
+
+function term_event_key(string name, string ch) {
+    event = map_new()
+    map_set(event, "type", "key")
+    map_set(event, "name", name)
+    map_set(event, "char", ch)
+    return event
+}
+
+function term_event_json(string acc, map event) {
+    encoded = json_stringify(event)
+    if len(acc) == 0 { return encoded }
+    return acc + "," + encoded
+}
+
+function term_event_mouse(string name, string button, int x, int y, bool press,
+                          bool shift, bool alt, bool ctrl) {
+    event = map_new()
+    map_set(event, "type", "mouse")
+    map_set(event, "name", name)
+    map_set(event, "button", button)
+    map_set(event, "x", x)
+    map_set(event, "y", y)
+    map_set(event, "press", press)
+    map_set(event, "shift", shift)
+    map_set(event, "alt", alt)
+    map_set(event, "ctrl", ctrl)
+    return event
+}
+
+function term_mod_prefix(int mod) {
+    if mod <= 1 { return "" }
+    flags = mod - 1
+    prefix = ""
+    if term_has_bit(flags, 4) { prefix += "ctrl_" }
+    if term_has_bit(flags, 2) { prefix += "alt_" }
+    if term_has_bit(flags, 1) { prefix += "shift_" }
+    return prefix
+}
+
+function term_letter_key_name(string letter) {
+    if letter == "A" { return "up" }
+    if letter == "B" { return "down" }
+    if letter == "C" { return "right" }
+    if letter == "D" { return "left" }
+    if letter == "H" { return "home" }
+    if letter == "F" { return "end" }
+    if letter == "P" { return "f1" }
+    if letter == "Q" { return "f2" }
+    if letter == "R" { return "f3" }
+    if letter == "S" { return "f4" }
+    if letter == "Z" { return "shift_tab" }
+    return ""
+}
+
+function term_tilde_key_name(string code) {
+    if code == "1" or code == "7" { return "home" }
+    if code == "2" { return "insert" }
+    if code == "3" { return "delete" }
+    if code == "4" or code == "8" { return "end" }
+    if code == "5" { return "page_up" }
+    if code == "6" { return "page_down" }
+    if code == "11" { return "f1" }
+    if code == "12" { return "f2" }
+    if code == "13" { return "f3" }
+    if code == "14" { return "f4" }
+    if code == "15" { return "f5" }
+    if code == "17" { return "f6" }
+    if code == "18" { return "f7" }
+    if code == "19" { return "f8" }
+    if code == "20" { return "f9" }
+    if code == "21" { return "f10" }
+    if code == "23" { return "f11" }
+    if code == "24" { return "f12" }
+    return ""
+}
+
+function term_mouse_button_name(int button) {
+    if button == 0 { return "left" }
+    if button == 1 { return "middle" }
+    if button == 2 { return "right" }
+    return "none"
+}
+
+// Parses an SGR mouse payload (without the leading "<") such as "0;10;20".
+function term_parse_mouse(string body, string final) {
+    parts = str_split(body, ";")
+    if len(parts) < 3 { return map_new() }
+    b = term_parse_int(parts[0], -1)
+    x = term_parse_int(parts[1], -1)
+    y = term_parse_int(parts[2], -1)
+    if b < 0 or x < 0 or y < 0 { return map_new() }
+
+    shift = term_has_bit(b, 4)
+    alt = term_has_bit(b, 8)
+    ctrl = term_has_bit(b, 16)
+    wheel = term_has_bit(b, 64)
+    motion = term_has_bit(b, 32)
+    buttonCode = b % 4
+    press = final == "M"
+    buttonName = term_mouse_button_name(buttonCode)
+    name = "none"
+    if wheel {
+        buttonName = "none"
+        if buttonCode == 0 { name = "wheel_up" } else { name = "wheel_down" }
+    } else if motion {
+        if buttonCode == 3 {
+            name = "move"
+        } else if buttonCode == 0 {
+            name = "left_drag"
+        } else if buttonCode == 1 {
+            name = "middle_drag"
+        } else {
+            name = "right_drag"
+        }
+    } else if not press {
+        name = "release"
+    } else if buttonCode == 3 {
+        name = "release"
+    } else {
+        name = buttonName
+    }
+    return term_event_mouse(name, buttonName, x, y, press, shift, alt, ctrl)
+}
+
+// Parses the parameter/final part of a CSI sequence.  Returns an empty map
+// for sequences that are not recognized.
+function term_parse_csi(string content, string final) {
+    if final == "M" or final == "m" {
+        if len(content) > 0 and str_substr(content, 0, 1) == "<" {
+            return term_parse_mouse(str_substr(content, 1, len(content) - 1), final)
+        }
+        return map_new()
+    }
+
+    parts = str_split(content, ";")
+    if final == "~" {
+        if len(content) == 0 { return map_new() }
+        code = parts[0]
+        mod = 1
+        if len(parts) > 1 { mod = term_parse_int(parts[1], 1) }
+        name = term_tilde_key_name(code)
+        if len(name) == 0 { return map_new() }
+        return term_event_key(term_mod_prefix(mod) + name, "")
+    }
+
+    letter = final
+    mod = 1
+    if len(content) > 0 {
+        if len(parts) >= 2 and parts[0] == "1" {
+            mod = term_parse_int(parts[1], 1)
+        } else {
+            return map_new()
+        }
+    }
+    if final == "Z" {
+        return term_event_key("shift_tab", "")
+    }
+    name = term_letter_key_name(letter)
+    if len(name) == 0 { return map_new() }
+    return term_event_key(term_mod_prefix(mod) + name, "")
+}
+
+function term_utf8_len(string first) {
+    if first >= "\xF0" { return 4 }
+    if first >= "\xE0" { return 3 }
+    if first >= "\xC0" { return 2 }
+    return 1
+}
+
+function term_letter_at(string text, int index) {
+    if index < 0 or index >= 26 { return "" }
+    return str_substr("abcdefghijklmnopqrstuvwxyz", index, 1)
+}
+
+function term_control_name(string ch) {
+    if ch == "\x00" { return "ctrl_space" }
+    index = str_index_of("\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a", ch)
+    if index >= 0 {
+        letter = term_letter_at(ch, index)
+        if len(letter) > 0 { return "ctrl_" + letter }
+    }
+    if ch == "\x1c" { return "ctrl_backslash" }
+    if ch == "\x1d" { return "ctrl_bracket" }
+    if ch == "\x1e" { return "ctrl_caret" }
+    if ch == "\x1f" { return "ctrl_underscore" }
+    return ""
+}
+
+function term_extract_impl(string buffer, bool flush) {
+    n = len(buffer)
+    i = 0
+    acc = ""
+    rest = ""
+    done = false
+
+    while i < n and not done {
+        ch = str_substr(buffer, i, 1)
+
+        if ch == "\x1b" {
+            if i + 1 >= n {
+                if flush {
+                    acc = term_event_json(acc, term_event_key("esc", ""))
+                    i += 1
+                } else {
+                    rest = str_substr(buffer, i, n - i)
+                    done = true
+                }
+            } else {
+                nxt = str_substr(buffer, i + 1, 1)
+                if nxt == "[" {
+                    if i + 2 >= n {
+                        if flush {
+                            acc = term_event_json(acc, term_event_key("esc", ""))
+                            i += 1
+                        } else {
+                            rest = str_substr(buffer, i, n - i)
+                            done = true
+                        }
+                    } else {
+                        j = i + 2
+                        found = false
+                        while j < n and not found {
+                            c = str_substr(buffer, j, 1)
+                            if c >= "@" and c <= "~" { found = true } else { j += 1 }
+                        }
+                        if not found {
+                            if flush {
+                                acc = term_event_json(acc, term_event_key("esc", ""))
+                                i += 1
+                            } else {
+                                rest = str_substr(buffer, i, n - i)
+                                done = true
+                            }
+                        } else {
+                            content = str_substr(buffer, i + 2, j - i - 2)
+                            final = str_substr(buffer, j, 1)
+                            event = term_parse_csi(content, final)
+                            if map_len(event) > 0 {
+                                acc = term_event_json(acc, event)
+                            }
+                            i = j + 1
+                        }
+                    }
+                } else if nxt == "O" {
+                    if i + 2 >= n {
+                        if flush {
+                            acc = term_event_json(acc, term_event_key("esc", ""))
+                            i += 1
+                        } else {
+                            rest = str_substr(buffer, i, n - i)
+                            done = true
+                        }
+                    } else {
+                        letter = str_substr(buffer, i + 2, 1)
+                        name = term_letter_key_name(letter)
+                        if len(name) > 0 {
+                            acc = term_event_json(acc, term_event_key(name, ""))
+                        }
+                        i += 3
+                    }
+                } else if nxt == "\x1b" {
+                    acc = term_event_json(acc, term_event_key("esc", ""))
+                    i += 1
+                } else if nxt >= " " and nxt != "\x7f" {
+                    length = 1
+                    if nxt >= "\x80" { length = term_utf8_len(nxt) }
+                    if i + 1 + length > n {
+                        if flush {
+                            altText = str_substr(buffer, i + 1, n - i - 1)
+                            acc = term_event_json(acc, term_event_key("alt_" + altText, altText))
+                            i = n
+                        } else {
+                            rest = str_substr(buffer, i, n - i)
+                            done = true
+                        }
+                    } else {
+                        altText = str_substr(buffer, i + 1, length)
+                        acc = term_event_json(acc, term_event_key("alt_" + altText, altText))
+                        i += 1 + length
+                    }
+                } else {
+                    acc = term_event_json(acc, term_event_key("esc", ""))
+                    i += 1
+                }
+            }
+        } else if ch == "\r" {
+            if i + 1 < n and str_substr(buffer, i + 1, 1) == "\n" { i += 2 } else { i += 1 }
+            acc = term_event_json(acc, term_event_key("enter", ""))
+        } else if ch == "\n" {
+            acc = term_event_json(acc, term_event_key("enter", ""))
+            i += 1
+        } else if ch == "\t" {
+            acc = term_event_json(acc, term_event_key("tab", ""))
+            i += 1
+        } else if ch == "\x7f" or ch == "\x08" {
+            acc = term_event_json(acc, term_event_key("backspace", ""))
+            i += 1
+        } else if ch < " " {
+            name = term_control_name(ch)
+            if len(name) > 0 {
+                acc = term_event_json(acc, term_event_key(name, ""))
+            }
+            i += 1
+        } else if ch >= "\x80" {
+            length = term_utf8_len(ch)
+            if i + length > n {
+                if flush {
+                    partial = str_substr(buffer, i, n - i)
+                    acc = term_event_json(acc, term_event_key("char", partial))
+                    i = n
+                } else {
+                    rest = str_substr(buffer, i, n - i)
+                    done = true
+                }
+            } else {
+                character = str_substr(buffer, i, length)
+                acc = term_event_json(acc, term_event_key("char", character))
+                i += length
+            }
+        } else {
+            acc = term_event_json(acc, term_event_key("char", ch))
+            i += 1
+        }
+    }
+
+    result = map_new()
+    map_set(result, "events", json_parse("[" + acc + "]"))
+    map_set(result, "rest", rest)
+    return result
+}
+
+// Extracts complete key/mouse events from raw terminal bytes.  An incomplete
+// trailing escape sequence or UTF-8 character is left in `rest`.
+function term_extract_keys(string buffer) {
+    return term_extract_impl(buffer, false)
+}
+
+// Flushes pending bytes, treating an incomplete escape or UTF-8 sequence as
+// literal input (useful after an input timeout).
+function term_flush_keys(string buffer) {
+    return term_extract_impl(buffer, true)
+}
+
+// Reads raw bytes for up to timeoutMs and returns a map with:
+//   events : array of normalized key/mouse event maps
+//   rest   : incomplete trailing input to pass to the next call
+//   raw    : raw bytes read in this call
+function term_poll(string buffer, int timeoutMs) {
+    chunk = term_read(timeoutMs)
+    parsed = term_extract_keys(buffer + chunk)
+    map_set(parsed, "raw", chunk)
+    return parsed
+}
+
+function term_is_key(map event, string name) {
+    return event["type"] == "key" and event["name"] == name
+}
+
+function term_is_mouse(map event) {
+    return event["type"] == "mouse"
+}

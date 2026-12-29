@@ -732,7 +732,7 @@ Events are polled without callbacks: `0` none/timeout, `1` quit, `2` key_down, `
 ### Imports, Built-in Modules, and Native FFI
 
 - **File imports**: `import "path.rh"` parses the target file and expands its top-level statements at the import site before analysis. Paths are resolved relative to the importing file (or the current directory when there is no source path). Duplicate imports are loaded once, and circular imports are rejected with a syntax error. Imported functions are ordinary user code, not trusted stdlib: guards, risk analysis, and `sysAccess` rules still apply, and imported files cannot declare `sysAccess` or `accessibleMemory`.
-- **Built-in modules**: `import std` and `import gui` are accepted as top-level declarations (stdlib is always auto-injected). `import net` reports that the module is not available, and unknown module names are rejected by the analyzer.
+- **Built-in modules**: `import std`, `import gui`, `import net`, and `import term` are accepted as top-level declarations (stdlib is always auto-injected; `net` and `term` inject their embedded trusted wrappers only when imported). Unknown module names are rejected by the analyzer.
 - **Dynamic libraries / FFI**: core builtins `sys_lib_open(path)`, `sys_lib_symbol(library, name)`, `sys_lib_call_int(symbol, arg1, ... arg6)`, and `sys_lib_close(library)` load a shared library (`.dll`/`.so`/`.dylib`), resolve a symbol, call it through the C ABI with up to six signed 32-bit integer arguments and a 32-bit integer return value, and unload it. These builtins require `--sys-access` or `sysAccess = true`. Invalid handles and malformed paths/names follow the existing guard/`--no-guards` sentinel (`-1`) behavior. All OS-specific loading code lives in the platform layer (`LoadLibraryW`/`GetProcAddress` on Win32, `dlopen`/`dlsym` on POSIX).
 
 ## Stage 16 Features
@@ -778,6 +778,20 @@ raha risk untrust <package-dir> --project <dir>
 ```
 
 Cache format version is now `6`. Cache keys include the risk-package algorithm version and a fingerprint of package source/data/model hashes and trust state, and cached risk records carry package attribution/score/trust fields that are validated on read, so package updates and trust changes invalidate stale cache entries. A complete sample package is in `examples/packages/math` with a usage example in `examples/risk_package_use.rh` (`raha examples/risk_package_use.rh --risk --risk-debug=both`).
+
+## Stage 18 Features
+
+### Terminal / TUI Primitives (`import term`)
+
+TUI support is provided as OS-level terminal primitives plus a standard-library module, not as a framework under `frameworks/`. The neutral platform interface in `src/platform.hpp` exposes `sys_term_isatty`, `sys_term_width`, `sys_term_height`, `sys_term_raw_enable`, `sys_term_raw_disable`, `sys_term_restore`, `sys_term_read(timeoutMs)`, and `sys_term_write(text)`. Windows uses Console modes with virtual-terminal processing (`src/platform_win32.cpp`); POSIX uses `termios`, `ioctl(TIOCGWINSZ)`, and `poll` (`src/platform_posix.cpp`). Direct access to these builtins requires `sysAccess = true` or `--sys-access`.
+
+`stdlib/term.rh` is embedded and injected only when a program contains `import term`. Its trusted wrappers expose:
+
+- Terminal lifecycle and inspection: `term_enter`, `term_leave`, `term_restore`, `term_isatty`, `term_width`, `term_height`, `term_size`, `term_poll_size`, `term_raw_enter`, `term_raw_leave`, `term_read`, `term_write`.
+- Pure ANSI builders: styles (`term_reset`, `term_bold`, `term_dim`, `term_italic`, `term_underline`, `term_reverse`), 16-color and 24-bit colors (`term_fg`, `term_bg`, `term_fg_rgb`, `term_bg_rgb`), screen/line clearing, cursor movement, alternate screen, mouse enable/disable, `term_repeat`, `term_progress`, and `term_clear_line_text`.
+- Pure input parsing: `term_extract_keys`, `term_flush_keys`, and `term_poll` decode raw bytes into normalized `key` and `mouse` event maps. Keys include arrows, Home/End, Insert/Delete, PageUp/PageDown, F1-F12, Enter/Tab/Backspace/Esc, Ctrl combinations, Alt combinations, and UTF-8 characters; modified CSI arrows and SGR mouse press/release/drag/wheel events are recognized. Incomplete trailing escape sequences or UTF-8 characters stay in `rest` until more input arrives or `term_flush_keys` is called. `term_is_key` and `term_is_mouse` inspect events.
+
+Raw mode is coordinated with interpreter output buffering: `sys_term_write` flushes buffered `print` output before writing, and the interpreter calls `sys_term_restore` on normal completion, `sys_exit`, runtime errors, and destruction. The platform layer also registers an idempotent `atexit` restore that resets styles, disables mouse/bracketed-paste modes, shows the cursor, leaves the alternate screen, and restores the saved terminal modes. Pure rendering and parser tests plus CLI import/analyze coverage live in `tests/test_terminal.cpp`.
 
 ## Examples
 

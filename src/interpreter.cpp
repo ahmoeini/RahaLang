@@ -243,6 +243,7 @@ Interpreter::~Interpreter() {
         } catch (...) {
         }
     }
+    restoreTerminal();
 }
 
 void Interpreter::flushOutput() const {
@@ -553,6 +554,8 @@ void Interpreter::closeOpenSockets() {
     socketHandles_.clear();
 }
 
+void Interpreter::restoreTerminal() { platform::sysTermRestore(); }
+
 [[noreturn]] void Interpreter::sysGuardFail(const std::string& operation,
                                             const std::string& reason, int line,
                                             int col) const {
@@ -713,6 +716,7 @@ Interpreter::Cell& Interpreter::derefCell(const Value& pointerValue, int line, i
 }
 
 void Interpreter::run(const Program& program, const std::string& cliStart) {
+    restoreTerminal();
     closeOpenSockets();
     closeOpenFileHandles();
     closeOpenWindows();
@@ -751,6 +755,7 @@ void Interpreter::run(const Program& program, const std::string& cliStart) {
         }
     } catch (const SysExitSignal& signal) {
         flushOutput();
+        restoreTerminal();
         cleanupLeaks();
         if (dataCollector_ != nullptr) dataCollector_->beginRun();
         closeOpenSockets();
@@ -761,6 +766,7 @@ void Interpreter::run(const Program& program, const std::string& cliStart) {
         return;
     } catch (...) {
         flushOutput();
+        restoreTerminal();
         closeOpenSockets();
         closeOpenFileHandles();
         closeOpenWindows();
@@ -768,6 +774,7 @@ void Interpreter::run(const Program& program, const std::string& cliStart) {
         throw;
     }
     flushOutput();
+    restoreTerminal();
     cleanupLeaks();
     closeOpenFileHandles();
     closeOpenWindows();
@@ -2927,6 +2934,60 @@ Interpreter::CallResult Interpreter::invokeSysBuiltin(
         if (!result.ok()) return CallResult{true, Value(-1LL)};
         return CallResult{true, Value(0LL)};
     }
+    if (callee == "sys_term_isatty") {
+        ensureArgs(0);
+        platform::SysResult result = platform::sysTermIsTty();
+        if (!result.ok()) return CallResult{true, Value(false)};
+        return CallResult{true, Value(result.value != 0)};
+    }
+    if (callee == "sys_term_width" || callee == "sys_term_height") {
+        ensureArgs(0);
+        platform::SysResult result = callee == "sys_term_width" ? platform::sysTermWidth()
+                                                               : platform::sysTermHeight();
+        if (!result.ok()) return CallResult{true, Value(0LL)};
+        return CallResult{true, Value(result.value)};
+    }
+    if (callee == "sys_term_raw_enable" || callee == "sys_term_raw_disable" ||
+        callee == "sys_term_restore") {
+        ensureArgs(0);
+        platform::SysResult result = callee == "sys_term_raw_enable"
+                                         ? platform::sysTermRawEnable()
+                                         : callee == "sys_term_raw_disable"
+                                               ? platform::sysTermRawDisable()
+                                               : platform::sysTermRestore();
+        if (!result.ok()) return CallResult{true, Value(-1LL)};
+        return CallResult{true, Value(0LL)};
+    }
+    if (callee == "sys_term_read") {
+        ensureArgs(1);
+        long long timeoutMs = 0;
+        if (!timeoutArg(0, timeoutMs)) return CallResult{true, Value(std::string{})};
+        platform::TextResult result = platform::sysTermRead(timeoutMs);
+        if (!result.ok()) {
+            if (result.status == platform::SystemStatus::InvalidArgument) {
+                invalid("invalid terminal read timeout");
+            }
+            return CallResult{true, Value(std::string{})};
+        }
+        return CallResult{true, Value(result.value)};
+    }
+    if (callee == "sys_term_write") {
+        ensureArgs(1);
+        std::string data = stringArg(0);
+        if (!data.empty() && !platform::isValidOsText(data)) {
+            invalid("invalid terminal text (not valid UTF-8 / contains NUL)");
+            return CallResult{true, Value(-1LL)};
+        }
+        flushOutput();
+        platform::SysResult result = platform::sysTermWrite(data);
+        if (!result.ok()) {
+            if (result.status == platform::SystemStatus::InvalidArgument) {
+                invalid("invalid terminal text");
+            }
+            return CallResult{true, Value(-1LL)};
+        }
+        return CallResult{true, Value(result.value)};
+    }
     fail(expr.line, expr.col, "unknown built-in '" + callee + "'");
 }
 
@@ -3382,7 +3443,10 @@ Interpreter::CallResult Interpreter::invokeCall(CallExpr& expr,
         "sys_net_tcp_send", "sys_net_tcp_recv", "sys_net_tcp_shutdown",
         "sys_net_wait", "sys_net_udp_bind", "sys_net_udp_send", "sys_net_udp_recv",
         "sys_net_last_peer_ip", "sys_net_last_peer_port", "sys_net_local_port",
-        "sys_net_resolve", "sys_net_close"};
+        "sys_net_resolve", "sys_net_close",
+        "sys_term_isatty", "sys_term_width", "sys_term_height",
+        "sys_term_raw_enable", "sys_term_raw_disable", "sys_term_restore",
+        "sys_term_read", "sys_term_write"};
     if (kSysBuiltins.find(expr.callee) != kSysBuiltins.end() &&
         (forceBuiltin || !userFunction)) {
         if (!forceBuiltin && !sysAccessEnabled_) {

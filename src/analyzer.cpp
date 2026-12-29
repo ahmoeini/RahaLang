@@ -1018,9 +1018,13 @@ bool Analyzer::analyzeImport(ImportStmt& stmt) {
         error(stmt.line, stmt.col,
               "file import '" + stmt.target + "' was not expanded before analysis");
     }
-    if (stmt.target == "std" || stmt.target == "gui" || stmt.target == "net") return false;
+    if (stmt.target == "std" || stmt.target == "gui" || stmt.target == "net" ||
+        stmt.target == "term") {
+        return false;
+    }
     error(stmt.line, stmt.col,
-          "unknown built-in module '" + stmt.target + "' (available: std, gui, net)");
+          "unknown built-in module '" + stmt.target +
+              "' (available: std, gui, net, term)");
 }
 
 bool Analyzer::analyzeExprStmt(ExprStmt& stmt) {
@@ -1604,7 +1608,10 @@ StaticType Analyzer::analyzeCall(CallExpr& expr) {
         "sys_net_tcp_send", "sys_net_tcp_recv", "sys_net_tcp_shutdown",
         "sys_net_wait", "sys_net_udp_bind", "sys_net_udp_send", "sys_net_udp_recv",
         "sys_net_last_peer_ip", "sys_net_last_peer_port", "sys_net_local_port",
-        "sys_net_resolve", "sys_net_close"};
+        "sys_net_resolve", "sys_net_close",
+        "sys_term_isatty", "sys_term_width", "sys_term_height",
+        "sys_term_raw_enable", "sys_term_raw_disable", "sys_term_restore",
+        "sys_term_read", "sys_term_write"};
 
     if (kSysBuiltins.find(expr.callee) != kSysBuiltins.end() &&
         (currentTrustedStdlib_ || !userFunction)) {
@@ -1844,6 +1851,26 @@ StaticType Analyzer::analyzeCall(CallExpr& expr) {
             requireString(1);
             requireInt(2);
             requireString(3);
+            return typeOf(StaticTypeKind::Int);
+        }
+        if (expr.callee == "sys_term_isatty") {
+            expectArgs(0);
+            return typeOf(StaticTypeKind::Bool);
+        }
+        if (expr.callee == "sys_term_width" || expr.callee == "sys_term_height" ||
+            expr.callee == "sys_term_raw_enable" || expr.callee == "sys_term_raw_disable" ||
+            expr.callee == "sys_term_restore") {
+            expectArgs(0);
+            return typeOf(StaticTypeKind::Int);
+        }
+        if (expr.callee == "sys_term_read") {
+            expectArgs(1);
+            requireInt(0);
+            return typeOf(StaticTypeKind::String);
+        }
+        if (expr.callee == "sys_term_write") {
+            expectArgs(1);
+            requireString(0);
             return typeOf(StaticTypeKind::Int);
         }
     }

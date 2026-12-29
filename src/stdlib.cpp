@@ -31,6 +31,16 @@ const std::string& embeddedNetModuleHash() {
     return hash;
 }
 
+const std::string& embeddedTermModuleSource() {
+    static const std::string source = kEmbeddedTermModuleSource;
+    return source;
+}
+
+const std::string& embeddedTermModuleHash() {
+    static const std::string hash = kEmbeddedTermModuleHash;
+    return hash;
+}
+
 bool programRequestsSysAccess(const Program& program) {
     for (const auto& stmt : program.statements) {
         if (auto* decl = dynamic_cast<const SysAccessDecl*>(stmt.get())) {
@@ -100,6 +110,10 @@ void injectStdlib(Program& program) {
     if (!program.netModuleInjected && programImportsModule(program, "net")) {
         injectModule(program, embeddedNetModuleSource());
         program.netModuleInjected = true;
+    }
+    if (!program.termModuleInjected && programImportsModule(program, "term")) {
+        injectModule(program, embeddedTermModuleSource());
+        program.termModuleInjected = true;
     }
 }
 

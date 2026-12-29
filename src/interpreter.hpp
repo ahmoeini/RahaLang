@@ -212,6 +212,7 @@ private:
     void closeOpenFileHandles();
     void closeOpenWindows();
     void closeOpenSockets();
+    void restoreTerminal();
     [[noreturn]] void sysGuardFail(const std::string& operation, const std::string& reason,
                                    int line, int col) const;
     void noteEffect(const std::string& effect);

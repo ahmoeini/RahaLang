@@ -169,10 +169,33 @@ net_close(listener)</code></pre>
       environment and time (<code>sys_get_env</code>, <code>sys_time</code>,
       <code>sys_sleep</code>), networking (<code>sys_net_tcp_*</code>,
       <code>sys_net_udp_*</code>), and GUI (<code>sys_create_window</code> and more).
-      Safe wrappers live in <code>stdlib/std.rh</code> and <code>stdlib/net.rh</code>.
+      Safe wrappers live in <code>stdlib/std.rh</code>, <code>stdlib/net.rh</code>, and
+      <code>stdlib/term.rh</code>.
     </p>
   </section>
 
+  <section>
+    <h2>Terminal and TUI Module</h2>
+    <pre><code>import term
+
+if term_enter() {
+    term_write(term_move(1, 1) + term_fg(2) + "Hello" + term_reset())
+    term_write(term_progress(3, 4, 4))
+    term_leave()
+}</code></pre>
+    <p>
+      The <code>term</code> module from <code>stdlib/term.rh</code> is injected only when
+      <code>import term</code> is used and is built on the OS-level
+      <code>sys_term_*</code> primitives. ANSI builders (color, style, cursor movement,
+      alternate screen, mouse) and a pure input parser
+      (<code>term_extract_keys</code>, <code>term_flush_keys</code>,
+      <code>term_poll</code>) normalize <code>key</code> and <code>mouse</code> events
+      into maps. Raw mode and the alternate screen are restored automatically at the end
+      of execution, on <code>sys_exit</code>, and on runtime errors, and direct access to
+      <code>sys_term_*</code> requires <code>sysAccess = true</code> or
+      <code>--sys-access</code>.
+    </p>
+  </section>
 
 
   <section>

@@ -133,5 +133,21 @@ SysResult sysNetLastPeerPort(long long handle);
 SysResult sysNetLocalPort(long long handle);
 TextResult sysNetResolve(const std::string& host);
 SysResult sysNetClose(long long handle);
+
+// Terminals / TTYs.  These primitives only expose OS-level terminal state and
+// raw byte I/O; ANSI rendering and escape-sequence parsing live in the
+// standard library (`stdlib/term.rh`).  Timeout arguments use the same
+// convention as the network primitives: -1 waits forever, 0 polls, >0 is
+// milliseconds.  sysTermRestore is idempotent and is also called by the
+// interpreter during shutdown/error cleanup so a failed program never leaves
+// the user's terminal in raw mode.
+SysResult sysTermIsTty();
+SysResult sysTermWidth();
+SysResult sysTermHeight();
+SysResult sysTermRawEnable();
+SysResult sysTermRawDisable();
+SysResult sysTermRestore();
+TextResult sysTermRead(long long timeoutMs);
+SysResult sysTermWrite(const std::string& data);
 }  // namespace platform
 }  // namespace raha

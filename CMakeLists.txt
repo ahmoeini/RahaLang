@@ -37,21 +37,27 @@ endif()
 
 set(RAHA_STDLIB_PATH "${CMAKE_CURRENT_SOURCE_DIR}/stdlib/std.rh")
 set(RAHA_NET_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/stdlib/net.rh")
+set(RAHA_TERM_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/stdlib/term.rh")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-    "${RAHA_STDLIB_PATH}" "${RAHA_NET_MODULE_PATH}")
+    "${RAHA_STDLIB_PATH}" "${RAHA_NET_MODULE_PATH}" "${RAHA_TERM_MODULE_PATH}")
 file(READ "${RAHA_STDLIB_PATH}" RAHA_STDLIB_SOURCE)
 string(REPLACE "\r\n" "\n" RAHA_STDLIB_SOURCE "${RAHA_STDLIB_SOURCE}")
 string(SHA256 RAHA_STDLIB_HASH "${RAHA_STDLIB_SOURCE}")
 file(READ "${RAHA_NET_MODULE_PATH}" RAHA_NET_MODULE_SOURCE)
 string(REPLACE "\r\n" "\n" RAHA_NET_MODULE_SOURCE "${RAHA_NET_MODULE_SOURCE}")
 string(SHA256 RAHA_NET_MODULE_HASH "${RAHA_NET_MODULE_SOURCE}")
+file(READ "${RAHA_TERM_MODULE_PATH}" RAHA_TERM_MODULE_SOURCE)
+string(REPLACE "\r\n" "\n" RAHA_TERM_MODULE_SOURCE "${RAHA_TERM_MODULE_SOURCE}")
+string(SHA256 RAHA_TERM_MODULE_HASH "${RAHA_TERM_MODULE_SOURCE}")
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/generated")
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/generated/stdlib_embed.hpp"
 "#pragma once\n\n"
 "inline const char* const kEmbeddedStdlibSource = R\"RAHASTDLIB(${RAHA_STDLIB_SOURCE})RAHASTDLIB\";\n"
 "inline const char* const kEmbeddedStdlibHash = \"${RAHA_STDLIB_HASH}\";\n"
 "inline const char* const kEmbeddedNetModuleSource = R\"RAHANETMODULE(${RAHA_NET_MODULE_SOURCE})RAHANETMODULE\";\n"
-"inline const char* const kEmbeddedNetModuleHash = \"${RAHA_NET_MODULE_HASH}\";\n")
+"inline const char* const kEmbeddedNetModuleHash = \"${RAHA_NET_MODULE_HASH}\";\n"
+"inline const char* const kEmbeddedTermModuleSource = R\"RAHATERMMODULE(${RAHA_TERM_MODULE_SOURCE})RAHATERMMODULE\";\n"
+"inline const char* const kEmbeddedTermModuleHash = \"${RAHA_TERM_MODULE_HASH}\";\n")
 
 add_library(raha_core STATIC
     ${RAHA_PLATFORM_SOURCE}
@@ -119,6 +125,7 @@ add_executable(raha_tests
     tests/test_stage14.cpp
     tests/test_stage15.cpp
     tests/test_stage16.cpp
+    tests/test_terminal.cpp
     tests/test_prerequisites.cpp
     tests/test_frameworks.cpp
 )

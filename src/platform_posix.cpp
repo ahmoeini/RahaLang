@@ -11,8 +11,10 @@
 #include <netdb.h>
 #include <netinet/in.h>
 #include <poll.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/types.h>
+#include <termios.h>
 #include <map>
 #include <string>
 #include <sys/stat.h>
@@ -1371,6 +1373,165 @@ SysResult sysNetClose(long long handle) {
     netSocketTable().erase(it);
     if (fd >= 0) ::close(fd);
     return SysResult{0, SystemStatus::Ok};
+}
+
+namespace {
+
+struct TerminalState {
+    bool rawActive = false;
+    bool atexitRegistered = false;
+    termios savedModes;
+};
+
+TerminalState& terminalState() {
+    static TerminalState state;
+    return state;
+}
+
+bool writeAllFd(int fd, const char* data, std::size_t size, std::size_t& written) {
+    written = 0;
+    while (written < size) {
+        ssize_t count = ::write(fd, data + written, size - written);
+        if (count < 0) {
+            if (errno == EINTR) continue;
+            return false;
+        }
+        if (count == 0) return false;
+        written += static_cast<std::size_t>(count);
+    }
+    return true;
+}
+
+void restoreTerminalAtExit() { sysTermRestore(); }
+
+const char* const kTerminalRestoreSequence =
+    "\x1b[0m\x1b[?1000l\x1b[?1006l\x1b[?2004l\x1b[?25h\x1b[?1049l";
+
+}  // namespace
+
+SysResult sysTermIsTty() {
+    return SysResult{::isatty(STDIN_FILENO) && ::isatty(STDOUT_FILENO) ? 1LL : 0LL,
+                     SystemStatus::Ok};
+}
+
+SysResult sysTermWidth() {
+    winsize ws;
+    std::memset(&ws, 0, sizeof(ws));
+    if (::ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_col > 0) {
+        return SysResult{static_cast<long long>(ws.ws_col), SystemStatus::Ok};
+    }
+    std::memset(&ws, 0, sizeof(ws));
+    if (::ioctl(STDIN_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_col > 0) {
+        return SysResult{static_cast<long long>(ws.ws_col), SystemStatus::Ok};
+    }
+    return SysResult{0, SystemStatus::Ok};
+}
+
+SysResult sysTermHeight() {
+    winsize ws;
+    std::memset(&ws, 0, sizeof(ws));
+    if (::ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_row > 0) {
+        return SysResult{static_cast<long long>(ws.ws_row), SystemStatus::Ok};
+    }
+    std::memset(&ws, 0, sizeof(ws));
+    if (::ioctl(STDIN_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_row > 0) {
+        return SysResult{static_cast<long long>(ws.ws_row), SystemStatus::Ok};
+    }
+    return SysResult{0, SystemStatus::Ok};
+}
+
+SysResult sysTermRawEnable() {
+    TerminalState& state = terminalState();
+    if (state.rawActive) return SysResult{0, SystemStatus::Ok};
+    if (!::isatty(STDIN_FILENO)) {
+        return SysResult{-1, SystemStatus::Unsupported};
+    }
+    if (::tcgetattr(STDIN_FILENO, &state.savedModes) != 0) {
+        return SysResult{-1, SystemStatus::IoError};
+    }
+    termios raw = state.savedModes;
+    raw.c_iflag &= ~static_cast<tcflag_t>(BRKINT | ICRNL | INPCK | ISTRIP | IXON);
+    raw.c_oflag &= ~static_cast<tcflag_t>(OPOST);
+    raw.c_cflag |= static_cast<tcflag_t>(CS8);
+    raw.c_lflag &= ~static_cast<tcflag_t>(ECHO | ICANON | IEXTEN | ISIG);
+    raw.c_cc[VMIN] = 0;
+    raw.c_cc[VTIME] = 0;
+    if (::tcsetattr(STDIN_FILENO, TCSAFLUSH, &raw) != 0) {
+        return SysResult{-1, SystemStatus::IoError};
+    }
+    state.rawActive = true;
+    if (!state.atexitRegistered) {
+        state.atexitRegistered = true;
+        std::atexit(restoreTerminalAtExit);
+    }
+    return SysResult{0, SystemStatus::Ok};
+}
+
+SysResult sysTermRawDisable() {
+    TerminalState& state = terminalState();
+    if (!state.rawActive) return SysResult{0, SystemStatus::Ok};
+    if (::tcsetattr(STDIN_FILENO, TCSAFLUSH, &state.savedModes) != 0) {
+        return SysResult{-1, SystemStatus::IoError};
+    }
+    state.rawActive = false;
+    return SysResult{0, SystemStatus::Ok};
+}
+
+SysResult sysTermRestore() {
+    TerminalState& state = terminalState();
+    if (!state.rawActive) return SysResult{0, SystemStatus::Ok};
+    if (::isatty(STDOUT_FILENO)) {
+        std::size_t written = 0;
+        writeAllFd(STDOUT_FILENO, kTerminalRestoreSequence,
+                   std::strlen(kTerminalRestoreSequence), written);
+    }
+    return sysTermRawDisable();
+}
+
+TextResult sysTermRead(long long timeoutMs) {
+    if (timeoutMs < -1 || timeoutMs > 3600000) {
+        return failText(SystemStatus::InvalidArgument);
+    }
+    pollfd pfd;
+    pfd.fd = STDIN_FILENO;
+    pfd.events = POLLIN;
+    pfd.revents = 0;
+    int ready = 0;
+    do {
+        ready = ::poll(&pfd, 1, static_cast<int>(timeoutMs));
+    } while (ready < 0 && errno == EINTR);
+    if (ready == 0) return TextResult{"", SystemStatus::Ok};
+    if (ready < 0) return failText(SystemStatus::IoError);
+    if ((pfd.revents & (POLLIN | POLLHUP)) == 0) {
+        if ((pfd.revents & POLLERR) != 0) return failText(SystemStatus::IoError);
+        return TextResult{"", SystemStatus::Ok};
+    }
+    char buffer[4096];
+    ssize_t count = 0;
+    do {
+        count = ::read(STDIN_FILENO, buffer, sizeof(buffer));
+    } while (count < 0 && errno == EINTR);
+    if (count < 0) {
+        if (errno == EAGAIN || errno == EWOULDBLOCK) {
+            return TextResult{"", SystemStatus::Ok};
+        }
+        return failText(SystemStatus::IoError);
+    }
+    if (count == 0) return TextResult{"", SystemStatus::Ok};
+    return TextResult{std::string(buffer, static_cast<std::size_t>(count)),
+                      SystemStatus::Ok};
+}
+
+SysResult sysTermWrite(const std::string& data) {
+    if (!data.empty() && !isValidUtf8Bytes(data)) {
+        return failResult(SystemStatus::InvalidArgument);
+    }
+    std::size_t written = 0;
+    if (!data.empty() &&
+        !writeAllFd(STDOUT_FILENO, data.data(), data.size(), written)) {
+        return failResult(SystemStatus::IoError);
+    }
+    return SysResult{static_cast<long long>(written), SystemStatus::Ok};
 }
 
 }  // namespace platform
