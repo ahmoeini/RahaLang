@@ -988,7 +988,7 @@ build/raha risk trust raha_packages/math --project my_app
 
 ### Website and distribution build
 
-The Persian static project website source lives in `website/` (overview, docs, package manager guide, server/mirror guide, project status, and download page). The `raha_website` build target (built by default) copies it to `build/website`, creates `build/RahaLang.zip`, and places a copy at `build/website/downloads/RahaLang.zip` for the download page. The site has no external dependencies and can be served by the Raha registry server via `RAHA_PM_WEBROOT=build/website` or by any static web server/CDN.
+The English static project website source lives in `website/` (overview, docs, package manager guide, server/mirror guide, and OS-aware download page). The `raha_website` build target (built by default) copies it to `build/website`, creates `build/RahaLang.zip`, and places a copy at `build/website/downloads/RahaLang.zip` for the download page. The site has no external dependencies and can be served by the Raha registry server via `RAHA_PM_WEBROOT=build/website` or by any static web server/CDN.
 
 ### Tests
 

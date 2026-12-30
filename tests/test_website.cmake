@@ -3,7 +3,7 @@ if(NOT DEFINED BUILD_DIR)
 endif()
 
 set(website "${BUILD_DIR}/website")
-foreach(required index.html docs.html packages.html server.html download.html status.html style.css downloads/RahaLang.zip)
+foreach(required index.html docs.html packages.html server.html download.html style.css download.js downloads/RahaLang.zip)
     if(NOT EXISTS "${website}/${required}")
         message(FATAL_ERROR "Missing website output: ${required}")
     endif()

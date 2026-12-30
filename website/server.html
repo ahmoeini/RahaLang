@@ -15,7 +15,6 @@
       <a href="docs.html">Docs</a>
       <a href="packages.html">Package Manager</a>
       <a class="active" href="server.html">Server &amp; Mirrors</a>
-      <a href="status.html">Project Status</a>
       <a href="download.html">Download</a>
     </nav>
   </div>
@@ -28,6 +27,37 @@
     routes and static files using the framework's router and middleware; that simplicity
     makes it easy for anyone to run a complete mirror.
   </p>
+
+  <section>
+    <h2>Default Mirror</h2>
+    <p>
+      The current default public mirror for Raha packages is
+      <code>rhpm.coodeplus.ir</code>. It will move to
+      <code>pm.rahalang.com</code> in the future.
+    </p>
+    <div class="note">
+      Use <code>http://rhpm.coodeplus.ir</code> with package manager commands;
+      version 1 of the registry protocol uses HTTP.
+    </div>
+    <pre><code>build/raha mirror add http://rhpm.coodeplus.ir --name default --project .
+build/raha install math --registry http://rhpm.coodeplus.ir --project .</code></pre>
+  </section>
+
+  <section>
+    <h2>Run Your Own Mirror</h2>
+    <p>
+      If you want to host your own mirror, clone the Raha Lang source repository and
+      use the package manager server in <code>packagemanager-server/</code>:
+    </p>
+    <pre><code>git clone &lt;repository-url&gt; raha-lang
+cd raha-lang
+build/raha packagemanager-server/server.rh</code></pre>
+    <p>
+      The package manager server and its static registry layout are self-contained in
+      that part of the repository, so you can deploy it on your own host and point
+      clients at your mirror.
+    </p>
+  </section>
 
   <section>
     <h2>Running the Server in Raha</h2>
@@ -75,7 +105,7 @@ $env:RAHA_PM_WEBROOT="build\website"
   <section>
     <h2>Building a Complete Mirror</h2>
     <pre><code># Download the entire registry and all packages into one static directory
-build/raha mirror sync http://127.0.0.1:8787 --out my-mirror
+build/raha mirror sync http://rhpm.coodeplus.ir --out my-mirror
 
 # Run an independent server from the mirror
 RAHA_PM_PORT=8788 RAHA_PM_REGISTRY=my-mirror \
@@ -86,7 +116,7 @@ build/raha install math --registry http://127.0.0.1:8788</code></pre>
     <p>
       You can also register a mirror name in the project and then sync using that name:
     </p>
-    <pre><code>build/raha mirror add http://127.0.0.1:8787 --name origin --project .
+    <pre><code>build/raha mirror add http://rhpm.coodeplus.ir --name origin --project .
 build/raha mirror sync origin --out my-mirror --project .</code></pre>
     <p>
       The <code>my-mirror</code> output directory uses the same static registry layout
