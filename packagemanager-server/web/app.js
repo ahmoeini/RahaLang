@@ -94,12 +94,6 @@
       if (res.ok && res.data) {
         state.status = res.data;
         state.dbAvailable = res.data.mysql_available === true;
-        var statusEl = $("serverStatus");
-        if (res.data.mysql_available) {
-          statusEl.textContent = "MySQL " + (res.data.mysql_server || "connected") + " · database " + (res.data.mysql_database || "");
-        } else {
-          statusEl.textContent = "MySQL unavailable — publishing, deleting and accounts are disabled";
-        }
         if (!res.data.mysql_available) {
           setBanner("The registry server cannot reach its MySQL database. Browsing and downloads still work, but sign-in, registration, publishing and deletion are unavailable." + (res.data.mysql_error ? " (" + res.data.mysql_error + ")" : ""));
         }
