@@ -164,25 +164,6 @@ function hash_password(string password, string salt) {
 
 // --- MySQL -------------------------------------------------------------------
 
-function mysql_library_hint() {
-    if get_env("RAHA_MYSQL_LIBRARY") != "" {
-        return
-    }
-    candidates = [
-        "C:/wamp64/bin/mysql/mysql8.0.31/lib/libmysql.dll",
-        "C:/wamp64/bin/mysql/mysql8.0.31/bin/libmysql.dll",
-        "C:/wamp64/bin/mariadb/mariadb10.10.2/lib/libmariadb.dll",
-        "C:/xampp/mysql/bin/libmysql.dll",
-        "/usr/lib/x86_64-linux-gnu/libmysqlclient.so",
-        "/usr/lib/aarch64-linux-gnu/libmysqlclient.so"
-    ]
-    for candidate of candidates {
-        if get_env("RAHA_MYSQL_LIBRARY") == "" and file_exists(candidate) {
-            set_env("RAHA_MYSQL_LIBRARY", candidate)
-        }
-    }
-}
-
 function db_config(string database) {
     cfg = map_new()
     cfg_host = get_env("RAHA_PM_DB_HOST")
@@ -248,7 +229,6 @@ function init_db() {
             db_name = name
         }
     }
-    mysql_library_hint()
     bootstrap = mysql_connect(db_config(""))
     if map_get(bootstrap, "ok", false) == false {
         db_ready = false

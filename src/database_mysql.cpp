@@ -7,13 +7,6 @@
 #include <string>
 #include <vector>
 
-#if defined(_WIN32)
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
-
 namespace raha {
 namespace database {
 
@@ -237,8 +230,12 @@ public:
     std::string unavailableReason() const override {
         if (available_) return {};
         if (!functions_.library.loaded()) {
-            return "libmysqlclient is not installed or not found "
-                   "(set RAHA_MYSQL_LIBRARY to a full path to the shared library)";
+            std::string reason = "libmysqlclient is not installed or not found";
+            if (!functions_.library.error().empty()) {
+                reason += " (" + functions_.library.error() + ")";
+            }
+            reason += " (set RAHA_MYSQL_LIBRARY to a full path to the shared library)";
+            return reason;
         }
         return "libmysqlclient was loaded but required symbols are missing";
     }
