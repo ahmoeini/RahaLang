@@ -950,7 +950,7 @@ TEST_CASE(cache_stage8_tampered_risk_records_are_rejected) {
 
 TEST_CASE(cache_stage9_memory_analysis_roundtrip_and_config) {
     CHECK_EQ(raha::kCacheFormatVersion, 6);
-    CHECK_EQ(std::string(raha::kInterpreterVersion), std::string("raha-0.11.0"));
+    CHECK_EQ(std::string(raha::kInterpreterVersion), std::string("raha-1.0.0"));
 
     raha_test::TempDirectory directory("cache_memory_records");
     const std::string path = directory.file("memory.rh");
@@ -1092,7 +1092,7 @@ TEST_CASE(cache_stage9_memory_analysis_roundtrip_and_config) {
 
 TEST_CASE(cache_stage10_memory_risk_records_roundtrip_and_tamper) {
     CHECK_EQ(raha::kCacheFormatVersion, 6);
-    CHECK_EQ(std::string(raha::kInterpreterVersion), std::string("raha-0.11.0"));
+    CHECK_EQ(std::string(raha::kInterpreterVersion), std::string("raha-1.0.0"));
     CHECK_EQ(raha::kRiskNnVersion, 2);
 
     raha_test::TempDirectory directory("cache_memory_risk");
@@ -1365,3 +1365,4 @@ TEST_CASE(cache_stage12_slot_fallback_and_partial_output) {
     CHECK(fatalSecond.cacheHit);
     CHECK(!fatalSecond.cacheWritten);
 }
+

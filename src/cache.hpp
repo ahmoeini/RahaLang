@@ -14,7 +14,7 @@ namespace raha {
 
 constexpr int kCacheFormatVersion = 6;
 constexpr int kRiskPackageVersion = 1;
-constexpr const char* kInterpreterVersion = "raha-0.11.0";
+constexpr const char* kInterpreterVersion = "raha-1.0.0";
 
 using CacheKeyBytes = std::array<std::uint8_t, 32>;
 

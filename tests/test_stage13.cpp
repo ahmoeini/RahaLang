@@ -568,7 +568,7 @@ TEST_CASE(stage13_cache_sys_access_and_stdlib_hash) {
     CHECK(computeCacheKey(direct, cfgA) != computeCacheKey(direct, cfgB));
     // Existing format/version bumps.
     CHECK_EQ(kCacheFormatVersion, 6);
-    CHECK_EQ(std::string(kInterpreterVersion), std::string("raha-0.11.0"));
+    CHECK_EQ(std::string(kInterpreterVersion), std::string("raha-1.0.0"));
 }
 
 TEST_CASE(stage13_collect_effects_stdlib_and_sys) {
@@ -732,3 +732,4 @@ TEST_CASE(stage13_platform_neutral_core_symbols) {
     CHECK(!platform::isValidOsText(std::string("a\0b", 3)));
     CHECK(!platform::isValidOsText(std::string("\xff", 1)));
 }
+
