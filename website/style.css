@@ -186,9 +186,8 @@ footer {
   text-align: center;
 }
 .home-purple {
-  margin: -42px 0 42px;
-  padding: 42px 36px;
-  border-radius: 24px;
+  margin: -42px calc(50% - 50vw) 42px;
+  padding: 42px max(20px, calc((100vw - 1120px) / 2));
   background:
     radial-gradient(circle at 8% 0%, rgba(139, 92, 246, .34) 0, transparent 38%),
     radial-gradient(circle at 92% 8%, rgba(52, 211, 153, .20) 0, transparent 34%),
@@ -199,7 +198,13 @@ footer {
 .home-purple .hero { padding-top: 12px; }
 .home-purple .hero h1 { color: #ffffff; }
 .home-purple .hero h1 em { color: #34d399; text-shadow: 0 0 26px rgba(52, 211, 153, .25); }
-.home-purple .hero p { color: #c9bfe2; }
+.home-purple .hero p { color: #c9bfe2; margin-bottom: 0; }
+.home-purple .hero .hero-subtitle {
+  font-size: .98rem;
+  color: #c9bfe2;
+  max-width: 780px;
+  margin: 0 0 24px;
+}
 .home-purple .hero .badge {
   background: rgba(244, 114, 182, .14);
   color: #f472b6;
@@ -229,5 +234,8 @@ footer {
 @media (max-width: 640px) {
   nav a { margin-inline-start: 10px; font-size: .88rem; }
   main { padding-top: 24px; }
-  .home-purple { margin-top: -24px; padding-top: 24px; }
+  .home-purple {
+    margin-top: -24px;
+    padding: 24px max(20px, calc((100vw - 1120px) / 2));
+  }
 }
