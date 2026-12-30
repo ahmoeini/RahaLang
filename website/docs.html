@@ -23,16 +23,52 @@
 <main>
   <h1>Raha Lang Documentation</h1>
   <p>
-    This page is a summary of the Raha language features and commands. The complete,
-    more detailed documentation lives in the project's <code>README.md</code> file.
+    This page is a practical guide to the Raha language and its built-in tools.
+    The complete, more detailed reference lives in the project's <code>README.md</code> file.
   </p>
 
-  <section>
-    <h2>Building and Running</h2>
-    <pre><code>cmake -S . -B build
-cmake --build build
-ctest --test-dir build --output-on-failure
-build/raha examples/01_basic.rh</code></pre>
+  <section id="overview">
+    <h2>Overview</h2>
+    <p>
+      Raha is a compact, deterministic programming language and interpreter written in C++17.
+      Its design emphasizes predictable execution: static precondition analysis, runtime guards,
+      nonfatal error recovery, and a deterministic analysis cache. It also includes heuristic
+      and neural risk scoring, safe manual memory, built-in networking and terminal APIs,
+      database modules, a built-in package manager, and a set of Raha frameworks.
+    </p>
+    <p>
+      The interpreter is available under both <code>raha</code> and <code>rh</code>, so either
+      command name works for running programs and package manager commands. The package
+      registry server and frameworks are written in Raha itself.
+    </p>
+  </section>
+
+  <section id="contents">
+    <h2>What's in This Document</h2>
+    <div class="toc">
+      <ul>
+        <li><a href="#running">Running Raha Programs</a></li>
+        <li><a href="#variables">Variables, Types, and Strings</a></li>
+        <li><a href="#control-flow">Control Flow and Functions</a></li>
+        <li><a href="#framework-prerequisites">Framework Prerequisites: First-Class Functions, Maps, and Namespace Imports</a></li>
+        <li><a href="#static-analysis">Static Analysis, Guards, and Risk</a></li>
+        <li><a href="#manual-memory">Manual Memory</a></li>
+        <li><a href="#network-system">Network and System Modules</a></li>
+        <li><a href="#terminal">Terminal and TUI Module</a></li>
+        <li><a href="#databases">Database Modules</a></li>
+        <li><a href="#frameworks">Raha Frameworks</a></li>
+        <li><a href="#security">Security, Cache, and Risk Data</a></li>
+      </ul>
+    </div>
+  </section>
+
+  <section id="running">
+    <h2>Running Raha Programs</h2>
+    <pre><code>raha hello.rh
+rh hello.rh
+raha hello.rh --analyze
+raha hello.rh --risk
+raha hello.rh --risk --risk-debug=both</code></pre>
     <p>
       Interpreter options: <code>--start &lt;name&gt;</code>,
       <code>--no-guards</code>, <code>--strict</code>, <code>--no-cache</code>,
@@ -42,7 +78,7 @@ build/raha examples/01_basic.rh</code></pre>
     </p>
   </section>
 
-  <section>
+  <section id="variables">
     <h2>Variables, Types, and Strings</h2>
     <pre><code>name = "Raha"
 string greeting = "Hello, " + name
@@ -58,7 +94,7 @@ print(greeting, answer, len(greeting), greeting[0])</code></pre>
     </p>
   </section>
 
-  <section>
+  <section id="control-flow">
     <h2>Control Flow and Functions</h2>
     <pre><code>function safe_div(int a, int b) {
     if b == 0 {
@@ -87,7 +123,7 @@ print(safe_div(20, 4))</code></pre>
     </p>
   </section>
 
-  <section>
+  <section id="framework-prerequisites">
     <h2>Framework Prerequisites: First-Class Functions, Maps, and Namespace Imports</h2>
     <pre><code>import "lib/math.rh" as math
 
@@ -122,7 +158,7 @@ print(math.add(1, 2))</code></pre>
     </p>
   </section>
 
-  <section>
+  <section id="static-analysis">
     <h2>Static Analysis, Guards, and Risk</h2>
     <table>
       <tr><th>Command</th><th>Purpose</th></tr>
@@ -140,7 +176,7 @@ print(math.add(1, 2))</code></pre>
     </p>
   </section>
 
-  <section>
+  <section id="manual-memory">
     <h2>Manual Memory</h2>
     <pre><code>accessibleMemory = true
 
@@ -153,7 +189,7 @@ free(h)</code></pre>
     </p>
   </section>
 
-  <section>
+  <section id="network-system">
     <h2>Network and System Modules</h2>
     <pre><code>sysAccess = true
 import net
@@ -174,7 +210,7 @@ net_close(listener)</code></pre>
     </p>
   </section>
 
-  <section>
+  <section id="terminal">
     <h2>Terminal and TUI Module</h2>
     <pre><code>import term
 
@@ -197,7 +233,7 @@ if term_enter() {
     </p>
   </section>
 
-  <section>
+  <section id="databases">
     <h2>Database Modules</h2>
     <pre><code>import sqlite
 
@@ -230,7 +266,7 @@ if conn["ok"] == true {
     </p>
   </section>
 
-  <section>
+  <section id="frameworks">
     <h2>Raha Frameworks</h2>
     <p>
       Five frameworks live as regular Raha packages under <code>frameworks/</code>, each
@@ -249,7 +285,7 @@ build/raha frameworks/cli/example/demo.rh -- greet Raha --loud
 ctest --test-dir build --output-on-failure</code></pre>
   </section>
 
-  <section>
+  <section id="security">
     <h2>Security, Cache, and Risk Data</h2>
     <ul>
       <li>The deterministic analysis cache is stored in <code>.raha_cache/</code> with format version 6 and is invalidated when source, settings, or package state change.</li>

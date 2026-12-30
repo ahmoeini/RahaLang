@@ -23,34 +23,72 @@
 <main>
   <h1>Download Raha Lang</h1>
   <p>
-    The project distribution is built in the <code>build</code> directory. The
-    <code>RahaLang.zip</code> archive contains the build output and this website.
+    Choose the package built for your operating system. The site can detect your
+    platform automatically, or you can pick either download below.
   </p>
 
-  <section class="grid">
-    <article class="card">
-      <h3>Full Package (ZIP)</h3>
-      <p>Download the ready-to-use project output from the build directory.</p>
+  <section class="card download-hero" id="recommended">
+    <span class="badge" id="osBadge">Detecting your system…</span>
+    <h2 id="osTitle">Finding the right download</h2>
+    <p class="muted" id="osMessage">
+      Checking your operating system so we can recommend the right Raha Lang package.
+    </p>
+    <div class="actions">
+      <a class="btn" id="primaryDownload" href="#all-downloads">See downloads</a>
+      <a class="btn secondary" href="#all-downloads">Choose another download</a>
+    </div>
+  </section>
+
+  <section id="all-downloads">
+    <h2>All Downloads</h2>
+    <div class="grid">
+      <article class="card download-card" data-os="windows">
+        <span class="pill" data-os-label="Windows">Windows</span>
+        <h3>Windows Installer</h3>
+        <p>
+          Install Raha Lang on Windows, including both the <code>raha</code> and
+          <code>rh</code> commands.
+        </p>
+        <div class="actions">
+          <a class="btn" href="downloads/RahaLang-windows-installer.exe" download>
+            Download RahaLang-windows-installer.exe
+          </a>
+        </div>
+      </article>
+      <article class="card download-card" data-os="linux">
+        <span class="pill" data-os-label="Linux">Linux</span>
+        <h3>Linux Archive</h3>
+        <p>
+          A portable <code>.tar.gz</code> archive containing the Raha executable
+          and the <code>rh</code> alias.
+        </p>
+        <div class="actions">
+          <a class="btn" href="downloads/RahaLang-linux.tar.gz" download>
+            Download RahaLang-linux.tar.gz
+          </a>
+        </div>
+      </article>
+    </div>
+  </section>
+
+  <section>
+    <h2>Full Package (ZIP)</h2>
+    <div class="card">
+      <p>
+        The complete project distribution is also available as
+        <code>RahaLang.zip</code>, containing the build output and this website.
+      </p>
       <div class="actions">
-        <a class="btn" href="downloads/RahaLang.zip">Download RahaLang.zip</a>
+        <a class="btn secondary" href="downloads/RahaLang.zip" download>Download RahaLang.zip</a>
       </div>
-    </article>
-    <article class="card">
-      <h3>Build from Source</h3>
-      <p>The project builds easily with CMake and a C++17 compiler.</p>
-      <pre><code>cmake -S . -B build
-cmake --build build
-ctest --test-dir build --output-on-failure</code></pre>
-    </article>
+    </div>
   </section>
 
   <section>
     <h2>Requirements</h2>
     <ul>
-      <li>C++17 compiler (MSVC, GCC, or Clang)</li>
-      <li>CMake 3.16 or newer</li>
-      <li>Windows or Linux/POSIX (the platform layer is selected automatically)</li>
-      <li>Python 3 for optional script tests</li>
+      <li>Windows 10 or newer, or a modern Linux distribution</li>
+      <li>C++17 compiler, CMake 3.16+, and Python 3 only when building from source</li>
     </ul>
   </section>
 
@@ -59,6 +97,7 @@ ctest --test-dir build --output-on-failure</code></pre>
     <table>
       <tr><th>Path</th><th>Description</th></tr>
       <tr><td><code>build/raha</code> or <code>build/raha.exe</code></td><td>Main interpreter and CLI, including the package manager</td></tr>
+      <tr><td><code>build/rh</code> or <code>build/rh.exe</code></td><td>Short alias executable for the same interpreter</td></tr>
       <tr><td><code>build/raha_tests</code></td><td>C++ unit and integration tests</td></tr>
       <tr><td><code>build/website/</code></td><td>This static website (built by the <code>raha_website</code> target)</td></tr>
       <tr><td><code>packagemanager-server/</code></td><td>Registry server written in Raha</td></tr>
@@ -78,5 +117,6 @@ ctest --test-dir build --output-on-failure</code></pre>
   </section>
 </main>
 <footer>Raha Lang · Download</footer>
+<script src="download.js"></script>
 </body>
 </html>
