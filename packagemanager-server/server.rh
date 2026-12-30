@@ -1122,7 +1122,7 @@ if host_text != "" {
     host = host_text
 }
 
-port = 8787
+port = 8789
 port_text = get_env("RAHA_PM_PORT")
 if port_text != "" {
     parsed_port = parse_nonnegative(port_text)
