@@ -146,6 +146,14 @@ endif()
 add_executable(raha src/main.cpp)
 target_link_libraries(raha PRIVATE raha_core)
 
+add_custom_target(rh_alias ALL
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "$<TARGET_FILE:raha>"
+        "$<TARGET_FILE_DIR:raha>/rh${CMAKE_EXECUTABLE_SUFFIX}"
+    DEPENDS raha
+    COMMENT "Creating rh executable alias"
+)
+
 enable_testing()
 add_executable(raha_tests
     tests/test_main.cpp
