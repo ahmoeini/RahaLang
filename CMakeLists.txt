@@ -219,6 +219,25 @@ if(MSVC)
 else()
     target_compile_options(raha_tests PRIVATE -Wall -Wextra)
 endif()
+
+# ---------------------------------------------------------------------------
+# Windows: copy runtime DLL dependencies next to raha.exe and raha_tests.exe
+# so the executables can be launched without the toolchain bin/ on PATH.
+# ---------------------------------------------------------------------------
+if(WIN32)
+    function(raha_copy_runtime_dlls target)
+        add_custom_command(TARGET ${target} POST_BUILD
+            COMMAND ${CMAKE_COMMAND}
+                -DRAHA_EXE=$<TARGET_FILE:${target}>
+                -DRAHA_DIR=$<TARGET_FILE_DIR:${target}>
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/copy_runtime_dlls.cmake"
+            COMMENT "Copying runtime DLLs next to $<TARGET_FILE_NAME:${target}>"
+        )
+    endfunction()
+    raha_copy_runtime_dlls(raha)
+    raha_copy_runtime_dlls(raha_tests)
+endif()
+
 add_test(NAME raha_tests COMMAND raha_tests)
 add_test(NAME raha_cache_cli
     COMMAND ${CMAKE_COMMAND}
