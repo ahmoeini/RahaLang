@@ -41,6 +41,18 @@ function file_size(string path) {
     return sys_file_size(path)
 }
 
+function make_dir(string path) {
+    return sys_mkdir(path) == 0
+}
+
+function remove_path(string path) {
+    return sys_remove(path) >= 0
+}
+
+function sha256_hex(string data) {
+    return sys_sha256(data)
+}
+
 function run_command(string command) {
     return sys_exec(command)
 }

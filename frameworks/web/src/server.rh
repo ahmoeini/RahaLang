@@ -168,7 +168,11 @@ function parse_http_request(string raw, int maxBody) {
 }
 
 function serve_connection(map app, int conn) {
-    parsed = read_connection_request(conn, 65536, 1048576)
+    maxBody = 1048576
+    if map_has(app, "max_body") {
+        maxBody = app["max_body"]
+    }
+    parsed = read_connection_request(conn, 65536, maxBody)
     res = map_new()
     if parsed["ok"] {
         res = app_handle(app, parsed["method"], parsed["target"], parsed["headers"], parsed["body"])

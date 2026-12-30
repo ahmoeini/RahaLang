@@ -12,6 +12,14 @@ function app_new() {
     map_set(app, "middleware_count", 0)
     map_set(app, "statics", map_new())
     map_set(app, "static_count", 0)
+    map_set(app, "max_body", 1048576)
+    return app
+}
+
+function app_set_max_body(map app, int maxBytes) {
+    if maxBytes > 0 {
+        map_set(app, "max_body", maxBytes)
+    }
     return app
 }
 

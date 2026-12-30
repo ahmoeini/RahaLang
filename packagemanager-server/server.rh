@@ -1,19 +1,38 @@
 // Raha package manager public registry server.
-// Written in Raha on top of the `raha.web` framework. The registry on disk is
-// plain static files, so anyone can mirror it with
+// Written in Raha on top of the `raha.web` framework and MySQL.
+// The registry on disk is plain static files, so anyone can mirror it with
 // `raha mirror sync <url> --out <dir>`.
 //
 // Environment variables:
-//   RAHA_PM_HOST          bind address (default 127.0.0.1)
-//   RAHA_PM_PORT          TCP port (default 8787)
-//   RAHA_PM_REGISTRY      registry directory (default registry)
-//   RAHA_PM_WEBROOT       optional static website directory
-//   RAHA_PM_MAX_REQUESTS  optional request limit then exit (default 0 = forever)
+//   RAHA_PM_HOST             bind address (default 127.0.0.1)
+//   RAHA_PM_PORT             TCP port (default 8787)
+//   RAHA_PM_REGISTRY         registry directory (default registry)
+//   RAHA_PM_WEBROOT          optional static website directory
+//   RAHA_PM_UI_DIR           web UI directory (default packagemanager-server/web)
+//   RAHA_PM_MAX_REQUESTS     optional request limit then exit (default 0 = forever)
+//   RAHA_PM_MAX_UPLOAD_BYTES maximum .rpkg upload size (default 8388608)
+//   RAHA_PM_DB_HOST          MySQL host (default 127.0.0.1)
+//   RAHA_PM_DB_PORT          MySQL port (default 3306)
+//   RAHA_PM_DB_USER          MySQL user (default root)
+//   RAHA_PM_DB_PASSWORD      MySQL password (default empty)
+//   RAHA_PM_DB_NAME          MySQL database (default raha_pm)
+//   RAHA_MYSQL_LIBRARY       optional MySQL client library path
 
 sysAccess = true
 import "../frameworks/web/web.rh" as web
+import mysql
 
 pm_registry = "registry"
+registry_name = "Raha Registry"
+max_upload_bytes = 8388608
+db_ready = false
+db_conn = map_new()
+db_error = ""
+db_server = ""
+db_name = "raha_pm"
+rand_counter = 0
+
+// --- Small helpers -----------------------------------------------------------
 
 function parse_nonnegative(string text) {
     if len(text) == 0 {
@@ -35,36 +54,20 @@ function parse_nonnegative(string text) {
     return value
 }
 
-function request_logger(map req) {
-    print("[pm-server]", web.request_method(req), web.request_path(req))
-    return web.next()
-}
-
-function safe_registry_path(string rel) {
-    if len(rel) == 0 {
+function is_safe_token(string value, bool allow_plus) {
+    if len(value) == 0 or len(value) > 64 {
         return false
     }
-    if rel[0] == "/" {
+    if value == "." or value == ".." {
         return false
     }
-    if str_contains(rel, "..") {
-        return false
-    }
-    if str_contains(rel, "\\") {
-        return false
-    }
-    if str_contains(rel, ":") {
-        return false
-    }
-    if str_contains(rel, "%") {
-        return false
-    }
-    if str_contains(rel, "\0") {
-        return false
+    allowed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-."
+    if allow_plus {
+        allowed += "+"
     }
     i = 0
-    while i < len(rel) {
-        if rel[i] < " " {
+    while i < len(value) {
+        if not str_contains(allowed, str_substr(value, i, 1)) {
             return false
         }
         i += 1
@@ -72,15 +75,732 @@ function safe_registry_path(string rel) {
     return true
 }
 
+function is_hex64(string value) {
+    if len(value) != 64 {
+        return false
+    }
+    i = 0
+    while i < 64 {
+        if not str_contains("0123456789abcdef", str_substr(value, i, 1)) {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+function is_safe_relative_path(string value) {
+    if len(value) == 0 or len(value) > 512 {
+        return false
+    }
+    if str_starts_with(value, "/") {
+        return false
+    }
+    if str_contains(value, "\\") or str_contains(value, ":") or str_contains(value, "\0") {
+        return false
+    }
+    parts = str_split(value, "/")
+    for part of parts {
+        if len(part) == 0 or part == "." or part == ".." {
+            return false
+        }
+    }
+    return true
+}
+
+function safe_registry_path(string rel) {
+    if len(rel) == 0 {
+        return false
+    }
+    if str_starts_with(rel, "/") {
+        return false
+    }
+    if str_contains(rel, "..") or str_contains(rel, "\\") or str_contains(rel, ":") {
+        return false
+    }
+    if str_contains(rel, "%") or str_contains(rel, "\0") {
+        return false
+    }
+    i = 0
+    while i < len(rel) {
+        if str_substr(rel, i, 1) < " " {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+function valid_username(string name) {
+    if len(name) < 3 or len(name) > 32 {
+        return false
+    }
+    allowed = "abcdefghijklmnopqrstuvwxyz0123456789_.-"
+    i = 0
+    while i < len(name) {
+        if not str_contains(allowed, str_substr(name, i, 1)) {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+function random_hex() {
+    rand_counter += 1
+    seed = to_string(current_time()) + ":" + to_string(rand_counter) + ":" + get_env("RAHA_PM_SECRET") + ":" + to_string(len(db_name))
+    return sha256_hex(seed)
+}
+
+function hash_password(string password, string salt) {
+    h = salt + ":" + password
+    i = 0
+    while i < 64 {
+        h = sha256_hex(h)
+        i += 1
+    }
+    return h
+}
+
+// --- MySQL -------------------------------------------------------------------
+
+function mysql_library_hint() {
+    if get_env("RAHA_MYSQL_LIBRARY") != "" {
+        return
+    }
+    candidates = [
+        "C:/wamp64/bin/mysql/mysql8.0.31/lib/libmysql.dll",
+        "C:/wamp64/bin/mysql/mysql8.0.31/bin/libmysql.dll",
+        "C:/wamp64/bin/mariadb/mariadb10.10.2/lib/libmariadb.dll",
+        "C:/xampp/mysql/bin/libmysql.dll",
+        "/usr/lib/x86_64-linux-gnu/libmysqlclient.so",
+        "/usr/lib/aarch64-linux-gnu/libmysqlclient.so"
+    ]
+    for candidate of candidates {
+        if get_env("RAHA_MYSQL_LIBRARY") == "" and file_exists(candidate) {
+            set_env("RAHA_MYSQL_LIBRARY", candidate)
+        }
+    }
+}
+
+function db_config(string database) {
+    cfg = map_new()
+    cfg_host = get_env("RAHA_PM_DB_HOST")
+    if cfg_host == "" {
+        cfg_host = "127.0.0.1"
+    }
+    cfg_port = 3306
+    cfg_port_text = get_env("RAHA_PM_DB_PORT")
+    if cfg_port_text != "" {
+        cfg_parsed_port = parse_nonnegative(cfg_port_text)
+        if cfg_parsed_port > 0 {
+            cfg_port = cfg_parsed_port
+        }
+    }
+    cfg_user = get_env("RAHA_PM_DB_USER")
+    if cfg_user == "" {
+        cfg_user = "root"
+    }
+    map_set(cfg, "host", cfg_host)
+    map_set(cfg, "port", cfg_port)
+    map_set(cfg, "user", cfg_user)
+    map_set(cfg, "password", get_env("RAHA_PM_DB_PASSWORD"))
+    map_set(cfg, "database", database)
+    map_set(cfg, "connect_timeout", 5)
+    return cfg
+}
+
+function db_ensure() {
+    if db_ready and map_get(db_conn, "handle", 0) > 0 {
+        return db_conn
+    }
+    conn = mysql_connect(db_config(db_name))
+    if map_get(conn, "ok", false) == true {
+        db_conn = conn
+        db_ready = true
+        db_error = ""
+        db_server = map_get(conn, "server", "")
+    } else {
+        db_ready = false
+        db_error = map_get(conn, "error", "MySQL connection failed")
+    }
+    return db_conn
+}
+
+function db_exec(string sql, array params) {
+    conn = db_ensure()
+    if not db_ready {
+        res = map_new()
+        map_set(res, "ok", false)
+        map_set(res, "error", db_error)
+        map_set(res, "rows", [])
+        map_set(res, "code", -1)
+        return res
+    }
+    res = mysql_exec(conn, sql, params)
+    return res
+}
+
+function init_db() {
+    name = get_env("RAHA_PM_DB_NAME")
+    if name != "" {
+        if is_safe_token(name, false) {
+            db_name = name
+        }
+    }
+    mysql_library_hint()
+    bootstrap = mysql_connect(db_config(""))
+    if map_get(bootstrap, "ok", false) == false {
+        db_ready = false
+        db_error = map_get(bootstrap, "error", "MySQL connection failed")
+        return false
+    }
+    create_db = mysql_exec(bootstrap, "CREATE DATABASE IF NOT EXISTS `" + db_name + "` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci", [])
+    mysql_close(bootstrap)
+    if map_get(create_db, "ok", false) == false {
+        db_ready = false
+        db_error = map_get(create_db, "error", "cannot create database")
+        return false
+    }
+    conn = mysql_connect(db_config(db_name))
+    if map_get(conn, "ok", false) == false {
+        db_ready = false
+        db_error = map_get(conn, "error", "MySQL connection failed")
+        return false
+    }
+    db_conn = conn
+    db_ready = true
+    db_server = map_get(conn, "server", "")
+    db_error = ""
+
+    users_sql = "CREATE TABLE IF NOT EXISTS users (" +
+        "id INT AUTO_INCREMENT PRIMARY KEY," +
+        "username VARCHAR(64) NOT NULL UNIQUE," +
+        "password_hash VARCHAR(255) NOT NULL," +
+        "created_at BIGINT NOT NULL" +
+        ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
+    sessions_sql = "CREATE TABLE IF NOT EXISTS sessions (" +
+        "token VARCHAR(128) PRIMARY KEY," +
+        "user_id INT NOT NULL," +
+        "expires_at BIGINT NOT NULL," +
+        "INDEX idx_sessions_user (user_id)" +
+        ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
+    packages_sql = "CREATE TABLE IF NOT EXISTS package_versions (" +
+        "id INT AUTO_INCREMENT PRIMARY KEY," +
+        "name VARCHAR(128) NOT NULL," +
+        "version VARCHAR(128) NOT NULL," +
+        "owner_user_id INT NOT NULL," +
+        "owner_username VARCHAR(64) NOT NULL," +
+        "rpkg VARCHAR(512) NOT NULL," +
+        "sha256 CHAR(64) NOT NULL," +
+        "size BIGINT NOT NULL," +
+        "has_risk_data TINYINT NOT NULL DEFAULT 0," +
+        "has_risk_model TINYINT NOT NULL DEFAULT 0," +
+        "uploaded_at BIGINT NOT NULL," +
+        "UNIQUE KEY uq_package_version (name, version)" +
+        ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
+    r1 = mysql_exec(conn, users_sql, [])
+    r2 = mysql_exec(conn, sessions_sql, [])
+    r3 = mysql_exec(conn, packages_sql, [])
+    if map_get(r1, "ok", false) == false or map_get(r2, "ok", false) == false or map_get(r3, "ok", false) == false {
+        db_ready = false
+        db_error = map_get(r1, "error", "")
+        if map_get(r2, "ok", false) == false {
+            db_error = map_get(r2, "error", db_error)
+        }
+        if map_get(r3, "ok", false) == false {
+            db_error = map_get(r3, "error", db_error)
+        }
+        return false
+    }
+    return true
+}
+
+// --- HTTP helpers ------------------------------------------------------------
+
+function with_server(map res) {
+    return web.with_header(res, "Server", "raha-pm-server/1")
+}
+
+function api_error(int status, string message) {
+    payload = map_new()
+    map_set(payload, "ok", false)
+    map_set(payload, "error", message)
+    return with_server(web.json_status(status, payload))
+}
+
+function api_json(int status, map payload) {
+    return with_server(web.json_status(status, payload))
+}
+
+function session_cookie_value(map req) {
+    header = web.request_header(req, "Cookie")
+    if len(header) == 0 {
+        return ""
+    }
+    parts = str_split(header, ";")
+    for part of parts {
+        trimmed = str_trim(part)
+        if str_starts_with(trimmed, "raha_session=") {
+            return str_substr(trimmed, 13, len(trimmed) - 13)
+        }
+    }
+    return ""
+}
+
+function session_cookie(string token) {
+    return "raha_session=" + token + "; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800"
+}
+
+function clear_cookie() {
+    return "raha_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
+}
+
+function current_user(map req) {
+    token = session_cookie_value(req)
+    if len(token) == 0 or len(token) > 128 or not is_hex64(token) {
+        return map_new()
+    }
+    if not db_ready {
+        db_ensure()
+    }
+    res = db_exec("SELECT u.id AS id, u.username AS username FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ? AND s.expires_at > ?", [token, current_time() * 1000])
+    if map_get(res, "ok", false) == false {
+        return map_new()
+    }
+    rows = map_get(res, "rows", [])
+    if len(rows) == 0 {
+        return map_new()
+    }
+    user = map_new()
+    map_set(user, "id", to_int(rows[0]["id"]))
+    map_set(user, "username", to_string(rows[0]["username"]))
+    map_set(user, "token", token)
+    return user
+}
+
+function create_session(int user_id) {
+    token = random_hex()
+    expires = current_time() * 1000 + 604800000
+    res = db_exec("INSERT INTO sessions(token, user_id, expires_at) VALUES (?, ?, ?)", [token, user_id, expires])
+    if map_get(res, "ok", false) == false {
+        return ""
+    }
+    return token
+}
+
+function request_logger(map req) {
+    print("[pm-server]", web.request_method(req), web.request_path(req))
+    return web.next()
+}
+
+// --- Registry files ----------------------------------------------------------
+
+function registry_index_path() {
+    return pm_registry + "/api/v1/index.json"
+}
+
+function read_registry_index() {
+    path = registry_index_path()
+    if not file_exists(path) {
+        fresh = map_new()
+        map_set(fresh, "schema", 1)
+        map_set(fresh, "registry", "Raha Registry")
+        map_set(fresh, "packages", [])
+        return fresh
+    }
+    return json_parse(read_file(path))
+}
+
+function entry_key(map entry) {
+    return to_string(entry["name"]) + "@" + to_string(entry["version"])
+}
+
+function registry_has(map index, string name, string version) {
+    entries = map_get(index, "packages", [])
+    for entry of entries {
+        if to_string(entry["name"]) == name and to_string(entry["version"]) == version {
+            return true
+        }
+    }
+    return false
+}
+
+function render_entry(map entry) {
+    m = map_new()
+    map_set(m, "name", to_string(entry["name"]))
+    map_set(m, "version", to_string(entry["version"]))
+    map_set(m, "rpkg", to_string(entry["rpkg"]))
+    map_set(m, "sha256", to_string(entry["sha256"]))
+    map_set(m, "size", to_int(entry["size"]))
+    map_set(m, "has_risk_data", entry["has_risk_data"] == true)
+    map_set(m, "has_risk_model", entry["has_risk_model"] == true)
+    return "    " + json_stringify(m)
+}
+
+function render_document(string name, array entries, string only_name, string skip_key, map extra) {
+    out = "{\n  \"schema\": 1,\n"
+    if len(name) > 0 {
+        out += "  \"registry\": " + json_stringify(name) + ",\n"
+    }
+    out += "  \"packages\": ["
+    count = 0
+    for entry of entries {
+        ename = to_string(entry["name"])
+        ekey = entry_key(entry)
+        if (only_name == "" or ename == only_name) and (skip_key == "" or ekey != skip_key) {
+            if count > 0 {
+                out += ","
+            }
+            out += "\n" + render_entry(entry)
+            count += 1
+        }
+    }
+    if map_has(extra, "name") {
+        xname = to_string(extra["name"])
+        if only_name == "" or xname == only_name {
+            if count > 0 {
+                out += ","
+            }
+            out += "\n" + render_entry(extra)
+            count += 1
+        }
+    }
+    if count > 0 {
+        out += "\n  "
+    }
+    out += "]\n}\n"
+    return out
+}
+
+function write_index_and_package(string name, array entries, string package_name, string skip_key, map extra) {
+    index_path = registry_index_path()
+    if not write_file(index_path, render_document(name, entries, "", skip_key, extra)) {
+        return false
+    }
+    pkg_path = pm_registry + "/api/v1/packages/" + package_name + ".json"
+    remaining = false
+    for entry of entries {
+        if to_string(entry["name"]) == package_name and entry_key(entry) != skip_key {
+            remaining = true
+        }
+    }
+    if map_has(extra, "name") and to_string(extra["name"]) == package_name {
+        remaining = true
+    }
+    if remaining {
+        make_dir(pm_registry + "/api/v1/packages")
+        if not write_file(pkg_path, render_document(name, entries, package_name, skip_key, extra)) {
+            return false
+        }
+    } else {
+        if file_exists(pkg_path) {
+            remove_path(pkg_path)
+        }
+    }
+    return true
+}
+
+// --- Archive validation ------------------------------------------------------
+
+function next_archive_line(string data, int pos) {
+    result = map_new()
+    map_set(result, "ok", false)
+    n = len(data)
+    if pos < 0 or pos >= n {
+        return result
+    }
+    end = pos + 2048
+    if end > n {
+        end = n
+    }
+    window = str_substr(data, pos, end - pos)
+    nl = str_index_of(window, "\n")
+    if nl < 0 {
+        return result
+    }
+    line = str_substr(window, 0, nl)
+    if str_ends_with(line, "\r") {
+        line = str_substr(line, 0, len(line) - 1)
+    }
+    map_set(result, "ok", true)
+    map_set(result, "line", line)
+    map_set(result, "next", pos + nl + 1)
+    return result
+}
+
+function parse_manifest(string text) {
+    result = map_new()
+    map_set(result, "ok", false)
+    map_set(result, "error", "invalid raha.risk")
+    lines = str_split(text, "\n")
+    section = ""
+    name = ""
+    version = ""
+    data_path = ""
+    model_path = ""
+    has_data = false
+    has_model = false
+    for raw of lines {
+        line = str_trim(raw)
+        if len(line) > 0 and not str_starts_with(line, "#") and not str_starts_with(line, ";") {
+            if str_starts_with(line, "[") {
+                if not str_ends_with(line, "]") or len(line) < 3 {
+                    map_set(result, "error", "raha.risk: invalid section header")
+                    return result
+                }
+                section = str_trim(str_substr(line, 1, len(line) - 2))
+                if section != "package" and section != "risk" {
+                    map_set(result, "error", "raha.risk: unknown section '" + section + "'")
+                    return result
+                }
+            } else {
+                equals = str_index_of(line, "=")
+                if equals <= 0 or section == "" {
+                    map_set(result, "error", "raha.risk: expected key = value")
+                    return result
+                }
+                key = str_trim(str_substr(line, 0, equals))
+                value = str_trim(str_substr(line, equals + 1, len(line) - equals - 1))
+                if len(key) == 0 or len(value) == 0 {
+                    map_set(result, "error", "raha.risk: empty key or value")
+                    return result
+                }
+                allowed = false
+                if section == "package" and (key == "name" or key == "version") {
+                    allowed = true
+                }
+                if section == "risk" and (key == "data" or key == "model") {
+                    allowed = true
+                }
+                if not allowed {
+                    map_set(result, "error", "raha.risk: unknown key '" + key + "' in [" + section + "]")
+                    return result
+                }
+                if section == "package" and key == "name" {
+                    name = value
+                } else if section == "package" and key == "version" {
+                    version = value
+                } else if section == "risk" and key == "data" {
+                    if value == "none" {
+                        data_path = ""
+                    } else {
+                        if not is_safe_relative_path(value) {
+                            map_set(result, "error", "raha.risk: data path must be package-relative")
+                            return result
+                        }
+                        data_path = value
+                    }
+                } else if section == "risk" and key == "model" {
+                    if value == "none" {
+                        model_path = ""
+                    } else {
+                        if not is_safe_relative_path(value) {
+                            map_set(result, "error", "raha.risk: model path must be package-relative")
+                            return result
+                        }
+                        model_path = value
+                    }
+                }
+            }
+        }
+    }
+    if not is_safe_token(name, false) {
+        map_set(result, "error", "raha.risk: invalid package name")
+        return result
+    }
+    if not is_safe_token(version, true) {
+        map_set(result, "error", "raha.risk: invalid package version")
+        return result
+    }
+    if len(data_path) > 0 {
+        has_data = true
+    }
+    if len(model_path) > 0 {
+        has_model = true
+    }
+    map_set(result, "ok", true)
+    map_set(result, "error", "")
+    map_set(result, "name", name)
+    map_set(result, "version", version)
+    map_set(result, "has_risk_data", has_data)
+    map_set(result, "has_risk_model", has_model)
+    map_set(result, "data_path", data_path)
+    map_set(result, "model_path", model_path)
+    return result
+}
+
+function parse_archive(string data) {
+    info = map_new()
+    map_set(info, "ok", false)
+    map_set(info, "error", "invalid package archive")
+    n = len(data)
+    if n == 0 {
+        map_set(info, "error", "empty package archive")
+        return info
+    }
+    if n > 64 * 1024 * 1024 {
+        map_set(info, "error", "package archive is too large")
+        return info
+    }
+    pos = 0
+    r = next_archive_line(data, pos)
+    if r["ok"] != true or r["line"] != "RAHA-PKG 1" {
+        map_set(info, "error", "unsupported package archive header")
+        return info
+    }
+    pos = r["next"]
+
+    r = next_archive_line(data, pos)
+    if r["ok"] != true {
+        map_set(info, "error", "truncated package archive")
+        return info
+    }
+    count_line = r["line"]
+    pos = r["next"]
+    if not str_starts_with(count_line, "files ") {
+        map_set(info, "error", "package archive is missing file count")
+        return info
+    }
+    count = parse_nonnegative(str_substr(count_line, 6, len(count_line) - 6))
+    if count <= 0 {
+        map_set(info, "error", "invalid package archive file count")
+        return info
+    }
+    if count > 4096 {
+        map_set(info, "error", "package archive contains too many files")
+        return info
+    }
+
+    entries = map_new()
+    seen = map_new()
+    total = 0
+    i = 0
+    while i < count {
+        r = next_archive_line(data, pos)
+        if r["ok"] != true {
+            map_set(info, "error", "truncated package archive entry")
+            return info
+        }
+        line = r["line"]
+        pos = r["next"]
+        first = str_index_of(line, " ")
+        if first <= 0 {
+            map_set(info, "error", "invalid package archive entry")
+            return info
+        }
+        rest = str_substr(line, first + 1, len(line) - first - 1)
+        second = str_index_of(rest, " ")
+        if second <= 0 {
+            map_set(info, "error", "invalid package archive entry")
+            return info
+        }
+        sha = str_substr(line, 0, first)
+        size_text = str_substr(rest, 0, second)
+        path = str_substr(rest, second + 1, len(rest) - second - 1)
+        size = parse_nonnegative(size_text)
+        if not is_hex64(sha) or size < 0 or not is_safe_relative_path(path) {
+            map_set(info, "error", "invalid or unsafe package archive entry")
+            return info
+        }
+        if map_has(seen, path) {
+            map_set(info, "error", "duplicate package archive entry: " + path)
+            return info
+        }
+        total += size
+        if total > 64 * 1024 * 1024 {
+            map_set(info, "error", "package archive expands beyond the size limit")
+            return info
+        }
+        entry = map_new()
+        map_set(entry, "sha256", sha)
+        map_set(entry, "size", size)
+        map_set(entry, "path", path)
+        map_set(entries, to_string(i), entry)
+        map_set(seen, path, true)
+        i += 1
+    }
+
+    r = next_archive_line(data, pos)
+    if r["ok"] != true or r["line"] != "data" {
+        map_set(info, "error", "package archive is missing payload marker")
+        return info
+    }
+    pos = r["next"]
+
+    payload_start = pos
+    offset = payload_start
+    manifest_text = ""
+    found_manifest = false
+    i = 0
+    while i < count {
+        entry = entries[to_string(i)]
+        size = entry["size"]
+        if offset + size > n {
+            map_set(info, "error", "truncated package archive payload")
+            return info
+        }
+        chunk = str_substr(data, offset, size)
+        if sha256_hex(chunk) != entry["sha256"] {
+            map_set(info, "error", "package archive entry hash mismatch: " + entry["path"])
+            return info
+        }
+        if entry["path"] == "raha.risk" {
+            manifest_text = chunk
+            found_manifest = true
+        }
+        offset += size
+        i += 1
+    }
+    if offset != n {
+        map_set(info, "error", "package archive has trailing data")
+        return info
+    }
+    if not found_manifest {
+        map_set(info, "error", "package archive is missing raha.risk")
+        return info
+    }
+
+    manifest = parse_manifest(manifest_text)
+    if manifest["ok"] != true {
+        map_set(info, "error", manifest["error"])
+        return info
+    }
+    if manifest["has_risk_data"] == true and not map_has(seen, manifest["data_path"]) {
+        map_set(info, "error", "raha.risk: declared risk data file is missing from the archive")
+        return info
+    }
+    if manifest["has_risk_model"] == true and not map_has(seen, manifest["model_path"]) {
+        map_set(info, "error", "raha.risk: declared risk model file is missing from the archive")
+        return info
+    }
+
+    map_set(info, "ok", true)
+    map_set(info, "error", "")
+    map_set(info, "name", manifest["name"])
+    map_set(info, "version", manifest["version"])
+    map_set(info, "has_risk_data", manifest["has_risk_data"])
+    map_set(info, "has_risk_model", manifest["has_risk_model"])
+    map_set(info, "sha256", sha256_hex(data))
+    map_set(info, "size", n)
+    return info
+}
+
+function package_relative(name, version) {
+    return "packages/" + name + "/" + version + "/" + name + "-" + version + ".rpkg"
+}
+
+// --- Old registry read handlers ---------------------------------------------
+
 function registry_file_response(string file_path) {
     if not file_exists(file_path) {
         res = web.text_status(404, "not found\n")
-        return web.with_header(res, "Server", "raha-pm-server/1")
+        return with_server(res)
     }
     body = read_file(file_path)
     res = web.response(200, body)
     web.with_header(res, "Content-Type", web.content_type(file_path))
-    return web.with_header(res, "Server", "raha-pm-server/1")
+    return with_server(res)
 }
 
 function serve_registry_path(string prefix, string rel) {
@@ -94,7 +814,7 @@ function health(map req) {
     body = "{\"status\":\"ok\",\"server\":\"raha-pm-server\",\"schema\":1}\n"
     res = web.response(200, body)
     web.with_header(res, "Content-Type", "application/json; charset=utf-8")
-    return web.with_header(res, "Server", "raha-pm-server/1")
+    return with_server(res)
 }
 
 function api_file(map req) {
@@ -104,6 +824,317 @@ function api_file(map req) {
 function package_file(map req) {
     return serve_registry_path("/packages/", web.request_param(req, "path"))
 }
+
+function status_handler(map req) {
+    payload = map_new()
+    map_set(payload, "ok", true)
+    map_set(payload, "server", "raha-pm-server")
+    map_set(payload, "mysql_available", db_ready)
+    map_set(payload, "mysql_server", db_server)
+    map_set(payload, "mysql_database", db_name)
+    map_set(payload, "mysql_error", db_error)
+    map_set(payload, "max_upload_bytes", max_upload_bytes)
+    return api_json(200, payload)
+}
+
+// --- Auth handlers -----------------------------------------------------------
+
+function form_fields(map req) {
+    body = web.request_body(req)
+    if len(body) == 0 or len(body) > 4096 {
+        return map_new()
+    }
+    return web.parse_query(body)
+}
+
+function auth_register(map req) {
+    fields = form_fields(req)
+    username = str_lower(str_trim(map_get(fields, "username", "")))
+    password = map_get(fields, "password", "")
+    if not valid_username(username) {
+        return api_error(400, "Username must be 3-32 characters using a-z, 0-9, underscore, dash or dot.")
+    }
+    if len(password) < 6 or len(password) > 128 {
+        return api_error(400, "Password must be between 6 and 128 characters.")
+    }
+    if not db_ready {
+        db_ensure()
+    }
+    if not db_ready {
+        return api_error(503, "MySQL is unavailable: " + db_error)
+    }
+    existing = db_exec("SELECT id FROM users WHERE username = ?", [username])
+    if map_get(existing, "ok", false) == false {
+        return api_error(500, "Database error: " + map_get(existing, "error", ""))
+    }
+    if len(map_get(existing, "rows", [])) > 0 {
+        return api_error(409, "That username is already taken.")
+    }
+    salt = random_hex()
+    hashed = hash_password(password, salt)
+    stored = salt + "$" + hashed
+    inserted = db_exec("INSERT INTO users(username, password_hash, created_at) VALUES (?, ?, ?)", [username, stored, current_time() * 1000])
+    if map_get(inserted, "ok", false) == false {
+        if map_get(inserted, "code", 0) == 1062 {
+            return api_error(409, "That username is already taken.")
+        }
+        return api_error(500, "Database error: " + map_get(inserted, "error", ""))
+    }
+    user_id = to_int(map_get(inserted, "last_insert_id", 0))
+    token = create_session(user_id)
+    if len(token) == 0 {
+        return api_error(500, "Could not create a session.")
+    }
+    payload = map_new()
+    map_set(payload, "ok", true)
+    map_set(payload, "authenticated", true)
+    user = map_new()
+    map_set(user, "id", user_id)
+    map_set(user, "username", username)
+    map_set(payload, "user", user)
+    res = api_json(201, payload)
+    return web.with_header(res, "Set-Cookie", session_cookie(token))
+}
+
+function auth_login(map req) {
+    fields = form_fields(req)
+    username = str_lower(str_trim(map_get(fields, "username", "")))
+    password = map_get(fields, "password", "")
+    if not valid_username(username) or len(password) == 0 {
+        return api_error(401, "Invalid username or password.")
+    }
+    if not db_ready {
+        db_ensure()
+    }
+    if not db_ready {
+        return api_error(503, "MySQL is unavailable: " + db_error)
+    }
+    found = db_exec("SELECT id, username, password_hash FROM users WHERE username = ?", [username])
+    if map_get(found, "ok", false) == false {
+        return api_error(500, "Database error: " + map_get(found, "error", ""))
+    }
+    rows = map_get(found, "rows", [])
+    if len(rows) == 0 {
+        return api_error(401, "Invalid username or password.")
+    }
+    row = rows[0]
+    stored = to_string(row["password_hash"])
+    sep = str_index_of(stored, "$")
+    if sep <= 0 {
+        return api_error(401, "Invalid username or password.")
+    }
+    salt = str_substr(stored, 0, sep)
+    expected = str_substr(stored, sep + 1, len(stored) - sep - 1)
+    if hash_password(password, salt) != expected {
+        return api_error(401, "Invalid username or password.")
+    }
+    user_id = to_int(row["id"])
+    token = create_session(user_id)
+    if len(token) == 0 {
+        return api_error(500, "Could not create a session.")
+    }
+    payload = map_new()
+    map_set(payload, "ok", true)
+    map_set(payload, "authenticated", true)
+    user = map_new()
+    map_set(user, "id", user_id)
+    map_set(user, "username", to_string(row["username"]))
+    map_set(payload, "user", user)
+    res = api_json(200, payload)
+    return web.with_header(res, "Set-Cookie", session_cookie(token))
+}
+
+function auth_logout(map req) {
+    token = session_cookie_value(req)
+    if len(token) > 0 and len(token) <= 128 {
+        db_exec("DELETE FROM sessions WHERE token = ?", [token])
+    }
+    payload = map_new()
+    map_set(payload, "ok", true)
+    res = api_json(200, payload)
+    return web.with_header(res, "Set-Cookie", clear_cookie())
+}
+
+function auth_me(map req) {
+    user = current_user(req)
+    payload = map_new()
+    map_set(payload, "ok", true)
+    if map_len(user) == 0 {
+        map_set(payload, "authenticated", false)
+    } else {
+        map_set(payload, "authenticated", true)
+        clean = map_new()
+        map_set(clean, "id", user["id"])
+        map_set(clean, "username", user["username"])
+        map_set(payload, "user", clean)
+    }
+    return api_json(200, payload)
+}
+
+// --- Package handlers --------------------------------------------------------
+
+function ownership_handler(map req) {
+    payload = map_new()
+    map_set(payload, "ok", true)
+    if not db_ready {
+        db_ensure()
+    }
+    if not db_ready {
+        map_set(payload, "versions", [])
+        map_set(payload, "error", db_error)
+        return api_json(200, payload)
+    }
+    res = db_exec("SELECT name, version, owner_user_id, owner_username, uploaded_at FROM package_versions ORDER BY name, version", [])
+    if map_get(res, "ok", false) == false {
+        map_set(payload, "versions", [])
+        map_set(payload, "error", map_get(res, "error", ""))
+        return api_json(200, payload)
+    }
+    map_set(payload, "versions", map_get(res, "rows", []))
+    return api_json(200, payload)
+}
+
+function upload_package(map req) {
+    user = current_user(req)
+    if map_len(user) == 0 {
+        return api_error(401, "Sign in or create an account before publishing a package.")
+    }
+    if not db_ready {
+        db_ensure()
+    }
+    if not db_ready {
+        return api_error(503, "MySQL is unavailable: " + db_error)
+    }
+    body = web.request_body(req)
+    if len(body) == 0 {
+        return api_error(400, "No package data was uploaded.")
+    }
+    if len(body) > max_upload_bytes {
+        return api_error(413, "Package is larger than the configured upload limit.")
+    }
+    info = parse_archive(body)
+    if info["ok"] != true {
+        return api_error(400, to_string(info["error"]))
+    }
+    name = to_string(info["name"])
+    version = to_string(info["version"])
+    if not is_safe_token(name, false) or not is_safe_token(version, true) {
+        return api_error(400, "Invalid package name or version.")
+    }
+    index = read_registry_index()
+    if registry_has(index, name, version) {
+        return api_error(409, "Package " + name + " " + version + " already exists in this registry.")
+    }
+    db_existing = db_exec("SELECT id FROM package_versions WHERE name = ? AND version = ?", [name, version])
+    if map_get(db_existing, "ok", false) == false {
+        return api_error(500, "Database error: " + map_get(db_existing, "error", ""))
+    }
+    if len(map_get(db_existing, "rows", [])) > 0 {
+        return api_error(409, "Package " + name + " " + version + " already exists in this registry.")
+    }
+
+    rpkg = package_relative(name, version)
+    full_path = pm_registry + "/" + rpkg
+    parent = pm_registry + "/packages/" + name + "/" + version
+    if not make_dir(parent) {
+        return api_error(500, "Could not create the package directory.")
+    }
+    if not write_file(full_path, body) {
+        return api_error(500, "Could not write the package archive.")
+    }
+
+    entries = map_get(index, "packages", [])
+    reg_name = to_string(map_get(index, "registry", registry_name))
+    entry = map_new()
+    map_set(entry, "name", name)
+    map_set(entry, "version", version)
+    map_set(entry, "rpkg", rpkg)
+    map_set(entry, "sha256", info["sha256"])
+    map_set(entry, "size", info["size"])
+    map_set(entry, "has_risk_data", info["has_risk_data"])
+    map_set(entry, "has_risk_model", info["has_risk_model"])
+    if not write_index_and_package(reg_name, entries, name, "", entry) {
+        remove_path(parent)
+        return api_error(500, "Could not update the registry index.")
+    }
+
+    inserted = db_exec("INSERT INTO package_versions(name, version, owner_user_id, owner_username, rpkg, sha256, size, has_risk_data, has_risk_model, uploaded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [name, version, user["id"], user["username"], rpkg, info["sha256"], info["size"], info["has_risk_data"], info["has_risk_model"], current_time() * 1000])
+    if map_get(inserted, "ok", false) == false {
+        remove_path(parent)
+        write_index_and_package(reg_name, entries, name, entry_key(entry), map_new())
+        return api_error(500, "Database error: " + map_get(inserted, "error", ""))
+    }
+
+    payload = map_new()
+    map_set(payload, "ok", true)
+    map_set(payload, "package", entry)
+    map_set(payload, "owner", user["username"])
+    return api_json(201, payload)
+}
+
+function delete_package(map req) {
+    user = current_user(req)
+    if map_len(user) == 0 {
+        return api_error(401, "Sign in before deleting a package version.")
+    }
+    name = web.request_param(req, "name")
+    version = web.request_param(req, "version")
+    if not is_safe_token(name, false) or not is_safe_token(version, true) {
+        return api_error(400, "Invalid package name or version.")
+    }
+    if not db_ready {
+        db_ensure()
+    }
+    if not db_ready {
+        return api_error(503, "MySQL is unavailable: " + db_error)
+    }
+    found = db_exec("SELECT id, owner_user_id, owner_username FROM package_versions WHERE name = ? AND version = ?", [name, version])
+    if map_get(found, "ok", false) == false {
+        return api_error(500, "Database error: " + map_get(found, "error", ""))
+    }
+    rows = map_get(found, "rows", [])
+    if len(rows) == 0 {
+        return api_error(404, "Package version not found or not owned by a registered user.")
+    }
+    owner_id = to_int(rows[0]["owner_user_id"])
+    if owner_id != user["id"] {
+        return api_error(403, "Only the user who published this version can delete it.")
+    }
+
+    index = read_registry_index()
+    entries = map_get(index, "packages", [])
+    reg_name = to_string(map_get(index, "registry", registry_name))
+    key = name + "@" + version
+    version_dir = pm_registry + "/packages/" + name + "/" + version
+    if file_exists(version_dir) {
+        remove_path(version_dir)
+    }
+    if not write_index_and_package(reg_name, entries, name, key, map_new()) {
+        return api_error(500, "Could not update the registry index.")
+    }
+    remaining = false
+    for entry of entries {
+        if to_string(entry["name"]) == name and entry_key(entry) != key {
+            remaining = true
+        }
+    }
+    if not remaining {
+        package_dir = pm_registry + "/packages/" + name
+        if file_exists(package_dir) {
+            remove_path(package_dir)
+        }
+    }
+    deleted = db_exec("DELETE FROM package_versions WHERE name = ? AND version = ?", [name, version])
+    if map_get(deleted, "ok", false) == false {
+        return api_error(500, "Database error: " + map_get(deleted, "error", ""))
+    }
+    payload = map_new()
+    map_set(payload, "ok", true)
+    map_set(payload, "deleted", name + "@" + version)
+    return api_json(200, payload)
+}
+
+// --- Startup -----------------------------------------------------------------
 
 host = "127.0.0.1"
 host_text = get_env("RAHA_PM_HOST")
@@ -123,6 +1154,20 @@ if port_text != "" {
 registry_text = get_env("RAHA_PM_REGISTRY")
 if registry_text != "" {
     pm_registry = registry_text
+} else {
+    if not file_exists("registry/api/v1/index.json") and file_exists("packagemanager-server/registry/api/v1/index.json") {
+        pm_registry = "packagemanager-server/registry"
+    }
+}
+
+ui_dir = "web"
+ui_text = get_env("RAHA_PM_UI_DIR")
+if ui_text != "" {
+    ui_dir = ui_text
+} else {
+    if file_exists("packagemanager-server/web/index.html") {
+        ui_dir = "packagemanager-server/web"
+    }
 }
 
 webroot = get_env("RAHA_PM_WEBROOT")
@@ -136,13 +1181,40 @@ if max_text != "" {
     }
 }
 
+max_upload_text = get_env("RAHA_PM_MAX_UPLOAD_BYTES")
+if max_upload_text != "" {
+    parsed_upload = parse_nonnegative(max_upload_text)
+    if parsed_upload > 1024 {
+        max_upload_bytes = parsed_upload
+    }
+}
+
+db_init_ok = init_db()
+if db_init_ok {
+    print("[pm-server] mysql ready:", db_server, "database:", db_name)
+} else {
+    print("[pm-server] warning: mysql unavailable:", db_error)
+}
+
 app = web.app_new()
+web.app_set_max_body(app, max_upload_bytes + 65536)
 web.app_use(app, request_logger)
 web.app_get(app, "/health", health)
+web.app_get(app, "/api/v1/status", status_handler)
+web.app_get(app, "/api/v1/auth/me", auth_me)
+web.app_post(app, "/api/v1/auth/register", auth_register)
+web.app_post(app, "/api/v1/auth/login", auth_login)
+web.app_post(app, "/api/v1/auth/logout", auth_logout)
+web.app_get(app, "/api/v1/ownership", ownership_handler)
+web.app_post(app, "/api/v1/packages", upload_package)
+web.app_delete(app, "/api/v1/packages/:name/:version", delete_package)
 web.app_get(app, "/api/v1/*path", api_file)
 web.app_get(app, "/packages/*path", package_file)
+web.app_static(app, "/ui", ui_dir)
 if webroot != "" {
     web.app_static(app, "/", webroot)
+} else {
+    web.app_static(app, "/", ui_dir)
 }
 
 print("[pm-server] listening on", host, port, "registry:", pm_registry)
@@ -150,5 +1222,6 @@ served = web.app_serve_limit(app, host, port, max_requests)
 if served < 0 {
     print("[pm-server] failed to listen on", host, port)
 } else {
+    mysql_close(db_conn)
     print("[pm-server] stopped after", served, "request(s)")
 }

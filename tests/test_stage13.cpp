@@ -303,6 +303,8 @@ TEST_CASE(stage13_sys_guards_and_no_guards_sentinels) {
          "read size must be between", "\n"},
         {"print(sys_file_exists(\"a\\0b\"))\n", "invalid path", "false\n"},
         {"print(sys_file_size(\"\"))\n", "invalid path", "-1\n"},
+        {"print(sys_mkdir(\"\"))\n", "invalid path", "-1\n"},
+        {"print(sys_remove(\"a\\0b\"))\n", "invalid path", "-1\n"},
         {"print(sys_wait(99))\n", "invalid or unknown process handle", "-1\n"},
         {"print(sys_sleep(-1))\n", "sleep duration must be between", "-1\n"},
         {"print(sys_get_env(\"A=B\"))\n", "invalid environment variable name", "\n"},
@@ -681,6 +683,42 @@ TEST_CASE(stage13_sys_exit_collect_flushes_effects) {
     CHECK_EQ(r.run.output, "true\n");
     CHECK_CONTAINS(r.data, "\"effect\":\"file_write:");
     CHECK_CONTAINS(r.data, "\"effect\":\"file_open:");
+}
+
+TEST_CASE(stage13_sys_filesystem_and_sha256_helpers) {
+    TempDirectory dir("stage13_fs");
+    const std::string nested = escapeRaha(dir.file("a/b/c"));
+    const std::string target = escapeRaha(dir.file("a/b/c/file.txt"));
+    auto r = runS(
+        "d = \"" + nested + "\"\n"
+        "f = \"" + target + "\"\n"
+        "print(sys_mkdir(d))\n"
+        "print(make_dir(d))\n"
+        "print(file_exists(d))\n"
+        "print(write_file(f, \"abc\"))\n"
+        "print(file_exists(f))\n"
+        "print(sha256_hex(\"abc\"))\n"
+        "print(sha256_hex(\"\"))\n"
+        "print(sys_remove(d) > 0)\n"
+        "print(file_exists(d))\n"
+        "print(make_dir(d))\n"
+        "print(remove_path(d))\n"
+        "print(file_exists(d))\n");
+    ::raha_test::expectOutput(
+        r,
+        "0\n"
+        "true\n"
+        "true\n"
+        "true\n"
+        "true\n"
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\n"
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n"
+        "true\n"
+        "false\n"
+        "true\n"
+        "true\n"
+        "false\n",
+        __FILE__, __LINE__);
 }
 
 TEST_CASE(stage13_platform_neutral_core_symbols) {

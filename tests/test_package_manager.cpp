@@ -79,6 +79,114 @@ bool waitForHealth(const std::string& baseUrl) {
     return false;
 }
 
+struct RawHttpReply {
+    int status = 0;
+    std::string headers;
+    std::string body;
+};
+
+std::string lowerAscii(std::string value) {
+    for (char& c : value) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    }
+    return value;
+}
+
+std::string trimAscii(const std::string& value) {
+    std::size_t begin = 0;
+    std::size_t end = value.size();
+    while (begin < end && (value[begin] == ' ' || value[begin] == '\t' ||
+                           value[begin] == '\r' || value[begin] == '\n')) {
+        ++begin;
+    }
+    while (end > begin && (value[end - 1] == ' ' || value[end - 1] == '\t' ||
+                           value[end - 1] == '\r' || value[end - 1] == '\n')) {
+        --end;
+    }
+    return value.substr(begin, end - begin);
+}
+
+bool rawHttp(int port, const std::string& method, const std::string& path,
+             const std::vector<std::pair<std::string, std::string>>& headers,
+             const std::string& body, RawHttpReply& reply) {
+    reply = RawHttpReply();
+    platform::SysResult connected = platform::sysNetTcpConnect("127.0.0.1", port, 5000);
+    if (!connected.ok()) return false;
+    const long long handle = connected.value;
+    std::ostringstream request;
+    request << method << " " << path << " HTTP/1.1\r\n";
+    request << "Host: 127.0.0.1:" << port << "\r\n";
+    request << "Connection: close\r\n";
+    request << "Content-Length: " << body.size() << "\r\n";
+    for (const auto& header : headers) {
+        request << header.first << ": " << header.second << "\r\n";
+    }
+    request << "\r\n";
+    request.write(body.data(), static_cast<std::streamsize>(body.size()));
+    const std::string requestText = request.str();
+    platform::SysResult sent = platform::sysNetTcpSend(handle, requestText, 5000);
+    if (!sent.ok()) {
+        platform::sysNetClose(handle);
+        return false;
+    }
+    std::string response;
+    while (response.size() <= 16u * 1024u * 1024u) {
+        platform::TextResult chunk = platform::sysNetTcpRecv(handle, 65536, 5000);
+        if (!chunk.ok()) {
+            if (!response.empty() && chunk.status == platform::SystemStatus::Timeout) break;
+            platform::sysNetClose(handle);
+            return false;
+        }
+        if (chunk.value.empty()) break;
+        response += chunk.value;
+    }
+    platform::sysNetClose(handle);
+    const std::size_t headerEnd = response.find("\r\n\r\n");
+    if (headerEnd == std::string::npos) return false;
+    reply.headers = response.substr(0, headerEnd);
+    reply.body = response.substr(headerEnd + 4);
+    const std::size_t lineEnd = reply.headers.find("\r\n");
+    const std::string statusLine =
+        reply.headers.substr(0, lineEnd == std::string::npos ? reply.headers.size() : lineEnd);
+    const std::size_t space = statusLine.find(' ');
+    if (space == std::string::npos) return false;
+    try {
+        reply.status = std::stoi(statusLine.substr(space + 1));
+    } catch (...) {
+        return false;
+    }
+    std::size_t pos = lineEnd == std::string::npos ? reply.headers.size() : lineEnd + 2;
+    while (pos < reply.headers.size()) {
+        const std::size_t next = reply.headers.find("\r\n", pos);
+        const std::string line = reply.headers.substr(
+            pos, next == std::string::npos ? std::string::npos : next - pos);
+        const std::size_t colon = line.find(':');
+        if (colon != std::string::npos &&
+            lowerAscii(trimAscii(line.substr(0, colon))) == "content-length") {
+            try {
+                const std::size_t length =
+                    static_cast<std::size_t>(std::stoull(trimAscii(line.substr(colon + 1))));
+                if (reply.body.size() >= length) reply.body.resize(length);
+            } catch (...) {
+            }
+        }
+        if (next == std::string::npos) break;
+        pos = next + 2;
+    }
+    return true;
+}
+
+std::string sessionCookie(const RawHttpReply& reply) {
+    const std::string lower = lowerAscii(reply.headers);
+    const std::string marker = "set-cookie: raha_session=";
+    const std::size_t start = lower.find(marker);
+    if (start == std::string::npos) return "";
+    const std::size_t valueStart = start + marker.size();
+    std::size_t valueEnd = reply.headers.find(';', valueStart);
+    if (valueEnd == std::string::npos) valueEnd = reply.headers.size();
+    return "raha_session=" + reply.headers.substr(valueStart, valueEnd - valueStart);
+}
+
 struct EnvGuard {
     std::vector<std::pair<std::string, std::string>> saved;
     std::vector<bool> hadValue;
@@ -253,6 +361,153 @@ TEST_CASE(package_mirror_config_commands) {
     CHECK_EQ(runPackageCmd({"mirror", "remove", "missing", "--project", dir.path.string()}, out,
                            err),
              1);
+}
+
+TEST_CASE(package_registry_web_ui_and_mysql_publishing) {
+    raha_test::TempDirectory dir("pkg_web_mysql");
+    const std::string serverPath = RAHA_SERVER_PATH;
+    const std::string rahaBin = RAHA_BIN_PATH;
+    const int port = pickFreePort();
+    CHECK(port > 0);
+    if (port <= 0) return;
+    // Build a small seed registry (one existing package).
+    const std::filesystem::path seedRoot = dir.path / "seed_packages";
+    std::filesystem::create_directories(seedRoot / "seed");
+    dir.write("seed_packages/seed/raha.risk", manifestText("seed", "0.1.0", false));
+    dir.write("seed_packages/seed/seed.rh", "function seed() {\n    return 1\n}\n");
+    const std::string registryDir = dir.file("registry");
+    std::vector<PackageRegistryEntry> entries;
+    std::string error;
+    CHECK(buildPackageRegistry(seedRoot.string(), registryDir, "Web Test Registry", entries,
+                               error));
+
+    // Build a unique package archive for upload.
+    const std::string suffix = std::to_string(
+        std::chrono::steady_clock::now().time_since_epoch().count() % 1000000000LL);
+    const std::string packageName = "webtest" + suffix;
+    const std::string alice = "alice_" + suffix;
+    const std::string bob = "bob_" + suffix;
+    const std::filesystem::path uploadPkg = dir.path / "upload_packages" / packageName;
+    std::filesystem::create_directories(uploadPkg);
+    dir.write("upload_packages/" + packageName + "/raha.risk",
+              manifestText(packageName, "1.0.0", false));
+    dir.write("upload_packages/" + packageName + "/main.rh",
+              "function main() {\n    return 1\n}\n");
+    const std::string archivePath = dir.file(packageName + ".rpkg");
+    std::string archiveSha;
+    long long archiveSize = 0;
+    CHECK(packPackageDirectory(uploadPkg.string(), archivePath, archiveSha, archiveSize, error));
+    const std::string archive = readAll(archivePath);
+
+    const std::string log = dir.file("server_web.log");
+    EnvGuard env;
+    env.set("RAHA_PM_HOST", "127.0.0.1");
+    env.set("RAHA_PM_PORT", std::to_string(port));
+    env.set("RAHA_PM_REGISTRY", registryDir);
+    env.set("RAHA_PM_WEBROOT", "");
+    env.set("RAHA_PM_UI_DIR", (std::filesystem::path(serverPath).parent_path() / "web").string());
+    env.set("RAHA_PM_DB_NAME", "raha_pm_test_suite");
+    env.set("RAHA_PM_MAX_REQUESTS", "16");
+    const std::string command =
+        quote(rahaBin) + " " + quote(serverPath) + " --no-cache > " + quote(log) + " 2>&1";
+    platform::SysResult spawned = platform::sysSpawn(command);
+    CHECK(spawned.ok());
+
+    RawHttpReply reply;
+    bool up = false;
+    for (int attempt = 0; attempt < 80 && !up; ++attempt) {
+        if (rawHttp(port, "GET", "/api/v1/status", {}, "", reply) && reply.status == 200) {
+            up = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    CHECK(up);
+    if (!up) return;
+    const bool mysqlAvailable = reply.body.find("\"mysql_available\":true") != std::string::npos;
+    if (!mysqlAvailable) {
+        // Without a local MySQL server the registry stays read-only and still
+        // serves health checks and the UI. Consume the remaining request budget
+        // so the child exits cleanly.
+        for (int i = 0; i < 15; ++i) {
+            RawHttpReply dummy;
+            CHECK(rawHttp(port, "GET", "/health", {}, "", dummy));
+            CHECK_EQ(dummy.status, 200);
+        }
+        if (spawned.ok()) CHECK_EQ(platform::sysWait(spawned.value).value, 0);
+        return;
+    }
+
+    // 2) The bundled English web UI and its assets are served at `/`.
+    CHECK(rawHttp(port, "GET", "/", {}, "", reply));
+    CHECK_EQ(reply.status, 200);
+    CHECK_CONTAINS(reply.body, "Raha Package Registry");
+    CHECK(rawHttp(port, "GET", "/app.js", {}, "", reply));
+    CHECK_EQ(reply.status, 200);
+    CHECK_CONTAINS(reply.body, "/api/v1/packages");
+
+    // Register a publisher and read the session back.
+    const std::vector<std::pair<std::string, std::string>> formHeaders = {
+        {"Content-Type", "application/x-www-form-urlencoded"}};
+    CHECK(rawHttp(port, "POST", "/api/v1/auth/register", formHeaders,
+                  "username=" + alice + "&password=secret123", reply));
+    CHECK_EQ(reply.status, 201);
+    const std::string aliceCookie = sessionCookie(reply);
+    CHECK(!aliceCookie.empty());
+    CHECK(rawHttp(port, "GET", "/api/v1/auth/me", {{"Cookie", aliceCookie}}, "", reply));
+    CHECK_EQ(reply.status, 200);
+    CHECK_CONTAINS(reply.body, "\"authenticated\":true");
+    CHECK_CONTAINS(reply.body, alice);
+
+    CHECK(rawHttp(port, "GET", "/api/v1/index.json", {}, "", reply));
+    CHECK_EQ(reply.status, 200);
+    CHECK_CONTAINS(reply.body, "\"seed\"");
+
+    // Upload the .rpkg archive as the signed-in user.
+    CHECK(rawHttp(port, "POST", "/api/v1/packages",
+                  {{"Content-Type", "application/octet-stream"}, {"Cookie", aliceCookie}},
+                  archive, reply));
+    CHECK_EQ(reply.status, 201);
+    CHECK_CONTAINS(reply.body, packageName);
+    CHECK_CONTAINS(reply.body, archiveSha);
+
+    // The uploaded archive is immediately downloadable.
+    const std::string rel = "/packages/" + packageName + "/1.0.0/" + packageName +
+                            "-1.0.0.rpkg";
+    CHECK(rawHttp(port, "GET", rel, {}, "", reply));
+    CHECK_EQ(reply.status, 200);
+    CHECK_EQ(reply.body, archive);
+
+    // A second user cannot delete the first user's package version.
+    CHECK(rawHttp(port, "POST", "/api/v1/auth/register", formHeaders,
+                  "username=" + bob + "&password=secret456", reply));
+    CHECK_EQ(reply.status, 201);
+    const std::string bobCookie = sessionCookie(reply);
+    CHECK(!bobCookie.empty());
+    CHECK(rawHttp(port, "DELETE", "/api/v1/packages/" + packageName + "/1.0.0",
+                  {{"Cookie", bobCookie}}, "", reply));
+    CHECK_EQ(reply.status, 403);
+
+    // The owner can delete it; index, package document and archive disappear.
+    CHECK(rawHttp(port, "DELETE", "/api/v1/packages/" + packageName + "/1.0.0",
+                  {{"Cookie", aliceCookie}}, "", reply));
+    CHECK_EQ(reply.status, 200);
+    CHECK(rawHttp(port, "GET", "/api/v1/packages/" + packageName + ".json", {}, "", reply));
+    CHECK_EQ(reply.status, 404);
+    CHECK(rawHttp(port, "GET", rel, {}, "", reply));
+    CHECK_EQ(reply.status, 404);
+    CHECK(rawHttp(port, "GET", "/api/v1/ownership", {}, "", reply));
+    CHECK_EQ(reply.status, 200);
+    CHECK(reply.body.find(packageName) == std::string::npos);
+
+    // Logout clears the server-side session.
+    CHECK(rawHttp(port, "POST", "/api/v1/auth/logout", {{"Cookie", aliceCookie}}, "", reply));
+    CHECK_EQ(reply.status, 200);
+    CHECK(rawHttp(port, "GET", "/api/v1/auth/me", {{"Cookie", aliceCookie}}, "", reply));
+    CHECK_EQ(reply.status, 200);
+    CHECK_CONTAINS(reply.body, "\"authenticated\":false");
+
+    if (spawned.ok()) CHECK_EQ(platform::sysWait(spawned.value).value, 0);
 }
 
 TEST_CASE(package_install_and_mirror_against_raha_server) {

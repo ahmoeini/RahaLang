@@ -1024,7 +1024,7 @@ bool riskKindForBuiltinCallee(const std::string& callee, RiskPointKind& kind) {
         kind = RiskPointKind::FileOpen;
         return true;
     }
-    if (callee == "sys_write") {
+    if (callee == "sys_write" || callee == "sys_mkdir" || callee == "sys_remove") {
         kind = RiskPointKind::FileWrite;
         return true;
     }
@@ -1048,7 +1048,7 @@ bool riskKindForStdlibCallee(const std::string& callee, RiskPointKind& kind) {
         kind = RiskPointKind::FileOpen;
         return true;
     }
-    if (callee == "write_file") {
+    if (callee == "write_file" || callee == "make_dir" || callee == "remove_path") {
         kind = RiskPointKind::FileWrite;
         return true;
     }

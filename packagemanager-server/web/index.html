@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Raha Package Registry</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="#/" id="brandLink">
+      <span class="brand-mark">R</span>
+      <span>
+        <strong>Raha Package Registry</strong>
+        <small>Packages for the Raha language</small>
+      </span>
+    </a>
+    <nav class="topnav" aria-label="Main navigation">
+      <a href="#/" data-nav="packages">Packages</a>
+      <a href="#/upload" data-nav="upload" id="uploadNav">Publish</a>
+    </nav>
+    <div class="account" id="accountArea">
+      <span class="muted">Loading account…</span>
+    </div>
+  </div>
+</header>
+
+<main class="container">
+  <div id="statusBanner" class="banner hidden" role="status"></div>
+
+  <section id="view-packages" class="view">
+    <div class="hero">
+      <div>
+        <h1 id="registryTitle">Raha Package Registry</h1>
+        <p class="muted">Browse published packages, inspect versions and download <code>.rpkg</code> archives built with <code>raha pack</code>.</p>
+      </div>
+      <div class="search-row">
+        <input id="searchInput" type="search" placeholder="Search packages by name or version…" autocomplete="off" aria-label="Search packages">
+        <select id="sortSelect" aria-label="Sort packages">
+          <option value="name">Name (A–Z)</option>
+          <option value="name-desc">Name (Z–A)</option>
+          <option value="versions">Most versions</option>
+          <option value="recent">Recently packaged</option>
+        </select>
+      </div>
+    </div>
+
+    <div id="packagesLoading" class="state">Loading packages…</div>
+    <div id="packagesError" class="state error hidden"></div>
+    <div id="packagesEmpty" class="state hidden">
+      <h2>No packages yet</h2>
+      <p class="muted">Nothing matches your search. Sign in and publish the first package built with <code>raha pack</code>.</p>
+    </div>
+    <div id="packageGrid" class="package-grid"></div>
+  </section>
+
+  <section id="view-package" class="view hidden">
+    <a class="back-link" href="#/">← Back to packages</a>
+    <div id="packageDetail" class="detail"></div>
+  </section>
+
+  <section id="view-upload" class="view hidden">
+    <div class="panel narrow">
+      <h1>Publish a package</h1>
+      <p class="muted">Upload a <code>.rpkg</code> archive produced by <code>raha pack</code>. The package name and version are read from the archive's <code>raha.risk</code> manifest.</p>
+      <div id="uploadAuthNotice" class="notice hidden">
+        <span>You need an account to publish or delete packages.</span>
+        <a href="#/account" class="btn small">Sign in or register</a>
+      </div>
+      <form id="uploadForm" class="form">
+        <label class="field">
+          <span>Package archive (.rpkg)</span>
+          <input id="uploadFile" type="file" accept=".rpkg,application/octet-stream" required>
+        </label>
+        <div id="uploadSelection" class="file-info hidden"></div>
+        <div id="uploadProgress" class="progress hidden"><div id="uploadProgressBar"></div></div>
+        <p class="muted small">Package files stay in the static registry layout, so mirrors can sync them with <code>raha mirror sync</code>.</p>
+        <div class="actions">
+          <button id="uploadButton" type="submit" class="btn primary">Publish package</button>
+        </div>
+      </form>
+      <div id="uploadResult" class="result hidden"></div>
+    </div>
+  </section>
+
+  <section id="view-account" class="view hidden">
+    <div class="account-grid">
+      <div class="panel">
+        <h1>Sign in</h1>
+        <form id="loginForm" class="form">
+          <label class="field">
+            <span>Username</span>
+            <input id="loginUsername" type="text" autocomplete="username" required minlength="3" maxlength="32">
+          </label>
+          <label class="field">
+            <span>Password</span>
+            <input id="loginPassword" type="password" autocomplete="current-password" required>
+          </label>
+          <div class="actions">
+            <button type="submit" class="btn primary">Sign in</button>
+          </div>
+          <div id="loginResult" class="result hidden"></div>
+        </form>
+      </div>
+      <div class="panel">
+        <h1>Create an account</h1>
+        <p class="muted">Usernames use 3–32 characters from <code>a–z</code>, <code>0–9</code>, underscore, dash or dot. Passwords need at least 6 characters.</p>
+        <form id="registerForm" class="form">
+          <label class="field">
+            <span>Username</span>
+            <input id="registerUsername" type="text" autocomplete="username" required minlength="3" maxlength="32" pattern="[A-Za-z0-9_.\-]+">
+          </label>
+          <label class="field">
+            <span>Password</span>
+            <input id="registerPassword" type="password" autocomplete="new-password" required minlength="6" maxlength="128">
+          </label>
+          <label class="field">
+            <span>Confirm password</span>
+            <input id="registerConfirm" type="password" autocomplete="new-password" required minlength="6" maxlength="128">
+          </label>
+          <div class="actions">
+            <button type="submit" class="btn primary">Register</button>
+          </div>
+          <div id="registerResult" class="result hidden"></div>
+        </form>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="footer">
+  <div class="footer-inner">
+    <span>Raha Package Registry</span>
+    <span class="muted" id="serverStatus"></span>
+  </div>
+</footer>
+
+<script src="app.js"></script>
+</body>
+</html>

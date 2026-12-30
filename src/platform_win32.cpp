@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <filesystem>
 #include <map>
 #include <mutex>
 #include <string>
@@ -556,6 +557,30 @@ SysResult sysFileSize(const std::string& path) {
     size.LowPart = data.nFileSizeLow;
     size.HighPart = data.nFileSizeHigh;
     return SysResult{static_cast<long long>(size.QuadPart), SystemStatus::Ok};
+}
+
+SysResult sysMkdir(const std::string& path) {
+    if (path.empty() || !isValidOsText(path)) return failResult(SystemStatus::InvalidArgument);
+    std::wstring widePath;
+    if (!utf8ToWide(path, widePath)) return failResult(SystemStatus::InvalidArgument);
+    std::error_code ec;
+    std::filesystem::create_directories(std::filesystem::path(widePath), ec);
+    if (ec) return failResult(SystemStatus::IoError);
+    std::error_code statusEc;
+    if (!std::filesystem::is_directory(std::filesystem::path(widePath), statusEc)) {
+        return failResult(SystemStatus::IoError);
+    }
+    return SysResult{0, SystemStatus::Ok};
+}
+
+SysResult sysRemove(const std::string& path) {
+    if (path.empty() || !isValidOsText(path)) return failResult(SystemStatus::InvalidArgument);
+    std::wstring widePath;
+    if (!utf8ToWide(path, widePath)) return failResult(SystemStatus::InvalidArgument);
+    std::error_code ec;
+    std::uintmax_t removed = std::filesystem::remove_all(std::filesystem::path(widePath), ec);
+    if (ec) return failResult(SystemStatus::IoError);
+    return SysResult{static_cast<long long>(removed), SystemStatus::Ok};
 }
 
 SysResult sysExec(const std::string& command) {

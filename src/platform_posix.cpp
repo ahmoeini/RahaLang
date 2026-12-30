@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <filesystem>
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <netdb.h>
@@ -215,6 +216,26 @@ SysResult sysFileSize(const std::string& path) {
     }
     if (!S_ISREG(st.st_mode)) return failResult(SystemStatus::InvalidArgument);
     return SysResult{static_cast<long long>(st.st_size), SystemStatus::Ok};
+}
+
+SysResult sysMkdir(const std::string& path) {
+    if (path.empty() || !isValidOsText(path)) return failResult(SystemStatus::InvalidArgument);
+    std::error_code ec;
+    std::filesystem::create_directories(std::filesystem::path(path), ec);
+    if (ec) return failResult(SystemStatus::IoError);
+    std::error_code statusEc;
+    if (!std::filesystem::is_directory(std::filesystem::path(path), statusEc)) {
+        return failResult(SystemStatus::IoError);
+    }
+    return SysResult{0, SystemStatus::Ok};
+}
+
+SysResult sysRemove(const std::string& path) {
+    if (path.empty() || !isValidOsText(path)) return failResult(SystemStatus::InvalidArgument);
+    std::error_code ec;
+    std::uintmax_t removed = std::filesystem::remove_all(std::filesystem::path(path), ec);
+    if (ec) return failResult(SystemStatus::IoError);
+    return SysResult{static_cast<long long>(removed), SystemStatus::Ok};
 }
 
 SysResult sysExec(const std::string& command) {

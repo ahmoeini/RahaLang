@@ -1,5 +1,6 @@
 #include "interpreter.hpp"
 
+#include "cache.hpp"
 #include "database.hpp"
 #include "diagnostic.hpp"
 #include "json_utils.hpp"
@@ -2304,6 +2305,31 @@ Interpreter::CallResult Interpreter::invokeSysBuiltin(
         }
         return CallResult{true, Value(result.value)};
     }
+    if (callee == "sys_mkdir" || callee == "sys_remove") {
+        ensureArgs(1);
+        std::string path = stringArg(0);
+        if (!isSafeOsText(path)) {
+            invalid("invalid path (empty or not valid UTF-8 / contains NUL)");
+            return CallResult{true, Value(-1LL)};
+        }
+        platform::SysResult result =
+            callee == "sys_mkdir" ? platform::sysMkdir(path) : platform::sysRemove(path);
+        if (!result.ok()) {
+            if (result.status == platform::SystemStatus::InvalidArgument) {
+                invalid("invalid path");
+            }
+            return CallResult{true, Value(-1LL)};
+        }
+        if (callee == "sys_mkdir") {
+            noteEffect("file_write:" + path);
+        }
+        return CallResult{true, Value(result.value)};
+    }
+    if (callee == "sys_sha256") {
+        ensureArgs(1);
+        std::string data = stringArg(0);
+        return CallResult{true, Value(sha256Hex(data))};
+    }
     if (callee == "sys_exec" || callee == "sys_spawn") {
         ensureArgs(1);
         std::string command = stringArg(0);
@@ -3521,7 +3547,8 @@ Interpreter::CallResult Interpreter::invokeCall(CallExpr& expr,
 
     static const std::set<std::string> kSysBuiltins = {
         "sys_open", "sys_read", "sys_write", "sys_close", "sys_file_exists",
-        "sys_file_size", "sys_exec", "sys_spawn", "sys_wait", "sys_time",
+        "sys_file_size", "sys_mkdir", "sys_remove", "sys_sha256",
+        "sys_exec", "sys_spawn", "sys_wait", "sys_time",
         "sys_sleep", "sys_get_env", "sys_set_env", "sys_exit", "sys_args",
         "sys_create_window", "sys_show_window", "sys_destroy_window", "sys_poll_event",
         "sys_window_should_close", "sys_event_key", "sys_event_x", "sys_event_y",

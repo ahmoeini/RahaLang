@@ -51,6 +51,8 @@ SysResult sysWrite(long long handle, const std::string& data);
 SysResult sysClose(long long handle);
 SysResult sysFileExists(const std::string& path);
 SysResult sysFileSize(const std::string& path);
+SysResult sysMkdir(const std::string& path);
+SysResult sysRemove(const std::string& path);
 
 // Processes.  Commands are executed through the system shell.
 SysResult sysExec(const std::string& command);

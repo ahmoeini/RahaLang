@@ -52,9 +52,9 @@ struct MysqlFunctions {
     DynamicLibrary library;
 
     void* (*mysql_init)(void*) = nullptr;
-    int (*mysql_real_connect)(void*, const char*, const char*, const char*,
-                                const char*, unsigned int, const char*,
-                                unsigned long) = nullptr;
+    void* (*mysql_real_connect)(void*, const char*, const char*, const char*,
+                                 const char*, unsigned int, const char*,
+                                 unsigned long) = nullptr;
     int (*mysql_options)(void*, int, const void*) = nullptr;
     int (*mysql_set_character_set)(void*, const char*) = nullptr;
     int (*mysql_real_query)(void*, const char*, unsigned long) = nullptr;
@@ -86,9 +86,9 @@ struct MysqlFunctions {
         mysql_init = reinterpret_cast<void* (*)(void*)>(library.symbol("mysql_init"));
         if (mysql_init == nullptr) return false;
         mysql_real_connect =
-            reinterpret_cast<int (*)(void*, const char*, const char*, const char*,
-                                     const char*, unsigned int, const char*,
-                                     unsigned long)>(
+            reinterpret_cast<void* (*)(void*, const char*, const char*, const char*,
+                                       const char*, unsigned int, const char*,
+                                       unsigned long)>(
                 library.symbol("mysql_real_connect"));
         mysql_options =
             reinterpret_cast<int (*)(void*, int, const void*)>(
@@ -268,10 +268,10 @@ public:
             unsigned int ct = static_cast<unsigned int>(connectTimeoutSeconds);
             f.mysql_options(mysql, 0, &ct);
         }
-        const int rc = f.mysql_real_connect(
+        void* connected = f.mysql_real_connect(
             mysql, host.c_str(), user.c_str(), password.c_str(), db.c_str(),
             static_cast<unsigned int>(port), nullptr, 0);
-        if (rc != 0) {
+        if (connected == nullptr) {
             unsigned int code =
                 f.mysql_errno != nullptr ? f.mysql_errno(mysql) : 0;
             std::string message =
