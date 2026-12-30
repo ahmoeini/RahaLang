@@ -146,6 +146,32 @@ endif()
 add_executable(raha src/main.cpp)
 target_link_libraries(raha PRIVATE raha_core)
 
+if(WIN32)
+    find_program(RAHA_WINDRES NAMES windres x86_64-w64-mingw32-windres)
+    set(RAHA_ICON_SRC "${CMAKE_CURRENT_SOURCE_DIR}/website/assets/icon.png")
+    set(RAHA_ICON_OUT "${CMAKE_CURRENT_BINARY_DIR}/raha_icon.ico")
+    if(RAHA_WINDRES AND EXISTS "${RAHA_ICON_SRC}" AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tools/raha_icon.rc")
+        set(RAHA_ICON_RES "${CMAKE_CURRENT_BINARY_DIR}/raha_icon.res")
+        add_custom_command(
+            OUTPUT "${RAHA_ICON_OUT}"
+            COMMAND ${CMAKE_COMMAND} -E env python
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tools/make_ico.py"
+                    "${RAHA_ICON_SRC}" "${RAHA_ICON_OUT}"
+            DEPENDS "${RAHA_ICON_SRC}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/make_ico.py"
+            COMMENT "Building ${RAHA_ICON_OUT}"
+        )
+        add_custom_command(
+            OUTPUT "${RAHA_ICON_RES}"
+            COMMAND "${RAHA_WINDRES}" -i "${CMAKE_CURRENT_SOURCE_DIR}/tools/raha_icon.rc"
+                    -J rc -O coff -O res "${RAHA_ICON_RES}"
+            WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
+            DEPENDS "${RAHA_ICON_OUT}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/raha_icon.rc"
+            COMMENT "Compiling Raha window icon into ${RAHA_ICON_RES}"
+        )
+        target_sources(raha PRIVATE "${RAHA_ICON_RES}")
+    endif()
+endif()
+
 add_custom_target(rh_alias ALL
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "$<TARGET_FILE:raha>"
