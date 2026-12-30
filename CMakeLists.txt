@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(RahaLang LANGUAGES CXX)
+project(RahaLang LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -38,8 +38,14 @@ endif()
 set(RAHA_STDLIB_PATH "${CMAKE_CURRENT_SOURCE_DIR}/stdlib/std.rh")
 set(RAHA_NET_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/stdlib/net.rh")
 set(RAHA_TERM_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/stdlib/term.rh")
+set(RAHA_SQLITE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/stdlib/sqlite.rh")
+set(RAHA_MYSQL_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/stdlib/mysql.rh")
+set(RAHA_POSTGRES_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/stdlib/postgres.rh")
+set(RAHA_MONGO_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/stdlib/mongo.rh")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-    "${RAHA_STDLIB_PATH}" "${RAHA_NET_MODULE_PATH}" "${RAHA_TERM_MODULE_PATH}")
+    "${RAHA_STDLIB_PATH}" "${RAHA_NET_MODULE_PATH}" "${RAHA_TERM_MODULE_PATH}"
+    "${RAHA_SQLITE_MODULE_PATH}" "${RAHA_MYSQL_MODULE_PATH}"
+    "${RAHA_POSTGRES_MODULE_PATH}" "${RAHA_MONGO_MODULE_PATH}")
 file(READ "${RAHA_STDLIB_PATH}" RAHA_STDLIB_SOURCE)
 string(REPLACE "\r\n" "\n" RAHA_STDLIB_SOURCE "${RAHA_STDLIB_SOURCE}")
 string(SHA256 RAHA_STDLIB_HASH "${RAHA_STDLIB_SOURCE}")
@@ -49,6 +55,18 @@ string(SHA256 RAHA_NET_MODULE_HASH "${RAHA_NET_MODULE_SOURCE}")
 file(READ "${RAHA_TERM_MODULE_PATH}" RAHA_TERM_MODULE_SOURCE)
 string(REPLACE "\r\n" "\n" RAHA_TERM_MODULE_SOURCE "${RAHA_TERM_MODULE_SOURCE}")
 string(SHA256 RAHA_TERM_MODULE_HASH "${RAHA_TERM_MODULE_SOURCE}")
+file(READ "${RAHA_SQLITE_MODULE_PATH}" RAHA_SQLITE_MODULE_SOURCE)
+string(REPLACE "\r\n" "\n" RAHA_SQLITE_MODULE_SOURCE "${RAHA_SQLITE_MODULE_SOURCE}")
+string(SHA256 RAHA_SQLITE_MODULE_HASH "${RAHA_SQLITE_MODULE_SOURCE}")
+file(READ "${RAHA_MYSQL_MODULE_PATH}" RAHA_MYSQL_MODULE_SOURCE)
+string(REPLACE "\r\n" "\n" RAHA_MYSQL_MODULE_SOURCE "${RAHA_MYSQL_MODULE_SOURCE}")
+string(SHA256 RAHA_MYSQL_MODULE_HASH "${RAHA_MYSQL_MODULE_SOURCE}")
+file(READ "${RAHA_POSTGRES_MODULE_PATH}" RAHA_POSTGRES_MODULE_SOURCE)
+string(REPLACE "\r\n" "\n" RAHA_POSTGRES_MODULE_SOURCE "${RAHA_POSTGRES_MODULE_SOURCE}")
+string(SHA256 RAHA_POSTGRES_MODULE_HASH "${RAHA_POSTGRES_MODULE_SOURCE}")
+file(READ "${RAHA_MONGO_MODULE_PATH}" RAHA_MONGO_MODULE_SOURCE)
+string(REPLACE "\r\n" "\n" RAHA_MONGO_MODULE_SOURCE "${RAHA_MONGO_MODULE_SOURCE}")
+string(SHA256 RAHA_MONGO_MODULE_HASH "${RAHA_MONGO_MODULE_SOURCE}")
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/generated")
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/generated/stdlib_embed.hpp"
 "#pragma once\n\n"
@@ -57,7 +75,23 @@ file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/generated/stdlib_embed.hpp"
 "inline const char* const kEmbeddedNetModuleSource = R\"RAHANETMODULE(${RAHA_NET_MODULE_SOURCE})RAHANETMODULE\";\n"
 "inline const char* const kEmbeddedNetModuleHash = \"${RAHA_NET_MODULE_HASH}\";\n"
 "inline const char* const kEmbeddedTermModuleSource = R\"RAHATERMMODULE(${RAHA_TERM_MODULE_SOURCE})RAHATERMMODULE\";\n"
-"inline const char* const kEmbeddedTermModuleHash = \"${RAHA_TERM_MODULE_HASH}\";\n")
+"inline const char* const kEmbeddedTermModuleHash = \"${RAHA_TERM_MODULE_HASH}\";\n"
+"inline const char* const kEmbeddedSqliteModuleSource = R\"RAHASQLITEMODULE(${RAHA_SQLITE_MODULE_SOURCE})RAHASQLITEMODULE\";\n"
+"inline const char* const kEmbeddedSqliteModuleHash = \"${RAHA_SQLITE_MODULE_HASH}\";\n"
+"inline const char* const kEmbeddedMysqlModuleSource = R\"RAHAMYSQLMODULE(${RAHA_MYSQL_MODULE_SOURCE})RAHAMYSQLMODULE\";\n"
+"inline const char* const kEmbeddedMysqlModuleHash = \"${RAHA_MYSQL_MODULE_HASH}\";\n"
+"inline const char* const kEmbeddedPostgresModuleSource = R\"RAHAPGMODULE(${RAHA_POSTGRES_MODULE_SOURCE})RAHAPGMODULE\";\n"
+"inline const char* const kEmbeddedPostgresModuleHash = \"${RAHA_POSTGRES_MODULE_HASH}\";\n"
+"inline const char* const kEmbeddedMongoModuleSource = R\"RAHAMONGOMODULE(${RAHA_MONGO_MODULE_SOURCE})RAHAMONGOMODULE\";\n"
+"inline const char* const kEmbeddedMongoModuleHash = \"${RAHA_MONGO_MODULE_HASH}\";\n")
+
+# The SQLite amalgamation compiles as C.  Raha links it directly so the
+# `sqlite` module is available without an external dependency.
+set(RAHA_SQLITE_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/sqlite/sqlite3.c")
+set(RAHA_SQLITE_HEADER "${CMAKE_CURRENT_SOURCE_DIR}/third_party/sqlite/sqlite3.h")
+if(NOT EXISTS "${RAHA_SQLITE_SOURCE}")
+    message(FATAL_ERROR "SQLite amalgamation is missing at ${RAHA_SQLITE_SOURCE}")
+endif()
 
 add_library(raha_core STATIC
     ${RAHA_PLATFORM_SOURCE}
@@ -80,9 +114,18 @@ add_library(raha_core STATIC
     src/environment.cpp
     src/json_utils.cpp
     src/interpreter.cpp
+    src/database.cpp
+    src/database_common.cpp
+    src/database_native.cpp
+    src/database_sqlite.cpp
+    src/database_mysql.cpp
+    src/database_postgres.cpp
+    src/database_mongo.cpp
+    ${RAHA_SQLITE_SOURCE}
 )
 target_include_directories(raha_core PUBLIC src)
 target_include_directories(raha_core PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+target_include_directories(raha_core PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/sqlite")
 if(RAHA_PLATFORM_EFFECTIVE STREQUAL "win32")
     target_link_libraries(raha_core PUBLIC user32 gdi32 ws2_32)
 else()
@@ -126,6 +169,7 @@ add_executable(raha_tests
     tests/test_stage15.cpp
     tests/test_stage16.cpp
     tests/test_terminal.cpp
+    tests/test_database.cpp
     tests/test_prerequisites.cpp
     tests/test_frameworks.cpp
 )

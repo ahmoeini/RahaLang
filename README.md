@@ -732,7 +732,7 @@ Events are polled without callbacks: `0` none/timeout, `1` quit, `2` key_down, `
 ### Imports, Built-in Modules, and Native FFI
 
 - **File imports**: `import "path.rh"` parses the target file and expands its top-level statements at the import site before analysis. Paths are resolved relative to the importing file (or the current directory when there is no source path). Duplicate imports are loaded once, and circular imports are rejected with a syntax error. Imported functions are ordinary user code, not trusted stdlib: guards, risk analysis, and `sysAccess` rules still apply, and imported files cannot declare `sysAccess` or `accessibleMemory`.
-- **Built-in modules**: `import std`, `import gui`, `import net`, and `import term` are accepted as top-level declarations (stdlib is always auto-injected; `net` and `term` inject their embedded trusted wrappers only when imported). Unknown module names are rejected by the analyzer.
+- **Built-in modules**: `import std`, `import gui`, `import net`, `import term`, `import sqlite`, `import mysql`, `import postgres`, and `import mongo` are accepted as top-level declarations (stdlib is always auto-injected; `net`, `term`, and the database modules inject their embedded trusted wrappers only when imported). Unknown module names are rejected by the analyzer.
 - **Dynamic libraries / FFI**: core builtins `sys_lib_open(path)`, `sys_lib_symbol(library, name)`, `sys_lib_call_int(symbol, arg1, ... arg6)`, and `sys_lib_close(library)` load a shared library (`.dll`/`.so`/`.dylib`), resolve a symbol, call it through the C ABI with up to six signed 32-bit integer arguments and a 32-bit integer return value, and unload it. These builtins require `--sys-access` or `sysAccess = true`. Invalid handles and malformed paths/names follow the existing guard/`--no-guards` sentinel (`-1`) behavior. All OS-specific loading code lives in the platform layer (`LoadLibraryW`/`GetProcAddress` on Win32, `dlopen`/`dlsym` on POSIX).
 
 ## Stage 16 Features
@@ -792,6 +792,39 @@ TUI support is provided as OS-level terminal primitives plus a standard-library 
 - Pure input parsing: `term_extract_keys`, `term_flush_keys`, and `term_poll` decode raw bytes into normalized `key` and `mouse` event maps. Keys include arrows, Home/End, Insert/Delete, PageUp/PageDown, F1-F12, Enter/Tab/Backspace/Esc, Ctrl combinations, Alt combinations, and UTF-8 characters; modified CSI arrows and SGR mouse press/release/drag/wheel events are recognized. Incomplete trailing escape sequences or UTF-8 characters stay in `rest` until more input arrives or `term_flush_keys` is called. `term_is_key` and `term_is_mouse` inspect events.
 
 Raw mode is coordinated with interpreter output buffering: `sys_term_write` flushes buffered `print` output before writing, and the interpreter calls `sys_term_restore` on normal completion, `sys_exit`, runtime errors, and destruction. The platform layer also registers an idempotent `atexit` restore that resets styles, disables mouse/bracketed-paste modes, shows the cursor, leaves the alternate screen, and restores the saved terminal modes. Pure rendering and parser tests plus CLI import/analyze coverage live in `tests/test_terminal.cpp`.
+
+## Stage 19 Features
+
+### Database Modules (`sqlite`, `mysql`, `postgres`, `mongo`)
+
+Stage 19 adds trusted standard-library modules for SQLite, MySQL, PostgreSQL, and MongoDB. Each module is embedded into the binary and injected only when imported (`import sqlite`, `import mysql`, `import postgres`, or `import mongo`). The native adapters call the C APIs directly: the bundled SQLite amalgamation in `third_party/sqlite/`, the MySQL C API / MariaDB Connector/C (not the C++ Connector), `libpq`, and `libmongoc` + `libbson`. SQLite is always available; the external client libraries are optional and loaded dynamically at runtime, so programs that import those modules still start and report structured errors when a driver library or server is unavailable.
+
+Because the language has no map literal syntax, configuration maps are built with `map_new` and `map_set`:
+
+```
+import sqlite
+
+cfg = map_new()
+map_set(cfg, "path", ":memory:")
+map_set(cfg, "busy_timeout", 1000)
+
+conn = sqlite_connect(cfg)
+if conn["ok"] == true {
+    sqlite_exec(conn, "CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT, note TEXT)", [])
+    sqlite_exec(conn, "INSERT INTO users(name, note) VALUES (?, ?)", ["Ali", sqlite_null()])
+    result = sqlite_exec(conn, "SELECT id, name, note FROM users", [])
+    print(result["rows"][0]["name"], result["nulls"][0][0])
+    sqlite_close(conn)
+}
+```
+
+Each connection wrapper returns a map with `ok`, `handle`, `driver`, `error`, and `code` (plus driver-specific fields such as `database`). Query and exec wrappers return `ok`, `error`, `code`, `sqlstate`, `columns`, `column_types`, `rows`, `nulls`, `affected_rows`, `last_insert_id`, and `row_count`. Rows are maps keyed by column name. SQL `NULL` values are represented as integer `0` in row maps and are recorded separately in `nulls`: `nulls[i]` is the array of column names that were `NULL` in row `i`. Parameters passed to `*_exec` are a Raha array; `*_null()` returns the sentinel map `{"$null": true, "null": true}` (built with `map_new`/`map_set` at runtime) that binds a real SQL `NULL` instead of a string.
+
+SQL wrappers are `sqlite_connect` / `mysql_connect` / `postgres_connect`, `*_version`, `*_exec(conn, sql, params)`, `*_begin`, `*_commit`, `*_rollback`, `*_close`, and `*_null`. The `mongo` module wraps document operations: `mongo_connect`, `mongo_version`, `mongo_close`, `mongo_exec(conn, op, collection, options)`, `mongo_ping`, `mongo_find`, `mongo_find_one`, `mongo_insert_one`, `mongo_insert_many`, `mongo_update_one`, `mongo_update_many`, `mongo_delete_one`, `mongo_delete_many`, `mongo_count`, `mongo_create_index`, and `mongo_command`.
+
+The native module layer is backed by core builtins `sys_db_connect(driver, config_json)`, `sys_db_exec(handle, sql, params_json)`, `sys_db_command(handle, command_json)`, `sys_db_close(handle)`, and `sys_db_info(driver)`. Direct access to these builtins requires `sysAccess = true` or `--sys-access`; module wrappers call them through the trusted standard-library path. The interpreter tracks open database handles and closes them on normal completion, `sys_exit`, runtime errors, and destruction.
+
+External library paths can be overridden with `RAHA_MYSQL_LIBRARY`, `RAHA_POSTGRES_LIBRARY`, `RAHA_MONGO_LIBRARY`, and `RAHA_BSON_LIBRARY`. Missing libraries, failed connections, and invalid handles return structured error maps instead of crashing. The native database adapters keep their platform-specific dynamic-loading code in dedicated database files, which are exempted from the core platform-separation scan alongside `platform_*` files. SQLite CRUD, NULL tracking, result metadata, module gating, driver info, and unavailable-driver behavior are covered by `tests/test_database.cpp`.
 
 ## Examples
 

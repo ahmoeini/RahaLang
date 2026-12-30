@@ -243,6 +243,10 @@ struct Program {
     bool stdlibInjected = false;
     bool netModuleInjected = false;
     bool termModuleInjected = false;
+    bool sqliteModuleInjected = false;
+    bool mysqlModuleInjected = false;
+    bool postgresModuleInjected = false;
+    bool mongoModuleInjected = false;
     std::string mainSourcePath;
     std::string dump() const;
     std::string startPointName() const;

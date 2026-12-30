@@ -41,6 +41,46 @@ const std::string& embeddedTermModuleHash() {
     return hash;
 }
 
+const std::string& embeddedSqliteModuleSource() {
+    static const std::string source = kEmbeddedSqliteModuleSource;
+    return source;
+}
+
+const std::string& embeddedSqliteModuleHash() {
+    static const std::string hash = kEmbeddedSqliteModuleHash;
+    return hash;
+}
+
+const std::string& embeddedMysqlModuleSource() {
+    static const std::string source = kEmbeddedMysqlModuleSource;
+    return source;
+}
+
+const std::string& embeddedMysqlModuleHash() {
+    static const std::string hash = kEmbeddedMysqlModuleHash;
+    return hash;
+}
+
+const std::string& embeddedPostgresModuleSource() {
+    static const std::string source = kEmbeddedPostgresModuleSource;
+    return source;
+}
+
+const std::string& embeddedPostgresModuleHash() {
+    static const std::string hash = kEmbeddedPostgresModuleHash;
+    return hash;
+}
+
+const std::string& embeddedMongoModuleSource() {
+    static const std::string source = kEmbeddedMongoModuleSource;
+    return source;
+}
+
+const std::string& embeddedMongoModuleHash() {
+    static const std::string hash = kEmbeddedMongoModuleHash;
+    return hash;
+}
+
 bool programRequestsSysAccess(const Program& program) {
     for (const auto& stmt : program.statements) {
         if (auto* decl = dynamic_cast<const SysAccessDecl*>(stmt.get())) {
@@ -114,6 +154,22 @@ void injectStdlib(Program& program) {
     if (!program.termModuleInjected && programImportsModule(program, "term")) {
         injectModule(program, embeddedTermModuleSource());
         program.termModuleInjected = true;
+    }
+    if (!program.sqliteModuleInjected && programImportsModule(program, "sqlite")) {
+        injectModule(program, embeddedSqliteModuleSource());
+        program.sqliteModuleInjected = true;
+    }
+    if (!program.mysqlModuleInjected && programImportsModule(program, "mysql")) {
+        injectModule(program, embeddedMysqlModuleSource());
+        program.mysqlModuleInjected = true;
+    }
+    if (!program.postgresModuleInjected && programImportsModule(program, "postgres")) {
+        injectModule(program, embeddedPostgresModuleSource());
+        program.postgresModuleInjected = true;
+    }
+    if (!program.mongoModuleInjected && programImportsModule(program, "mongo")) {
+        injectModule(program, embeddedMongoModuleSource());
+        program.mongoModuleInjected = true;
     }
 }
 

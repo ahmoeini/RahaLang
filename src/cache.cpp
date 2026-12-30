@@ -865,6 +865,10 @@ CacheKeyBytes computeCacheKey(const std::string& source, const CacheConfig& conf
     appendString(material, embeddedStdlibHash());
     appendString(material, embeddedNetModuleHash());
     appendString(material, embeddedTermModuleHash());
+    appendString(material, embeddedSqliteModuleHash());
+    appendString(material, embeddedMysqlModuleHash());
+    appendString(material, embeddedPostgresModuleHash());
+    appendString(material, embeddedMongoModuleHash());
     return sha256Bytes(material);
 }
 

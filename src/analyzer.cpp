@@ -1019,12 +1019,13 @@ bool Analyzer::analyzeImport(ImportStmt& stmt) {
               "file import '" + stmt.target + "' was not expanded before analysis");
     }
     if (stmt.target == "std" || stmt.target == "gui" || stmt.target == "net" ||
-        stmt.target == "term") {
+        stmt.target == "term" || stmt.target == "sqlite" || stmt.target == "mysql" ||
+        stmt.target == "postgres" || stmt.target == "mongo") {
         return false;
     }
     error(stmt.line, stmt.col,
           "unknown built-in module '" + stmt.target +
-              "' (available: std, gui, net, term)");
+              "' (available: std, gui, net, term, sqlite, mysql, postgres, mongo)");
 }
 
 bool Analyzer::analyzeExprStmt(ExprStmt& stmt) {
@@ -1611,7 +1612,9 @@ StaticType Analyzer::analyzeCall(CallExpr& expr) {
         "sys_net_resolve", "sys_net_close",
         "sys_term_isatty", "sys_term_width", "sys_term_height",
         "sys_term_raw_enable", "sys_term_raw_disable", "sys_term_restore",
-        "sys_term_read", "sys_term_write"};
+        "sys_term_read", "sys_term_write",
+        "sys_db_connect", "sys_db_exec", "sys_db_command", "sys_db_close",
+        "sys_db_info"};
 
     if (kSysBuiltins.find(expr.callee) != kSysBuiltins.end() &&
         (currentTrustedStdlib_ || !userFunction)) {
@@ -1872,6 +1875,35 @@ StaticType Analyzer::analyzeCall(CallExpr& expr) {
             expectArgs(1);
             requireString(0);
             return typeOf(StaticTypeKind::Int);
+        }
+        if (expr.callee == "sys_db_connect") {
+            expectArgs(2);
+            requireString(0);
+            requireString(1);
+            return typeOf(StaticTypeKind::String);
+        }
+        if (expr.callee == "sys_db_exec") {
+            expectArgs(3);
+            requireInt(0);
+            requireString(1);
+            requireString(2);
+            return typeOf(StaticTypeKind::String);
+        }
+        if (expr.callee == "sys_db_command") {
+            expectArgs(2);
+            requireInt(0);
+            requireString(1);
+            return typeOf(StaticTypeKind::String);
+        }
+        if (expr.callee == "sys_db_close") {
+            expectArgs(1);
+            requireInt(0);
+            return typeOf(StaticTypeKind::String);
+        }
+        if (expr.callee == "sys_db_info") {
+            expectArgs(1);
+            requireString(0);
+            return typeOf(StaticTypeKind::String);
         }
     }
 

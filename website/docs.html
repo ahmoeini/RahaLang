@@ -197,6 +197,38 @@ if term_enter() {
     </p>
   </section>
 
+  <section>
+    <h2>Database Modules</h2>
+    <pre><code>import sqlite
+
+cfg = map_new()
+map_set(cfg, "path", ":memory:")
+conn = sqlite_connect(cfg)
+if conn["ok"] == true {
+    sqlite_exec(conn, "CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT)", [])
+    sqlite_exec(conn, "INSERT INTO users(name) VALUES (?)", ["Ali"])
+    result = sqlite_exec(conn, "SELECT id, name FROM users", [])
+    print(result["rows"][0]["name"])
+    sqlite_close(conn)
+}</code></pre>
+    <p>
+      The <code>sqlite</code>, <code>mysql</code>, <code>postgres</code>, and
+      <code>mongo</code> modules are injected only when imported and are built on native
+      C APIs (the SQLite amalgamation, MySQL C API, <code>libpq</code>, and
+      <code>libmongoc</code>/<code>libbson</code>). SQLite is always available, and the
+      other client libraries are loaded optionally at runtime; their paths can be
+      overridden with <code>RAHA_MYSQL_LIBRARY</code>,
+      <code>RAHA_POSTGRES_LIBRARY</code>, <code>RAHA_MONGO_LIBRARY</code>, and
+      <code>RAHA_BSON_LIBRARY</code>. Execution results include
+      <code>columns</code>, <code>column_types</code>, <code>rows</code>,
+      <code>nulls</code>, <code>affected_rows</code>, and
+      <code>last_insert_id</code>; a <code>NULL</code> value is sent as a parameter with
+      <code>sqlite_null()</code> (and the equivalent driver helpers) and is reported for
+      each row in <code>nulls</code>. Open connections are closed automatically at the end
+      of execution, on <code>sys_exit</code>, and on runtime errors, and a missing library
+      or connection failure is returned as a structured error map.
+    </p>
+  </section>
 
   <section>
     <h2>Raha Frameworks</h2>

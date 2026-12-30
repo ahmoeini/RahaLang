@@ -1,0 +1,197 @@
+// Raha MongoDB module.
+// Loaded only when a program contains `import mongo`.
+// Thin wrapper over the native `sys_db_*` builtins.
+
+function mongo_connect(map config) {
+    encoded = json_stringify(config)
+    raw = sys_db_connect("mongo", encoded)
+    parsed = json_parse(raw)
+    result = map_new()
+    map_set(result, "ok", map_get(parsed, "ok", false))
+    map_set(result, "handle", map_get(parsed, "handle", 0))
+    map_set(result, "driver", "mongo")
+    map_set(result, "error", map_get(parsed, "error", ""))
+    map_set(result, "code", map_get(parsed, "code", 0))
+    map_set(result, "uri", map_get(parsed, "uri", ""))
+    db = map_get(parsed, "database", "mongo")
+    if db == "" { db = "mongo" }
+    map_set(result, "database", db)
+    return result
+}
+
+function mongo_version() {
+    raw = sys_db_info("mongo")
+    parsed = json_parse(raw)
+    if parsed["available"] == true {
+        return parsed["version"]
+    }
+    return ""
+}
+
+function mongo_close(map conn) {
+    handle = map_get(conn, "handle", 0)
+    result = map_new()
+    if handle <= 0 {
+        map_set(result, "ok", false)
+        map_set(result, "error", "invalid or closed database handle")
+        map_set(result, "code", -1)
+        return result
+    }
+    raw = sys_db_close(handle)
+    parsed = json_parse(raw)
+    map_set(result, "ok", map_get(parsed, "ok", false))
+    map_set(result, "error", map_get(parsed, "error", ""))
+    map_set(result, "code", map_get(parsed, "code", 0))
+    if map_get(parsed, "ok", false) == true and map_has(conn, "handle") {
+        map_set(conn, "handle", 0)
+    }
+    return result
+}
+
+function mongo_exec(map conn, string op, string collection, map options) {
+    handle = map_get(conn, "handle", 0)
+    result = map_new()
+    if handle <= 0 {
+        map_set(result, "ok", false)
+        map_set(result, "error", "invalid or closed database handle")
+        map_set(result, "code", -1)
+        map_set(result, "result", map_new())
+        return result
+    }
+    command = map_new()
+    map_set(command, "op", op)
+    if collection != "" {
+        map_set(command, "collection", collection)
+    }
+    if map_len(options) > 0 {
+        map_set(command, "options", options)
+    }
+    raw = sys_db_command(handle, json_stringify(command))
+    parsed = json_parse(raw)
+    result = map_new()
+    map_set(result, "ok", map_get(parsed, "ok", false))
+    map_set(result, "error", map_get(parsed, "error", ""))
+    map_set(result, "code", map_get(parsed, "code", 0))
+    res = map_get(parsed, "result", 0)
+    if res == 0 {
+        map_set(result, "result", map_new())
+    } else {
+        map_set(result, "result", res)
+    }
+    return result
+}
+
+function mongo_ping(map conn) {
+    return mongo_exec(conn, "ping", "", map_new())
+}
+
+function mongo_find(map conn, string collection, map filter, map options) {
+    options2 = map_new()
+    if map_len(options) > 0 {
+        options2 = options
+    }
+    if map_len(filter) > 0 {
+        map_set(options2, "filter", filter)
+    }
+    return mongo_exec(conn, "find", collection, options2)
+}
+
+function mongo_find_one(map conn, string collection, map filter, map options) {
+    options2 = map_new()
+    if map_len(options) > 0 {
+        options2 = options
+    }
+    if map_len(filter) > 0 {
+        map_set(options2, "filter", filter)
+    }
+    map_set(options2, "limit", 1)
+    result = mongo_exec(conn, "find", collection, options2)
+    if result["ok"] == true {
+        docs = map_get(result["result"], "documents", [])
+        if len(docs) > 0 {
+            first = map_new()
+            map_set(first, "ok", true)
+            map_set(first, "result", docs[0])
+            map_set(first, "found", true)
+            return first
+        }
+        notFound = map_new()
+        map_set(notFound, "ok", true)
+        map_set(notFound, "result", map_new())
+        map_set(notFound, "found", false)
+        return notFound
+    }
+    return result
+}
+
+function mongo_insert_one(map conn, string collection, map document) {
+    options = map_new()
+    map_set(options, "document", document)
+    return mongo_exec(conn, "insert_one", collection, options)
+}
+
+function mongo_insert_many(map conn, string collection, array documents) {
+    options = map_new()
+    map_set(options, "documents", documents)
+    return mongo_exec(conn, "insert_many", collection, options)
+}
+
+function mongo_update_one(map conn, string collection, map filter, map update, bool upsert) {
+    options = map_new()
+    if map_len(filter) > 0 {
+        map_set(options, "filter", filter)
+    }
+    if map_len(update) > 0 {
+        map_set(options, "update", update)
+    }
+    map_set(options, "upsert", upsert)
+    return mongo_exec(conn, "update_one", collection, options)
+}
+
+function mongo_update_many(map conn, string collection, map filter, map update, bool upsert) {
+    options = map_new()
+    if map_len(filter) > 0 {
+        map_set(options, "filter", filter)
+    }
+    if map_len(update) > 0 {
+        map_set(options, "update", update)
+    }
+    map_set(options, "upsert", upsert)
+    return mongo_exec(conn, "update_many", collection, options)
+}
+
+function mongo_delete_one(map conn, string collection, map filter) {
+    options = map_new()
+    if map_len(filter) > 0 {
+        map_set(options, "filter", filter)
+    }
+    return mongo_exec(conn, "delete_one", collection, options)
+}
+
+function mongo_delete_many(map conn, string collection, map filter) {
+    options = map_new()
+    if map_len(filter) > 0 {
+        map_set(options, "filter", filter)
+    }
+    return mongo_exec(conn, "delete_many", collection, options)
+}
+
+function mongo_count(map conn, string collection, map filter) {
+    options = map_new()
+    if map_len(filter) > 0 {
+        map_set(options, "filter", filter)
+    }
+    return mongo_exec(conn, "count", collection, options)
+}
+
+function mongo_create_index(map conn, string collection, map keys) {
+    options = map_new()
+    map_set(options, "keys", keys)
+    return mongo_exec(conn, "create_index", collection, options)
+}
+
+function mongo_command(map conn, map command) {
+    options = map_new()
+    map_set(options, "command", command)
+    return mongo_exec(conn, "command", "", options)
+}

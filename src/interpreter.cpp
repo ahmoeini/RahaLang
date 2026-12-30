@@ -1,5 +1,6 @@
 #include "interpreter.hpp"
 
+#include "database.hpp"
 #include "diagnostic.hpp"
 #include "json_utils.hpp"
 #include "platform.hpp"
@@ -236,6 +237,7 @@ Interpreter::Interpreter(std::ostream& out, InterpreterOptions options)
 
 Interpreter::~Interpreter() {
     closeOpenSockets();
+    closeOpenDatabases();
     closeOpenWindows();
     if (!outBuffer_.empty()) {
         try {
@@ -554,6 +556,11 @@ void Interpreter::closeOpenSockets() {
     socketHandles_.clear();
 }
 
+void Interpreter::closeOpenDatabases() {
+    database::closeAll();
+    databaseHandles_.clear();
+}
+
 void Interpreter::restoreTerminal() { platform::sysTermRestore(); }
 
 [[noreturn]] void Interpreter::sysGuardFail(const std::string& operation,
@@ -724,6 +731,7 @@ void Interpreter::run(const Program& program, const std::string& cliStart) {
     processHandles_.clear();
     windowHandles_.clear();
     socketHandles_.clear();
+    databaseHandles_.clear();
     cells_.clear();
     freeCells_.clear();
     reservations_.clear();
@@ -759,6 +767,7 @@ void Interpreter::run(const Program& program, const std::string& cliStart) {
         cleanupLeaks();
         if (dataCollector_ != nullptr) dataCollector_->beginRun();
         closeOpenSockets();
+        closeOpenDatabases();
         closeOpenFileHandles();
         closeOpenWindows();
         processHandles_.clear();
@@ -768,6 +777,7 @@ void Interpreter::run(const Program& program, const std::string& cliStart) {
         flushOutput();
         restoreTerminal();
         closeOpenSockets();
+        closeOpenDatabases();
         closeOpenFileHandles();
         closeOpenWindows();
         processHandles_.clear();
@@ -779,6 +789,7 @@ void Interpreter::run(const Program& program, const std::string& cliStart) {
     closeOpenFileHandles();
     closeOpenWindows();
     closeOpenSockets();
+    closeOpenDatabases();
     processHandles_.clear();
 }
 
@@ -2728,6 +2739,14 @@ Interpreter::CallResult Interpreter::invokeSysBuiltin(
         }
         return true;
     };
+    auto dbHandleArg = [&](size_t index, long long& handle) -> bool {
+        handle = handleFrom(intArg(index));
+        if (handle < 0 || databaseHandles_.find(handle) == databaseHandles_.end()) {
+            invalid("invalid or unknown database handle " + std::to_string(handle));
+            return false;
+        }
+        return true;
+    };
     auto portArg = [&](size_t index, bool allowZero, long long& out) -> bool {
         out = handleFrom(intArg(index));
         long long minimum = allowZero ? 0 : 1;
@@ -2987,6 +3006,76 @@ Interpreter::CallResult Interpreter::invokeSysBuiltin(
             return CallResult{true, Value(-1LL)};
         }
         return CallResult{true, Value(result.value)};
+    }
+    if (callee == "sys_db_connect") {
+        ensureArgs(2);
+        std::string driver = stringArg(0);
+        std::string configJson = stringArg(1);
+        std::string result = database::connectDriver(driver, configJson);
+        // The Raha module that called us inspects `ok`/`handle` itself.  The
+        // handle is registered so the interpreter tears it down on exit, even
+        // when the user forgets to call `sys_db_close`.
+        //
+        // We only register successful handles.  Parsed here with a minimal
+        // JSON string search.  This is safe because `database::connectDriver`
+        // produces a well-formed object with `"handle":<int>`.
+        const std::string marker = "\"handle\":";
+        const std::size_t handleIndex = result.find(marker);
+        if (handleIndex != std::string::npos) {
+            const std::string suffix = result.substr(handleIndex + marker.size());
+            std::size_t digitsStart = 0;
+            while (digitsStart < suffix.size() &&
+                   (suffix[digitsStart] == ' ' || suffix[digitsStart] == ':')) {
+                ++digitsStart;
+            }
+            std::size_t digitsEnd = digitsStart;
+            while (digitsEnd < suffix.size() &&
+                   suffix[digitsEnd] >= '0' && suffix[digitsEnd] <= '9') {
+                ++digitsEnd;
+            }
+            if (digitsStart < digitsEnd) {
+                const long long handle =
+                    std::stoll(suffix.substr(digitsStart, digitsEnd - digitsStart));
+                databaseHandles_.insert(handle);
+            }
+        }
+        return CallResult{true, Value(result)};
+    }
+    if (callee == "sys_db_exec") {
+        ensureArgs(3);
+        long long handle = -1;
+        if (!dbHandleArg(0, handle)) {
+            return CallResult{true, Value(database::execSql(-1, "", ""))};
+        }
+        std::string sql = stringArg(1);
+        std::string paramsJson = stringArg(2);
+        if (paramsJson.empty()) paramsJson = "[]";
+        std::string result = database::execSql(handle, sql, paramsJson);
+        return CallResult{true, Value(result)};
+    }
+    if (callee == "sys_db_command") {
+        ensureArgs(2);
+        long long handle = -1;
+        if (!dbHandleArg(0, handle)) {
+            return CallResult{true, Value(database::command(-1, ""))};
+        }
+        std::string commandJson = stringArg(1);
+        return CallResult{true, Value(database::command(handle, commandJson))};
+    }
+    if (callee == "sys_db_close") {
+        ensureArgs(1);
+        long long handle = -1;
+        if (!dbHandleArg(0, handle)) {
+            return CallResult{true, Value(database::closeHandle(-1))};
+        }
+        std::string result = database::closeHandle(handle);
+        databaseHandles_.erase(handle);
+        return CallResult{true, Value(result)};
+    }
+    if (callee == "sys_db_info") {
+        ensureArgs(1);
+        std::string driver = stringArg(0);
+        return CallResult{true, Value(database::driverInfo(driver))};
     }
     fail(expr.line, expr.col, "unknown built-in '" + callee + "'");
 }
@@ -3446,7 +3535,9 @@ Interpreter::CallResult Interpreter::invokeCall(CallExpr& expr,
         "sys_net_resolve", "sys_net_close",
         "sys_term_isatty", "sys_term_width", "sys_term_height",
         "sys_term_raw_enable", "sys_term_raw_disable", "sys_term_restore",
-        "sys_term_read", "sys_term_write"};
+        "sys_term_read", "sys_term_write",
+        "sys_db_connect", "sys_db_exec", "sys_db_command", "sys_db_close",
+        "sys_db_info"};
     if (kSysBuiltins.find(expr.callee) != kSysBuiltins.end() &&
         (forceBuiltin || !userFunction)) {
         if (!forceBuiltin && !sysAccessEnabled_) {

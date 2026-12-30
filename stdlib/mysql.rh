@@ -1,0 +1,101 @@
+// Raha MySQL module.
+// Loaded only when a program contains `import mysql`.
+// Thin wrapper over the native `sys_db_*` builtins.
+
+function mysql_connect(map config) {
+    encoded = json_stringify(config)
+    raw = sys_db_connect("mysql", encoded)
+    parsed = json_parse(raw)
+    result = map_new()
+    map_set(result, "ok", map_get(parsed, "ok", false))
+    map_set(result, "handle", map_get(parsed, "handle", 0))
+    map_set(result, "driver", "mysql")
+    map_set(result, "error", map_get(parsed, "error", ""))
+    map_set(result, "code", map_get(parsed, "code", 0))
+    map_set(result, "server", map_get(parsed, "server", ""))
+    map_set(result, "host", map_get(parsed, "host", ""))
+    map_set(result, "port", map_get(parsed, "port", 3306))
+    map_set(result, "database", map_get(parsed, "database", ""))
+    return result
+}
+
+function mysql_version() {
+    raw = sys_db_info("mysql")
+    parsed = json_parse(raw)
+    if parsed["available"] == true {
+        return parsed["version"]
+    }
+    return ""
+}
+
+function mysql_close(map conn) {
+    handle = map_get(conn, "handle", 0)
+    result = map_new()
+    if handle <= 0 {
+        map_set(result, "ok", false)
+        map_set(result, "error", "invalid or closed database handle")
+        map_set(result, "code", -1)
+        return result
+    }
+    raw = sys_db_close(handle)
+    parsed = json_parse(raw)
+    map_set(result, "ok", map_get(parsed, "ok", false))
+    map_set(result, "error", map_get(parsed, "error", ""))
+    map_set(result, "code", map_get(parsed, "code", 0))
+    if map_get(parsed, "ok", false) == true and map_has(conn, "handle") {
+        map_set(conn, "handle", 0)
+    }
+    return result
+}
+
+function mysql_exec(map conn, string sql, array params) {
+    handle = map_get(conn, "handle", 0)
+    result = map_new()
+    if handle <= 0 {
+        map_set(result, "ok", false)
+        map_set(result, "error", "invalid or closed database handle")
+        map_set(result, "code", -1)
+        map_set(result, "sqlstate", "")
+        map_set(result, "columns", [])
+        map_set(result, "column_types", [])
+        map_set(result, "rows", [])
+        map_set(result, "nulls", [])
+        map_set(result, "affected_rows", 0)
+        map_set(result, "last_insert_id", 0)
+        map_set(result, "row_count", 0)
+        return result
+    }
+    raw = sys_db_exec(handle, sql, json_stringify(params))
+    parsed = json_parse(raw)
+    map_set(result, "ok", map_get(parsed, "ok", false))
+    map_set(result, "error", map_get(parsed, "error", ""))
+    map_set(result, "code", map_get(parsed, "code", 0))
+    map_set(result, "sqlstate", map_get(parsed, "sqlstate", ""))
+    map_set(result, "columns", map_get(parsed, "columns", []))
+    map_set(result, "column_types", map_get(parsed, "column_types", []))
+    map_set(result, "rows", map_get(parsed, "rows", []))
+    map_set(result, "nulls", map_get(parsed, "nulls", []))
+    map_set(result, "affected_rows", map_get(parsed, "affected_rows", 0))
+    map_set(result, "last_insert_id", map_get(parsed, "last_insert_id", 0))
+    map_set(result, "row_count", len(map_get(parsed, "rows", [])))
+    return result
+}
+
+function mysql_begin(map conn) {
+    return mysql_exec(conn, "BEGIN", [])
+}
+
+function mysql_commit(map conn) {
+    return mysql_exec(conn, "COMMIT", [])
+}
+
+function mysql_rollback(map conn) {
+    return mysql_exec(conn, "ROLLBACK", [])
+}
+
+function mysql_null() {
+    result = map_new()
+    map_set(result, "$null", true)
+    map_set(result, "null", true)
+    return result
+}
