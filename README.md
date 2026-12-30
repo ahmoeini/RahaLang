@@ -954,7 +954,7 @@ Mirror order is read from `<project>/raha.mirrors` (`raha-mirrors 1`, lines of `
 
 ### Registry server in Raha
 
-`packagemanager-server/server.rh` is a public package registry HTTP/1.1 server written in Raha using `stdlib/net.rh` (requires `sysAccess = true`, declared in the script). It serves:
+`packagemanager-server/server.rh` is a public package registry HTTP/1.1 server written in Raha on top of the `raha.web` framework (requires `sysAccess = true`, declared in the script). It serves:
 
 - `GET /health` -> `{"status":"ok","server":"raha-pm-server","schema":1}`
 - `GET /api/v1/index.json`
@@ -962,7 +962,7 @@ Mirror order is read from `<project>/raha.mirrors` (`raha-mirrors 1`, lines of `
 - `GET /packages/<name>/<version>/<name>-<version>.rpkg`
 - optional static website files from `RAHA_PM_WEBROOT` (with `/` mapped to `/index.html`)
 
-Environment variables: `RAHA_PM_HOST` (default `127.0.0.1`), `RAHA_PM_PORT` (default `8787`), `RAHA_PM_REGISTRY` (default `registry`), `RAHA_PM_WEBROOT` (optional), and `RAHA_PM_MAX_REQUESTS` (default `0` = serve forever; a positive value exits cleanly after that many handled connections, used by deterministic tests). Requests are GET-only, use `Connection: close`, and reject unsafe paths containing `..`, backslashes, `%`, `:`, or control bytes.
+Environment variables: `RAHA_PM_HOST` (default `127.0.0.1`), `RAHA_PM_PORT` (default `8787`), `RAHA_PM_REGISTRY` (default `registry`), `RAHA_PM_WEBROOT` (optional), and `RAHA_PM_MAX_REQUESTS` (default `0` = serve forever; a positive value exits cleanly after that many handled connections, used by deterministic tests). Routes are registered for `GET` only through the framework router, responses use `Connection: close`, and registry paths containing `..`, backslashes, `%`, `:`, or control bytes are rejected.
 
 Build the bundled sample registry and run the server:
 

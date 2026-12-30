@@ -24,8 +24,9 @@
   <h1>Package Manager Server and Mirrors</h1>
   <p>
     The package manager server lives in <code>packagemanager-server/</code> and is written
-    in Raha itself. It is a simple, public HTTP/1.1 web server that serves the static
-    registry files; that simplicity makes it easy for anyone to run a complete mirror.
+    in Raha itself on top of the <code>raha.web</code> framework. It serves the registry
+    routes and static files using the framework's router and middleware; that simplicity
+    makes it easy for anyone to run a complete mirror.
   </p>
 
   <section>
@@ -35,7 +36,7 @@ build/raha registry build examples/packages \
   --out packagemanager-server/registry \
   --name "Raha Official Registry"
 
-# Run the server (Raha with sysAccess and the net module)
+# Run the server (Raha with sysAccess and the raha.web framework)
 RAHA_PM_PORT=8787 \
 RAHA_PM_REGISTRY=packagemanager-server/registry \
 RAHA_PM_WEBROOT=build/website \
