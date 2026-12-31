@@ -8,30 +8,30 @@ modules, database modules, and a built-in package manager whose registry server
 and frameworks are written in Raha itself.
 
 Every command in this guide is available through both the `raha` and the
-short `rh` executable; the two names point to the same interpreter.
+short `rh` executable; the two names run the same interpreter.
 
 ## Features
 
 - **Deterministic interpreter** — preconditions, guards, nonfatal recovery,
   and a content-addressed analysis cache.
-- **Risk analysis** — a deterministic heuristic and a `16 -> 16 (ReLU) -> 1`
-  neural model score sensitive operations; per-package risk data and models
-  are optional and inert unless explicitly trusted.
-- **Built-in package manager** — `raha install`, `remove`, `list`, `search`,
-  `info`, and `update` plus deterministic `.rpkg` archives and `raha.lock`.
-- **Registry server and mirrors in Raha** — the public registry and the whole
-  web UI are served by a Raha program using the `raha.web` framework.
-- **Raha frameworks** — `raha.web`, `raha.test`, `raha.cli`,
-  `raha.template`, and `raha.gui` live under `frameworks/`.
-- **Terminal/TUI and database modules** — `import term`, `import sqlite`,
-  `import mysql`, `import postgres`, and `import mongo`.
+- **Risk analysis** — a deterministic heuristic and a fixed `16 -> 16 (ReLU)
+  -> 1` neural model score sensitive operations. Per-package risk data and
+  models are optional and inert unless explicitly trusted.
+- **Built-in package manager** — `install`, `remove`, `list`, `search`,
+  `info`, and `update`, deterministic `.rpkg` archives, and `raha.lock`.
+- **Registry server and mirrors in Raha** — the public registry and its web UI
+  are served by a Raha program using the `raha.web` framework.
+- **Frameworks** — `raha.web`, `raha.test`, `raha.cli`, `raha.template`, and
+  `raha.gui` live under `frameworks/`.
+- **System modules** — TCP/UDP networking, terminal/TUI primitives, a desktop
+  GUI layer, native FFI, and SQLite, MySQL, PostgreSQL, and MongoDB clients.
 
 ## Quick Start
 
 Build with CMake and a C++17 compiler (MSVC, GCC, or Clang; Ninja or your
 generator of choice):
 
-```
+```sh
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
 cmake --build build
 ctest --test-dir build --output-on-failure
@@ -39,11 +39,13 @@ ctest --test-dir build --output-on-failure
 
 On Windows the resulting binaries are `build/raha.exe` and `build/rh.exe`; on
 POSIX they are `build/raha` and `build/rh`. The test executable can also be
-run directly with `build/raha_tests`.
+run directly with `build/raha_tests`. When `windres` is available on Windows,
+`tools/raha_icon.rc` is compiled into `raha` from `website/assets/icon.png`
+via `tools/make_ico.py`.
 
 Run a Raha program:
 
-```
+```sh
 build/raha examples/01_while.rh
 raha examples/01_while.rh --analyze
 raha examples/01_while.rh --risk --risk-debug=both
@@ -51,7 +53,7 @@ raha examples/01_while.rh --risk --risk-debug=both
 
 Install a package from a mirror:
 
-```
+```sh
 raha install math --registry http://rhpm.coodeplus.ir --project .
 raha list
 ```
@@ -67,159 +69,29 @@ raha list
 | `packagemanager-server/` | The registry server, static web UI, and sample registry |
 | `website/` | Static project website source |
 | `tests/` | C++ and CMake test suites |
-| `tools/` | Build and maintenance scripts (website, risk training, icon build) |
+| `tools/` | Build and maintenance scripts (benchmarks, risk training, icon build) |
 
-## Package Manager and Registry
+## Language Guide
 
-The package manager client is built into the interpreter, so no external tool
-is required. Packages install under `raha_packages/<name>/` and are recorded in
-`raha.lock` (version, SHA-256, and source registry). The default public
-mirror is `rhpm.coodeplus.ir`; it will move to `pm.rahalang.com` in the future.
+### Comments
 
-Key commands:
-
-```
-raha install <name>[@<version>] [--registry <url>] [--project <dir>]
-raha remove <name> [--project <dir>]
-raha list [--project <dir>]
-raha search [query] [--project <dir>]
-raha info <name> [--project <dir>]
-raha update [name] [--project <dir>]
-raha pack <dir> --out <file.rpkg>
-raha registry build <packages-root> --out <dir> [--name <name>]
-raha mirror add <url> [--name <name>] [--project <dir>]
-raha mirror remove <name|url> [--project <dir>]
-raha mirror list [--project <dir>]
-raha mirror sync <url|name> [--out <dir>] [--project <dir>]
-```
-
-Mirrors are stored in order in the project's `raha.mirrors` file. When that
-file is absent, the client falls back to the `RAHA_MIRRORS` or
-`RAHA_REGISTRY_URL` environment variables and finally to
-`http://127.0.0.1:8787`. If a mirror fails or does not contain a package, the
-client tries the next mirror. Only `http://` URLs are supported for now; TLS is
-expected to be terminated by a reverse proxy such as Nginx or Caddy.
-
-Each package may optionally ship a `raha.risk` manifest with labeled data
-(`risk_data.jsonl`) and a model (`risk_model.txt`); missing files are inert
-and never produce errors or warnings. An untrusted model can only *raise*
-risk; lowering risk requires explicit user trust (`raha risk trust`) and is
-invalidated when the source, data, or model changes. No user data is ever sent
-automatically.
-
-### Running Your Own Mirror or Server
-
-The registry server lives in `packagemanager-server/server.rh` and is written
-in Raha on top of `raha.web`. Clone the repository and use that part of the
-source to host a complete mirror:
-
-```
-git clone <repository-url> raha-lang
-cd raha-lang
-# Build a static registry
-build/raha registry build examples/packages \
-  --out packagemanager-server/registry \
-  --name "Raha Official Registry"
-
-# Run the server
-RAHA_PM_PORT=8787 \
-RAHA_PM_REGISTRY=packagemanager-server/registry \
-RAHA_PM_WEBROOT=build/website \
-build/raha packagemanager-server/server.rh
-```
-
-On Windows, set the same variables before running:
-
-```powershell
-$env:RAHA_PM_PORT="8787"
-$env:RAHA_PM_REGISTRY="packagemanager-server\registry"
-$env:RAHA_PM_WEBROOT="build\website"
-.\build\raha.exe packagemanager-server\server.rh
-```
-
-Recognized variables: `RAHA_PM_PORT`, `RAHA_PM_REGISTRY`, `RAHA_PM_WEBROOT`,
-`RAHA_PM_UI_DIR`, `RAHA_PM_MAX_REQUESTS`, `RAHA_PM_MAX_UPLOAD_BYTES`,
-`RAHA_PM_DB_HOST`, `RAHA_PM_DB_PORT`, `RAHA_PM_DB_USER`,
-`RAHA_PM_DB_PASSWORD`, and `RAHA_PM_DB_NAME`.
-
-To make a complete static copy of an existing registry:
-
-```
-build/raha mirror sync http://rhpm.coodeplus.ir --out my-mirror
-RAHA_PM_PORT=8788 RAHA_PM_REGISTRY=my-mirror \
-build/raha packagemanager-server/server.rh
-```
-
-The `my-mirror` directory uses the same static registry layout
-(`api/v1/index.json`, `api/v1/packages/*.json`, and `packages/...`) and can be
-served by any web server or CDN.
-
-## Project Website
-
-The English static project website source lives in `website/` (home,
-documentation, package-manager guide, server/mirror guide, and OS-aware
-download page). The `raha_website` build target (built by default) copies it to
-`build/website`, creates `build/RahaLang.zip`, and places a copy at
-`build/website/downloads/RahaLang.zip` for the download page. The site has no
-external dependencies and can be served by the Raha registry server via
-`RAHA_PM_WEBROOT=build/website` or by any static web server or CDN.
-
-## Security and Design Guarantees
-
-- Package archives are deterministic and reproducible (`RAHA-PKG 1`); the
-  SHA-256 of every file and of the whole archive is verified.
-- Dangerous paths such as `..`, absolute paths, backslashes, and drive
-  letters are rejected in archives and registries; extraction happens in a
-  temporary directory followed by an atomic move.
-- Installing a package with `raha.risk` data and a model automatically trains
-  the risk model after installation; training failures are only warnings and
-  never grant automatic trust.
-- The registry and mirrors are plain static files and can sit behind Nginx
-  with TLS.
-
-## Testing
-
-The CTest suite covers the interpreter, language, cache, neural model, risk
-package, package manager, platform separation, terminal and database modules,
-the five frameworks, the registry server (including a real localhost
-integration with the Raha server), the training script, and the website.
-
-```
-ctest --test-dir build --output-on-failure
-```
-
-When local MySQL is reachable, the suite also exercises the registry web UI:
-registration, session cookies, `.rpkg` upload validation and indexing,
-ownership enforcement on delete, and logout against a test database. When
-MySQL is unavailable, those requests degrade cleanly to the read-only status
-path.
-
----
-
-# Detailed Stage Reference
-
-The sections below are the deep, stage-by-stage reference for the Raha
-language. The complete language summary is in **Language Summary**, followed
-by each stage's features.
-
-## Language Summary
+Both line comments (`// ...`) and block comments are supported by the lexer.
 
 ### Variables and Types
 
-Variables are introduced by assignment and can be declared locally in the
+Variables are introduced by assignment and may be declared locally in the
 current scope with `:=`.
 
-```
+```raha
 x = 10
 y := 20
 ```
 
-Typed declarations require an initializer and support `int`, `unsigned int`,
-`float`, `bool`, `array`, `map`, `func`, `ptr`, `Handle` (stage 9 memory
-handles), and `string` (stage 13 byte strings). Strings are byte strings and
-support `+`, `+=`, bytewise comparison, `len`, and indexing with `s[i]`.
+Typed declarations require an initializer. Supported type names are `int`,
+`unsigned int`, `float`, `bool`, `array`, `map`, `func`, `ptr`, `Handle`, and
+`string`.
 
-```
+```raha
 int n = 5
 unsigned int u = 7
 float f = 1.5
@@ -234,7 +106,7 @@ Handle h = alloc(64)
 
 Adding `fixed` locks a variable to its declared type:
 
-```
+```raha
 fixed int counter = 0
 counter = 1
 ```
@@ -242,32 +114,30 @@ counter = 1
 Untyped assignments may change the dynamic type of a variable unless it is
 `fixed`. Typed assignments, initializers, comparisons, arithmetic, and
 condition checks follow the static and runtime rules of the language. Integer
-overflow, unsigned underflow, and negative unsigned values remain runtime
-errors. Out-of-bounds array indexing, division or modulo by zero, and invalid
-pointer dereference are reported as guard errors by default; with
-`--no-guards` they are reported as runtime errors. `Handle` declarations and
-parameters are part of the stage 9 memory API and require `accessibleMemory`
-to be enabled; `Handle` values are distinct from `ptr` values and from all
-numeric and boolean types. Invalid `free` calls are always reported as guard
-errors even with `--no-guards` (see Stage 9).
+overflow, unsigned underflow, and negative unsigned values are runtime errors.
+Out-of-bounds array indexing, division or modulo by zero, and invalid pointer
+dereference are guard errors by default; with `--no-guards` they are runtime
+errors. `Handle` values belong to the manual memory API and require
+`accessibleMemory` to be enabled.
 
-### Expressions and Statements
+### Expressions
 
 Supported expressions include numeric and boolean literals, array literals,
 string literals, maps, function values, variables, parentheses, unary `-` and
 `not`, binary arithmetic, comparisons, `and`/`or`, array and map indexing,
-function calls (including indirect calls through function values), the
-built-in `print`, the built-in `len`, and, when accessible memory is enabled,
-the built-in `alloc` and `free`.
+function calls (including indirect calls through function values), and the
+built-in `print` and `len` (plus `alloc` and `free` when accessible memory is
+enabled).
 
 `print` accepts any number of arguments and writes them space-separated on one
-line. `len` returns the length of an array or string. `alloc` and `free` are
-described in Stage 9 and are reserved built-in names in every scope.
+line. `len` returns the length of an array or string.
 
-Blocks can use braces or colon indentation. Both styles cannot be mixed
-inside the same block.
+### Blocks and Control Flow
 
-```
+Blocks can use braces or colon indentation. Both styles cannot be mixed inside
+the same block.
+
+```raha
 if x > 0 {
     print(x)
 } else {
@@ -282,13 +152,15 @@ else:
 
 Control flow includes `if`/`else`, `while`, C-style `for`, `for i in
 start..end`, `for i in array`, `for v of array`, and `foreach v in array`.
-Functions accept untyped parameters and may return values with `return`.
-Function definitions are allowed only at top level.
 
-Function parameters may also declare a type using the same type names as
-typed variable declarations, with an optional `fixed` modifier:
+### Functions and Entry Points
 
-```
+Functions accept untyped or typed parameters and may return values with
+`return`. Function definitions are allowed only at top level. Parameters can
+declare the same type names as typed declarations, with an optional `fixed`
+modifier:
+
+```raha
 function get(array arr, int i) {
     return arr[i]
 }
@@ -305,15 +177,14 @@ function keep(fixed int n) {
 Typed parameters are checked at the call site when the argument has a
 statically known type, and again at runtime when the argument comes from a
 dynamically typed expression. A `fixed` parameter cannot later be assigned a
-value of another type. Untyped parameters remain dynamically typed as before.
-
-### Framework Prerequisites
+value of another type.
 
 Named functions are first-class values. A function name can be assigned,
 stored in arrays or maps, passed as an argument, returned from another
-function, and called through a variable with `f(...)`:
+function, and called through a variable. Anonymous function literals and nested
+function definitions are not part of the language.
 
-```
+```raha
 function add(a, b) {
     return a + b
 }
@@ -328,114 +199,163 @@ print(f(2, 3))
 print(apply(add, 4, 5))
 ```
 
-Function values are references to named top-level functions; anonymous
-function literals and nested function definitions are not part of the
-language. A value that is not a function produces a runtime error when
-called.
+A top-level declaration `startPoint = functionName` selects the program entry
+point:
 
-Maps are ordered string-keyed collections with reference semantics, so
-assignments through one variable are visible through aliases. Use `map` for
-typed declarations, `m["key"]` for indexing and assignment, and the map
-built-ins `map_new`, `map_get(map, key[, default])`, `map_set(map, key,
-value)`, `map_has`, `map_delete` (also spelled `map_remove`), `map_keys`, and
-`map_len`. Missing keys are runtime errors unless `map_get` is given a
-default; iterating with `map_keys` returns keys in sorted order.
+```raha
+startPoint = main
 
-```
-map person = map_new()
-person["name"] = "Raha"
-person["age"] = 2
-print(map_get(person, "name"), map_has(person, "name"), map_len(person))
+function main() {
+    print(42)
+}
 ```
 
-Files can be imported into a namespace with `import "path.rh" as name`.
-Namespaced imports expose the imported file's top-level functions and
-variables as `name.symbol`, do not leak those names into the global scope,
-and still include transitive imports used by that file. Plain
-`import "path.rh"` keeps the original behavior and expands imported
-top-level names into the global scope. Imported files cannot contain
-`sysAccess` or `accessibleMemory` declarations.
+`startPoint` may appear before or after the function definitions. Its target
+must be a defined top-level parameterless function. A missing, non-function,
+or parameterized target, a duplicate `startPoint`, or a `startPoint` inside a
+function or nested block is an analysis error.
 
-```
-import "math.rh" as math
-print(math.add(2, 3))
-```
+Entry point precedence:
 
-Global conversion and JSON helpers are available alongside the standard
-library: `to_string`, `to_int`, `to_float`, `to_bool`, `json_parse`, and
-`json_stringify`. JSON objects become maps, JSON arrays become arrays, JSON
-`null` becomes integer `0`, and `json_stringify` encodes maps in sorted-key
-order. Invalid JSON and values that cannot be represented in JSON (such as
-functions or non-finite floats) are runtime errors.
+1. `--start <function>` on the command line
+2. in-code `startPoint = functionName`
+3. normal top-level execution when neither is present
 
-String helpers are `str_split(text, separator)`, `str_join(array, separator)`,
-`str_trim`, `str_lower`, `str_upper`, `str_contains`, `str_starts_with`,
-`str_ends_with`, `str_index_of`, `str_replace(text, search, replacement)`, and
-`str_substr(text, start, length)`. String helpers and conversion helpers are
-ordinary built-ins that yield to user-defined functions with the same name.
+When an entry point is active, top-level functions are registered and top-level
+global variable declarations and initializers are executed. Other top-level
+executable statements are skipped, then the selected function is called.
+Without an entry point, top-level statements execute normally in source order.
 
-### Frameworks
+Program arguments are passed after `--` and read with `command_args()` or
+`sys_args()`:
 
-Five ordinary Raha framework packages live under `frameworks/<name>/`. Each
-has a `raha.risk` manifest (`[package]` `name`/`version`), Raha sources, a
-README, tests, and an example. Optional risk metadata is intentionally
-omitted from all five, so they are inert packages and are never
-auto-trained or auto-trusted.
-
-- `raha.web` (`frameworks/web/`): HTTP/1.1 server and network-free handler
-  dispatch, routing with `:param` and `*wildcard` patterns, middleware,
-  JSON/text/HTML/redirect response helpers, request query/header/body/JSON
-  accessors, and traversal-safe static file serving. Import
-  `frameworks/web/web.rh` as `web`.
-- `raha.test` (`frameworks/test/`): TAP-style suites with named top-level
-  test functions, assertion helpers that record failures and continue,
-  summary maps, and `finish(summary)` for CLI exit codes. Import
-  `frameworks/test/test.rh` as `t`.
-- `raha.cli` (`frameworks/cli/`): command and subcommand groups, option
-  parsing (`--name`, `--name=value`, `-n`, `--` terminator), generated
-  help/version output, and array-based dispatch for tests. Import
-  `frameworks/cli/cli.rh` as `cli`.
-- `raha.template` (`frameworks/template/`): escaped `{{var}}` and raw
-  `{{{var}}}` interpolation with dot paths, `{% if %}`/`{% else %}`/`{%
-  endif %}` conditionals with `not`/`==`/`!=`, and nested `{% for item in
-  items %}` array loops. Import `frameworks/template/template.rh` as `tpl`.
-- `raha.gui` (`frameworks/gui/`): stateful application map over the
-  standard GUI primitives, event and draw callbacks, headless dispatch
-  testing, color helpers (`gui_rgb`, `gui_hex_color`), and a main loop.
-  Import `frameworks/gui/gui.rh` as `gui`.
-
-Main programs that call network, file, process, GUI, or `sys_exit`
-functionality declare `sysAccess = true`; imported framework files never
-declare `sysAccess` or `accessibleMemory`. Program-specific arguments are
-passed after `--` and read with `command_args()` (or `sys_args()`):
-
-```
+```sh
 raha app.rh -- greet Raha --loud
 ```
 
-Run each framework's tests directly or through CTest:
+### Arrays
 
+Arrays are created with array literals and support indexing, assignment,
+`len`, and the loop forms above. Out-of-bounds access is a guard error by
+default and a runtime error with `--no-guards`.
+
+```raha
+items = [1, 2, 3]
+print(items[0], len(items))
+items[1] = 20
+for v in items {
+    print(v)
+}
 ```
-build/raha frameworks/web/tests/run_tests.rh --no-cache
-cmake --build build --config Debug
-ctest --test-dir build --output-on-failure
+
+### Maps
+
+Maps are ordered string-keyed collections with reference semantics, so
+assignments through one variable are visible through aliases. There is no map
+literal syntax; use `map_new` and `map_set` (or indexing).
+
+```raha
+map person = map_new()
+person["name"] = "Raha"
+person["age"] = 2
+person["tags"] = str_split("lang,fun", ",")
+
+print(person["name"])
+print(map_get(person, "age"))
+print(map_get(person, "city", "unknown"))
+print(map_has(person, "age"), map_len(person))
+print(map_keys(person))
 ```
 
-CTest registers `raha_framework_web`, `raha_framework_test`,
-`raha_framework_cli`, `raha_framework_template`, and `raha_framework_gui`,
-plus C++ tests for a real localhost HTTP server
-(`framework_web_real_http_server`) and `--` argument forwarding
-(`framework_cli_separator_arguments`).
+Map built-ins: `map_new`, `map_get(map, key[, default])`, `map_set(map, key,
+value)`, `map_has`, `map_delete` (also spelled `map_remove`), `map_keys`, and
+`map_len`. Missing keys are runtime errors unless `map_get` is given a default.
+`map_keys` returns keys in sorted order.
 
-### Comments
+Nested maps work by storing one map inside another:
 
-Both line comments and block comments are supported by the lexer.
+```raha
+map cfg = map_new()
+map db = map_new()
+db["host"] = "127.0.0.1"
+db["port"] = 3306
+cfg["db"] = db
+print(cfg["db"]["host"])
+```
+
+### Strings
+
+`string` is a first-class immutable byte string. It supports byte length via
+`len(s)`, arbitrary bytes from files (including NUL), `+` and `+=`, bytewise
+comparisons (`==`, `!=`, `<`, `<=`, `>`, `>=`), indexing `s[i]` returning a
+one-byte string, raw `print(s)`, typed `string` and `fixed string`
+declarations, arrays, parameters, and returns. Literal escapes are `\n`, `\r`,
+`\t`, `\0`, `\\`, `\"`, `\'`, and `\xHH`; unknown, incomplete, unclosed, or
+multi-line literals are syntax errors.
+
+Global string helpers are `str_split(text, separator)`, `str_join(array,
+separator)`, `str_trim`, `str_lower`, `str_upper`, `str_contains`,
+`str_starts_with`, `str_ends_with`, `str_index_of`, `str_replace(text, search,
+replacement)`, and `str_substr(text, start, length)`. Conversion helpers are
+`to_string`, `to_int`, `to_float`, and `to_bool`. JSON helpers are
+`json_parse` and `json_stringify`: JSON objects become maps, JSON arrays become
+arrays, JSON `null` becomes integer `0`, and `json_stringify` encodes maps in
+sorted-key order. Invalid JSON and values that cannot be represented in JSON
+(such as functions or non-finite floats) are runtime errors.
+
+String helpers and conversion helpers are ordinary built-ins that yield to
+user-defined functions with the same name.
+
+### Pointers
+
+Raha supports simple pointers to local scalar variables:
+
+```raha
+x = 10
+p = &x
+print(*p)
+*p = 25
+print(x, *p)
+
+ptr q = &x
+*q = *q + 1
+```
+
+- `&x` obtains the address of a variable.
+- `p = &x` stores a pointer in a dynamically typed variable.
+- `ptr p = &x` is a typed pointer declaration.
+- `*p` reads the value stored in the pointed-to variable.
+- `*p = expr` writes a scalar value through the pointer.
+
+The address operator is restricted to local non-array scalar variables. Taking
+the address of an array, an array element, a function, a pointer, or a `Handle`
+variable is not allowed. Pointer-to-pointer declarations such as `ptr ptr p`
+and repeated dereference such as `**p` are analysis errors.
+
+Statically known pointer values cannot be used with arithmetic, ordered or
+equality comparisons, logical operators, indexing, or condition contexts; these
+are analysis type errors. If a pointer value reaches an operation only through
+dynamically typed parameters or unknown return types, the interpreter reports
+a guard error by default or the corresponding runtime error with
+`--no-guards`. `Handle` values are not pointers: they cannot be mixed with
+`ptr` values, dereferenced, indexed, addressed, or used in unary, binary, or
+condition contexts.
+
+Pointer cells carry an identity and generation counter. Local storage is
+invalidated when its scope exits, so a pointer that outlives its target becomes
+dangling. Dereferencing a non-pointer value or a dangling pointer is reported
+as a pointer guard error by default and as a runtime error with `--no-guards`.
+There is no `null` literal and no `ptr p = 0` special case; invalid pointer
+values are detected dynamically on dereference. Assigning through a
+dereferenced pointer respects `fixed` type locks on the target variable.
+Assigning a pointer, an array, or a `Handle` through `*p` is rejected because
+pointers refer only to scalar variables.
 
 ### Labels and goto
 
 Functions may contain `label name:` declarations and `goto name` statements.
 
-```
+```raha
 function countToThree() {
     i = 0
 label loop:
@@ -450,833 +370,128 @@ label done:
 }
 ```
 
-Labels are function-scoped: different functions may reuse the same label
-name, but labels from one function are not visible in another. A duplicate
-label in one function is an analysis error, and a `goto` whose target is
-missing in the current function is an analysis error. `label` and `goto` at
-top level are analysis errors.
+Labels are function-scoped: different functions may reuse the same label name,
+but labels from one function are not visible in another. A duplicate label, a
+`goto` whose target is missing in the current function, or `label`/`goto` at
+top level is an analysis error.
 
-Jumps out of and into nested blocks are allowed without structured
-restrictions. Execution follows the flat instruction stream of the function:
-scopes that are left are closed and their local storage is released, while
-scopes that are entered are made available. Jumping into a block skips any
-statements before the target label in that block.
+Jumps out of and into nested blocks are allowed. Execution follows the flat
+instruction stream of the function: scopes that are left are closed and their
+local storage is released, while scopes that are entered are made available.
+Jumping into a block skips statements before the target label in that block.
 
-### Pointers
+### Imports and Modules
 
-Raha supports simple pointers to local scalar variables.
+Files can be imported into a namespace with `import "path.rh" as name`.
+Namespaced imports expose the imported file's top-level functions and variables
+as `name.symbol`, do not leak those names into the global scope, and include
+transitive imports used by that file.
 
-```
-x = 10
-p = &x
-print(*p)
-*p = 25
-print(x, *p)
-
-ptr q = &x
-*q = *q + 1
+```raha
+import "math.rh" as math
+print(math.add(2, 3))
 ```
 
-- `&x` obtains the address of a variable.
-- `p = &x` stores a pointer in a dynamically typed variable.
-- `ptr p = &x` is the optional typed pointer declaration.
-- `*p` reads the value stored in the pointed-to variable.
-- `*p = expr` writes a scalar value through the pointer.
-
-The address operator is restricted to local non-array scalar variables.
-Taking the address of an array, an array element, a function, a pointer, or
-a `Handle` variable is not allowed. Pointer-to-pointer declarations such as
-`ptr ptr p` and repeated dereference such as `**p` are analysis errors.
-
-Statically known pointer values cannot be used with arithmetic, ordered or
-equality comparisons, logical operators, indexing, or condition contexts;
-these are analysis type errors. If a pointer value reaches an operation only
-through dynamically typed parameters or unknown return types, the
-interpreter reports a guard error by default or the corresponding runtime
-error with `--no-guards`. `Handle` values are also not pointers: they
-cannot be mixed with `ptr` values, dereferenced, indexed, addressed, or used
-in unary, binary, or condition contexts (see Stage 9).
-
-Pointer cells carry an identity and generation counter. Local storage is
-invalidated when its scope exits, so a pointer that outlives its target
-becomes dangling. Dereferencing a non-pointer value or a dangling pointer is
-reported as a pointer guard error by default and as a runtime error with
-`--no-guards`. There is no `null` literal and no `ptr p = 0` special case;
-invalid pointer values are detected dynamically on dereference. See the
-stage 4 section for the complete null-equivalent semantics.
-
-Assigning through a dereferenced pointer respects `fixed` type locks on the
-target variable. Assigning a pointer, an array, or a `Handle` through `*p`
-is rejected because pointers refer only to scalar variables.
-
-### Program Entry Point
-
-A top-level declaration `startPoint = functionName` selects the program entry
-point:
-
-```
-startPoint = main
-
-function main() {
-    print(42)
-}
-```
-
-`startPoint` may appear before or after the function definitions. Its target
-must be a defined top-level function with no parameters. A missing target, a
-non-function target, a parameterized target, a duplicate `startPoint`
-declaration, or `startPoint` inside a function or nested block is an analysis
-error.
-
-The precedence order for entry point selection is:
-
-1. `--start <function>` on the command line
-2. in-code `startPoint = functionName`
-3. normal top-level execution when neither is present
-
-Both the CLI target and any in-code `startPoint` are always validated. Even
-when `--start` overrides an in-code `startPoint`, an invalid in-code target
-or duplicate in-code declaration is still an analysis error, and an invalid
-CLI target is an analysis error.
-
-When an entry point is active, top-level function definitions are registered
-and top-level global variable declarations and initializers are executed. All
-other top-level executable statements, including standalone calls and
-`print` statements, loops, conditionals, and pointer write statements, are
-skipped. After top-level setup, the selected parameterless function is
-called. Without an entry point, top-level statements execute normally in
-source order.
-
-## Building and Running
-
-The project uses CMake and Ninja (or your generator of choice). A C++17
-compiler is required.
-
-```
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
-cmake --build build
-ctest --test-dir build --output-on-failure
-```
-
-On Windows the resulting binaries are `build/raha.exe` and `build/rh.exe`
-(the `rh` executable is an alias of the same interpreter, produced by a
-`copy_if_different` step). On other platforms they are `build/raha` and
-`build/rh`. The test executable can also be run directly with
-`build/raha_tests`.
-
-On Windows, when `windres` is available, the build also compiles
-`tools/raha_icon.rc` (from `website/assets/icon.png`, via
-`tools/make_ico.py`) into the `raha` executable so the window and file
-icons are set.
-
-## Running Programs
-
-```
-raha <file.rh> [--start <function>] [--no-guards] [--strict] [--no-cache] [--accessibleMemory] [--sys-access] [--no-gc | --gc-warn-only] [--collect-data [--data-out=<path>]]
-raha <file.rh> --clear-cache
-raha <file.rh> --analyze [--accessibleMemory]
-raha <file.rh> --risk [--accessibleMemory] [--risk-debug=nn|heuristic|both]
-```
-
-The optional `--start <function>` argument selects the program entry point
-from the command line. The optional `--no-guards` argument disables the
-stage 4 runtime guards and restores the stage 3 runtime checks and messages,
-except that stage 9 invalid-free guards are always enforced. The
-`--strict` argument disables stage 5 recovery so recoverable runtime errors
-fail fast with the `strict` phase. The `--analyze` option runs the static
-precondition analysis and prints its report without executing the program or
-using the cache. The `--risk` option runs the mandatory stage 6, stage 8,
-and stage 10 risk analysis and prints its report without executing the
-program or using the cache. `--risk-debug=nn`,
-`--risk-debug=heuristic`, and `--risk-debug=both` select the stage 8 risk
-report view and are accepted only together with `--risk`. Normal execution
-uses the stage 7 analysis cache and always includes the stage 8
-neural-network risk model for both general and stage 10 memory risk points.
-`--no-cache` disables cache reading and writing so execution always
-performs full analysis, while `--clear-cache` removes the `.raha_cache`
-directory next to the source file and exits without parsing or executing the
-program.
-
-The stage 9 `--accessibleMemory` option enables the manual memory API for
-normal execution, `--analyze`, and `--risk`; it overrides an in-code
-`accessibleMemory` declaration (see Stage 9). The `--sys-access` option
-enables direct access to `sys_*` system and network builtins (see Stage
-13). `--no-gc` completely disables leak cleanup and leak warnings for
-normal execution, while `--gc-warn-only` emits leak warnings without
-releasing reservations. `--no-gc` and `--gc-warn-only` are distinct
-options and may not be combined with each other. The stage 11
-`--collect-data` option records executed risk points to a JSONL data file
-(see Stage 11). `--data-out=<path>` selects that file and is valid only
-together with `--collect-data`; without it, data is written to
-`raha_data.jsonl` in the current working directory.
-
-These options must follow the source path as shown above, and each option
-may not be repeated. `--start`, `--no-guards`, `--strict`, `--no-cache`,
-`--accessibleMemory`, `--sys-access`, one of `--no-gc` or
-`--gc-warn-only`, and `--collect-data` (optionally with
-`--data-out=<path>`) may be combined in any order for normal execution.
-`--analyze` may be combined only with `--accessibleMemory`; it cannot be
-combined with `--start`, `--no-guards`, `--strict`, `--no-cache`,
-`--no-gc`, `--gc-warn-only`, `--collect-data`, `--data-out`, or
-`--clear-cache`. `--risk` may be combined with `--accessibleMemory` and
-`--risk-debug`; it cannot be combined with `--analyze`, `--start`,
-`--no-guards`, `--strict`, `--no-cache`, `--no-gc`, `--gc-warn-only`,
-`--collect-data`, `--data-out`, or `--clear-cache`. `--risk-debug` cannot
-be used without `--risk`. `--clear-cache` cannot be combined with any other
-option, including `--accessibleMemory`, `--no-gc`, `--gc-warn-only`,
-`--collect-data`, and `--data-out`. `--data-out` cannot be used without
-`--collect-data`. Any other argument shape, invalid debug value,
-conflicting combination, or duplicate option prints the usage line and exits
-with code 2. An unreadable source file also exits with code 2.
-
-Exit codes:
-
-- `0`: program finished successfully, including runs that recovered from
-  recoverable errors, runs that completed leak cleanup with or without
-  `[leak]` warnings, and a successful `--analyze`, `--risk`, or
-  `--clear-cache` operation
-- `1`: a Raha syntax, analysis, guard, runtime, or strict error occurred,
-  including invalid-free guard errors reported even with `--no-guards`;
-  also a data-collection output file that cannot be opened or written
-- `2`: invalid command-line usage or unreadable input file
-
-Raha diagnostics use the format:
-
-```
-<path>: [phase] line N, col C: message
-```
-
-The phase is `syntax`, `analysis`, `runtime`, `guard`, or `strict`.
-Default recovery warnings use the format:
-
-```
-<path>: [recover] line N, col C: reason
-```
-
-Recovery warnings are written to standard error while execution continues.
-Stage 9 leak cleanup warnings also use standard error and the `[leak]`
-prefix described in Stage 9; they do not change a successful exit code.
-Language errors and strict failures stop execution and exit with code 1.
-
-## Stage 3 Features
-
-### Static Precondition Analysis
-
-The command `raha <file.rh> --analyze` runs the analyzer and then a
-deterministic precondition analysis over each function in the file. It does
-not execute the program, insert guards, or change runtime behavior.
-Beginning with stage 4, the same analysis supplies the function-entry guard
-preconditions, but `--analyze` itself remains report-only and its output for
-simple preconditions is unchanged from stage 3. The report is printed in
-function definition order:
-
-```
-function get(arr, i):
-  requires 0 <= i < len(arr)
-function divide(x, y):
-  requires y != 0
-function read(p):
-  requires p != null
-function advance(i, n):
-  requires i >= 0
-function noPre(x):
-  (no preconditions)
-```
-
-The analysis detects four kinds of parameter preconditions:
-
-- **Array index bounds:** when an array access `arr[index]` uses a
-  parameter in the index expression, the analyzer emits `0 <= index`. If
-  the array base is a known array variable (a typed array parameter, an
-  untyped parameter used as an index base, or a local variable known to
-  hold an array), the upper bound ` < len(arr)` is added. For a literal
-  array base, the literal length is used. When the length cannot be
-  determined, the analyzer prints the lower bound followed by
-  ` (upper bound unknown)`.
-- **Non-zero divisors:** when a parameter occurs in the right operand of
-  `/` or `%`, the analyzer emits a condition of the form `p != 0`. For a
-  compound right operand the whole expression is printed, for example
-  `y - 1 != 0`.
-- **Pointer dereference:** when `*p` is used and `p` is a parameter, the
-  analyzer emits `p != null`. Pointer validity is not analyzed more deeply
-  at this stage.
-- **Parameter-dependent loops:** when a `while` or C-style `for` condition
-  compares a parameter in a loop-bound position (such as `i < n`,
-  `i <= n`, `n > i`, `n >= i`, or a comparison against a non-negative
-  bound), the analyzer emits the minimal lower bound `i >= 0`.
-  Comparisons combined with `and` are traversed; no claim is extracted
-  from `or`.
-
-Type information from typed parameters guides the analysis. For untyped
-parameters, the analysis infers array or pointer usage from the operations
-applied to the parameter. The precondition report contains only parameter
-names, not their declared types. Local variables shadowing a parameter name
-are not treated as that parameter. Preconditions are deduplicated and
-sorted deterministically by category and text, so repeated analysis of the
-same source produces identical output.
-
-When a reported precondition cannot be evaluated at function entry, for
-example because it contains a function call, a nested index or dereference,
-or a local variable or local array base that does not exist before the body
-runs, the analyzer adds a note immediately after that `requires` line:
-
-```
-function localArray(i):
-  requires 0 <= i < len(arr)
-  note: entry check deferred to operation guard for '0 <= i < len(arr)'
-```
-
-A deferred precondition is still enforced when its operation executes; it
-is checked by the operation guard rather than at function entry.
-Entry-checkable preconditions print only their `requires` line, so the
-stage 3 analyze output for existing simple cases is preserved.
-
-The analysis is function-local and conservative. It does not perform
-interprocedural analysis, flow-sensitive value tracking, or deep pointer
-liveness analysis, and the printed preconditions are advisory information
-rather than a proof of safety.
-
-Syntax and analysis errors are reported in the same phase format and with a
-nonzero exit code as in earlier stages. Programs that fail only at runtime
-can still be analyzed successfully because `--analyze` never executes them.
-Intentionally invalid syntax or analysis examples continue to fail in
-analyze mode.
-
-## Stage 4 Features
-
-### Runtime Guards
-
-Stage 4 adds optional runtime guards that are enabled by default. A guard
-violation fails fast: execution stops immediately, the diagnostic phase is
-`guard`, the process exits with code 1, and the message identifies the
-function or top level, the guard operation, and the reason. The format is:
-
-```
-<path>: [guard] line N, col C: message
-```
-
-Guards are deterministic and conservative. Running the same program with the
-same inputs produces the same guard result and diagnostic. When all entry
-preconditions hold and execution does not violate a guard, the program
-output is identical to stage 3. Passing the guards is not a proof of
-safety and does not guarantee that a program can never fail for some
-input; the guards only check the specific conditions described here.
-
-Guards operate at four points:
-
-- **Function entry:** after arguments are evaluated and parameters are
-  bound and converted to their declared types, but before the function
-  body starts. Entry guards check the entry-checkable stage 3
-  preconditions: array index bounds, non-zero divisors, non-null
-  pointers, and loop lower bounds such as `n >= 0`. The reported line and
-  column are the call site. For example, calling `get` with index 5 for an
-  array of length 3 reports `precondition guard failed at entry to function
-  'get': 0 <= i < len(arr) (index expression evaluated to 5, len(arr) =
-  3)`. Preconditions containing function calls, nested indexing or
-  dereference, or local variables and local array bases are deferred
-  because those values are not available at function entry; `--analyze`
-  marks them with a note, and the corresponding operation guard enforces
-  them when the operation executes.
-- **Array index access:** every evaluated array access `arr[i]` checks
-  that the integer index is in `0 <= i < len(arr)`. A violation reports
-  `array index guard failed in function 'name': index 5 out of bounds for
-  array of length 3` or `at top level` outside a function. A
-  non-integer index remains a runtime type error.
-- **Division and modulo:** `/` and `%` check that their divisor is
-  non-zero before dividing. A violation reports `division guard failed ...:
-  divisor is zero` or `modulo guard failed ...: divisor is zero`.
-- **Pointer dereference:** every read or write through `*p` checks pointer
-  validity. A non-pointer value, an invalid pointer target, or a dangling
-  pointer reports `pointer guard failed ...` with the specific reason.
-  Non-pointer values are reported as `cannot dereference non-pointer value
-  (got int)` and dangling pointers as `dangling pointer (target is no
-  longer alive)`.
-
-`goto` targets and labels are already checked by static analysis, so no
-separate `goto` guard is needed.
-
-Stage 9 adds one exception to the guard model: invalid `free` calls always
-report a `[guard]` error, even when `--no-guards` is passed. The free
-guard checks the dynamic argument type, whether the handle was ever
-allocated, and whether it was already freed. It is not one of the four
-stage 4 guard categories and is not disabled by `--no-guards` (see Stage
-9).
-
-### Null-Equivalent Invalid Pointers and Deferred Checks
-
-Raha has no `null` literal, no pointer casts, and no `ptr p = 0` special
-case. The stage 3 precondition text `p != null` therefore represents
-pointer validity rather than a comparison with a literal value. In stage
-4, the null-equivalent invalid pointer cases are:
-
-- a non-pointer value reaching a dereference through dynamically typed
-  code, such as an `int` returned by an untyped function and then stored
-  in an untyped variable used with `*p`;
-- an invalid pointer whose target does not exist or is not alive;
-- a dangling pointer whose target cell was released when its scope exited.
-
-For example, if `p = identity(5)` produces the integer `5` and the program
-evaluates `*p`, the default pointer guard reports `[guard] ... pointer
-guard failed ...: cannot dereference non-pointer value (got int)`, while
-`--no-guards` reports the stage 3 runtime error `invalid pointer
-dereference: value is not a pointer (got: int)`.
-
-A precondition marked as deferred in the `--analyze` report is not ignored.
-For example, if an index expression calls a helper function, the entry
-guard cannot evaluate it before the body runs, so the array access itself
-performs the bounds guard when it executes. The `--analyze` report adds
-`note: entry check deferred to operation guard for '<precondition text>'`
-after that `requires` line. Simple entry-checkable preconditions keep the
-stage 3 report text unchanged, and `--analyze` still never executes the
-program or triggers guards.
-
-### Disabling Guards
-
-Passing `--no-guards` disables the four stage 4 guard categories and
-restores the stage 3 runtime checks and diagnostics exactly, except that
-stage 9 invalid-free guards are always enforced. `--no-guards` may be
-combined with `--start`, `--no-gc`, `--gc-warn-only`, and
-`--accessibleMemory` for normal execution, but it cannot be combined with
-`--analyze`, `--risk`, or `--clear-cache`; these combinations are usage
-errors that print the usage line and exit with code 2.
-
-With default guards, an out-of-bounds access in `07_out_of_bounds.rh`
-reports a `[guard]` error at line 3, while `--no-guards` reports the stage
-3 `[runtime]` out-of-bounds error. The same comparison applies to division
-or modulo by zero, invalid pointer dereference, dangling pointer
-dereference, and function-entry preconditions; the guard forms fail at
-entry or at the operation, while the stage 3 forms fail later at the
-original runtime check.
-
-## Stage 5 Features
-
-### Nonfatal Runtime Error Recovery
-
-Stage 5 enables deterministic nonfatal recovery by default. Only four
-runtime error categories are recoverable:
-
-- **Undefined variable reads:** reading a variable that is not defined
-  recovers to the default value `0`. Assigning to an undefined variable
-  still introduces a variable as before, taking its address (`&x`) and
-  calling an undefined function are still analysis errors, and each
-  undefined read produces its own warning.
-- **Missing function return values:** using the result of a function that
-  ends through a bare `return` or without a `return` recovers to `0`. The
-  warning is reported at the call site. Calling such a function as a
-  standalone expression statement is still valid and does not warn.
-- **Implicit incompatible numeric typing:** assigning, initializing,
-  passing, or returning a numeric value into an incompatible numeric
-  declared type recovers with a deterministic conversion and warning.
-  Float-to-integer conversions truncate toward zero and saturate at the
-  integer bounds; negative floats converted to `unsigned int` saturate to
-  `0`; integer and unsigned values convert to `float` by ordinary
-  conversion.
-- **Uninitialized shared variables:** `shared name` without an initializer
-  declares a shared variable in the target scope with no value. Reading it
-  before assignment recovers to `0` and warns; assignment initializes the
-  variable for later reads.
-
-Each recovery writes a `[recover]` warning to standard error with the
-source path, line, column, and reason, and execution continues. A program
-that finishes with only recoveries exits with code 0. Healthy programs
-produce exactly the same output as stage 4 and no `[recover]` warnings.
-
-Fatal errors are never recovered or hidden. Out-of-bounds array indexing,
-division or modulo by zero, invalid or dangling pointer dereference,
-missing `goto` labels, redefinitions, pointer-to-pointer violations,
-invalid targets, nonnumeric type mismatches, and stage 9 invalid-free
-guards remain fatal. With guards enabled these keep their `[guard]`
-diagnostics; with `--no-guards` they keep their `[runtime]` diagnostics,
-except invalid-free guards which remain `[guard]` errors. If a recoverable
-warning occurs before a fatal failure, the fatal error still stops
-execution and determines the exit code, and stage 9 leak cleanup does not
-run after a fatal failure.
-
-Syntax, label, structural, and non-deferrable analysis errors are still
-reported during analysis before execution starts. Only undefined variable
-value reads and implicit incompatible numeric typing are deferred from the
-execution-mode analyzer to runtime recovery. The `--no-guards` option
-changes only guard diagnostics and does not change recovery behavior, so
-guards and recovery are orthogonal and either can be combined with
-`--start`.
-
-### Strict Mode
-
-Passing `--strict` disables recovery. The four recoverable categories fail
-fast with the `strict` phase diagnostic:
-
-```
-<path>: [strict] line N, col C: reason
-```
-
-No `[recover]` warning is printed for a strict failure. Strict failures
-exit with code 1. Fatal errors keep their normal `[guard]`, `[runtime]`, or
-analysis diagnostics. The `--strict` option may be combined with `--start`
-and `--no-guards`, but not with `--analyze`.
-
-### Analyzer Mode Unchanged
-
-`raha <file.rh> --analyze` keeps the stage 3 report and the strict stage 4
-analysis behavior unchanged. Recoverable undefined reads and numeric type
-mismatches still fail analysis in `--analyze` mode, and valid programs that
-rely only on runtime recovery continue to be analyzed with the same report
-format. Combining `--analyze` with `--strict`, `--no-guards`, or `--start`
-is a usage error with exit code 2.
-
-## Stage 6 Features
-
-### Deterministic Risk Heuristic
-
-Stage 6 adds a read-only heuristic that assigns each sensitive point a
-deterministic score from `1` to `10` and marks boundary regions. It only
-produces information: it does not execute the program, insert or enable
-new guards, change recovery behavior, or alter the interpreter. The scores
-are heuristic risk estimates intended for risk reduction, not a proof of
-safety.
-
-The heuristic reports eight kinds of sensitive points:
-
-- array access `arr[i]`
-- division and remainder `x / y` and `x % y`
-- dereference `*p`
-- user-defined function calls, scored using stage 3 preconditions
-- `goto` statements
-- memory allocation `alloc(size)`
-- memory release `free(handle)`
-- an `autofree` declaration `autofree x = alloc(size)`, reported as one
-  exclusive `autofree` point
-
-The built-in `print` and `len` calls are not reported as risk points. Since
-stage 10, `alloc`, `free`, and `autofree` are reported as memory risk
-points; `accessibleMemory` declarations themselves are not risk points.
-Each point is evaluated as:
-
-```
-risk = clamp(base + adjustments, 1, 10)
-```
-
-Base scores are `6` for array access, `6` for division or remainder, `8`
-for dereference, `4` for a call, `3` for `goto`, `4` for `alloc`, `3` for
-`free`, and `5` for `autofree`. Adjustments are deterministic and
-conservative:
-
-- `+2` when the index, divisor, or pointer is dynamically unknown,
-  including values derived from function parameters.
-- `-2` when the index or divisor is a statically known safe constant, such
-  as `arr[0]` with a known array length and in-bounds index, or a
-  non-zero constant divisor. A dereference of a direct address-of
-  expression such as `*(&x)` is also treated as a known safe point.
-- An additional `+2` for statically known hazards such as a constant
-  out-of-bounds index or a constant zero divisor.
-- `+1` per enclosing loop level, capped at `+3` for nested loops. Loop
-  conditions and bodies count as inside the loop.
-- `+1` when the point is inside an `if` condition expression; points in
-  the `if` body do not receive this adjustment.
-- `+2` for a function call when the target function has at least one stage
-  3 precondition.
-- `-3` when a stage 4 guard directly covers the risk: statically safe
-  points whose operation guard always passes, or calls whose target
-  preconditions are all entry-checkable and checked by the entry guard.
-- `-1` when an operational guard exists but dynamic risk remains: array
-  accesses, division or remainder, and dereferences with unknown or
-  parameter-derived operands, or calls whose target preconditions are
-  deferred.
-- Calls to functions without preconditions and `goto` statements have no
-  guard adjustment.
-
-Memory risk points use the same loop-depth and `if`-condition context
-adjustments as the other point kinds, plus their own memory adjustments. A
-memory point has a baseline hazard adjustment of `+1`; a parameter-derived
-allocation size adds `+2`, while a statically known positive constant
-allocation size applies `-2` (changing the hazard adjustment from `+1` to
-`-1`). A statically known invalid constant size changes the hazard
-adjustment to `+3`. For example, `alloc(64)` scores `4 + 1 - 2 = 3
-(low)`, `alloc(n)` for a parameter `n` scores `4 + 1 + 2 = 7 (boundary)`,
-`free(h)` scores `3 + 1 = 4 (low)`, `autofree x = alloc(64)` scores
-`5 + 1 - 2 = 4 (low)`, and `autofree x = alloc(n)` scores `5 + 1 + 2 = 8
-(boundary)`. An `alloc(n)` in one loop level scores `8 (boundary)` and in
-two loop levels scores `9 (high)` after clamping to `1` through `10`.
-
-Scores `1` through `6` are labeled `low`, scores `7` through `8` are
-labeled `boundary`, and scores `9` through `10` are labeled `high`. The
-label is always printed. For example:
-
-```
-top level:
-  line 5: get([10, 20, 30], 1) risk=3 (low)
-function get(arr, i):
-  line 2: arr[i] risk=7 (boundary)
-function read(p):
-  line 2: *p risk=9 (high)
-```
-
-Points are grouped under `top level:` first and then under each function in
-definition order. Functions without risk points are omitted. Within a
-group, points are sorted by line and column. If the whole program has no
-risk points, the report is exactly `(no risk points)`. Repeating the
-analysis on the same source always produces the same report.
-
-The `--risk` option uses the execution-mode analyzer, so recoverable
-undefined reads and implicit numeric mismatches from stage 5 do not
-prevent a risk report. Syntax errors, missing `goto` labels, pointer-depth
-violations, redefinitions, invalid start targets, memory access errors, and
-other structural errors still stop the report with their normal
-diagnostics. `--risk` cannot be combined with `--analyze`, `--start`,
-`--no-guards`, `--strict`, `--no-cache`, `--no-gc`, `--gc-warn-only`, or
-`--clear-cache`; it may be combined with `--accessibleMemory` and
-`--risk-debug`. Those invalid combinations print the usage line and exit
-with code 2. `--analyze` remains strict and unchanged apart from stage 9
-memory access rules, and normal execution with or without `--risk` keeps
-identical output and guard behavior.
-
-## Stage 7 Features
-
-### Deterministic Analysis Cache
-
-Stage 7 adds a deterministic on-disk analysis cache that avoids repeating
-stage 3 precondition collection, stage 6 and stage 10 risk heuristic
-scoring, stage 8 and stage 10 neural-network risk work, stage 4 guard
-decision planning, and stage 9 memory analysis when the same source is run
-again with the same configuration. The cache only stores analysis data.
-It never stores program output, variable values, runtime recovery results
-such as the default recovery value `0`, or runtime errors. It is a
-performance and analysis-reuse mechanism for risk reduction, not a proof
-of safety and not a security boundary.
-
-The cache lives in a `.raha_cache` directory next to the source file. Each
-cache entry is named `<key-hex>.cache` inside that directory. The
-directory can be deleted manually at any time without harming the program,
-and `raha <file.rh> --clear-cache` removes the whole `.raha_cache`
-directory for that source location without parsing or executing the
-program. Because the directory is shared by all source files in the same
-folder, clearing it removes all cached entries for that folder.
-
-The composite cache key is a SHA-256 hash computed from a canonical
-serialization of:
-
-- the complete source text of the `.rh` file
-- the interpreter version identifier, currently `raha-0.11.0`
-- the risk heuristic version identifier, currently `1`
-- the neural-network risk model version identifier, currently `2`
-- the risk thresholds `7` for `boundary` and `9` for `high`
-- the cache format version, currently `6`
-- the execution configuration that affects analysis: whether guards are
-  enabled, whether strict mode is enabled, whether `--accessibleMemory` is
-  enabled, and the CLI `--start` function name if any
-
-The file path is not part of the key and is not stored in the cache
-content, so moving the same source and configuration to another directory
-reuses the same key. Changing the source, interpreter version, heuristic
-version, neural-network version, risk thresholds, format version,
-`--no-guards`, `--strict`, `--accessibleMemory`, or `--start` changes the
-key and causes a full analysis instead of a cache hit. The SHA-256
-implementation is self-contained and uses only the C++17 standard library;
-no external hashing library is required.
-
-The cache file uses a binary format with an eight-byte magic header, a
-format version, the 32-byte key, the payload length, a SHA-256 hash of the
-payload, and a length-prefixed payload. The payload stores:
-
-- the SHA-256 hash of the source text, checked against the current source
-  on load
-- stage 3 function preconditions with requirement kind, text, parameter,
-  upper-bound information, entry-checkability, and source positions for
-  expression rebinding
-- the stage 6 and stage 8 risk report string with all scores and labels
-- structured risk point records for every reported point, including group
-  header, kind, line, column, rendered text, the 16 model input features,
-  heuristic score, neural-network score, and final score, including the
-  stage 10 `alloc`, `free`, and `autofree` kinds
-- stage 4 guard decision records for array index, division, modulo,
-  dereference, and entry guard points
-- stage 9 memory analysis records for every `alloc`, `free`, and
-  `autofree` in the source, including kind, enclosing function name if
-  any, line, column, variable name for `autofree`, and detail text
-
-Stage 5 recovery behavior is runtime policy and is not cached as separate
-analysis data; only the strict/guard configuration that influences
-analysis is part of the key. Stage 9 leak cleanup and
-`--no-gc`/`--gc-warn-only` execution policy are also runtime-only and not
-part of the cache key or cached analysis. Analysis errors are never
-cached. A cache entry with a mismatched source hash, malformed risk
-record, inconsistent features, invalid memory risk kind or features,
-invalid score combination, report that does not match its risk records,
-malformed memory analysis record, or memory analysis that does not match
-the current source is rejected as invalid. The stage 10 version bump
-means old stage 9 cache entries under `raha-0.9.0` or format `3` have a
-different key or format and are automatically ignored and rebuilt rather
-than read as valid stage 10 entries.
-
-On a cache miss or after a corrupt or stale entry, execution parses and
-analyzes the program as in earlier stages. After a successful analysis it
-writes the cache entry atomically through a temporary file, ignoring any
-write failure silently, and then runs the program. On a cache hit, the
-interpreter parses the source to build the current AST, rebinds cached
-precondition expressions to that AST, skips precondition collection and
-guard decision planning, and validates the cached risk records and memory
-analysis records against the current AST with fresh scans. For cached
-points whose final score is below `7`, the neural network is not run
-again. For cached points whose final score is at least `7`, the neural
-network is evaluated again and must reproduce the cached neural-network
-and final scores; any mismatch rejects the cache entry and triggers a full
-analysis. If the cache entry is missing, has a different key, has invalid
-magic or format version, fails its payload hash or length checks, contains
-truncated or malformed fields, has invalid risk records or memory analysis
-records, has a mismatched source hash, or its preconditions cannot be
-rebound to the parsed program, the interpreter silently falls back to full
-analysis without crashing or printing a cache error. A later successful
-analysis replaces the invalid entry. A neural-network fallback result is
-never written to the cache, and an existing valid cache entry is not
-rewritten when a cache hit encounters a neural-network fallback.
-
-The cache never hides fatal errors. A program with a syntax, analysis,
-guard, or runtime error still reports that error on every run; an
-out-of-bounds program for example fails with the guard error on the first
-run and again on a cache hit. Healthy programs produce identical output,
-warnings, and exit codes with or without the cache, and repeated runs with
-the same source and configuration produce byte-identical cache entries.
-`--no-cache` always performs full analysis, including the neural network on
-every risk point, and neither reads nor writes cache entries. `--analyze`
-and `--risk` always produce fresh uncached reports and neither read nor
-write cache entries. The cache format uses a checksum to detect accidental
-corruption and simple manual edits; it is not encrypted or authenticated
-against deliberate recomputation.
-
-## Stage 8 Features
-
-### Mandatory Deterministic Neural-Network Risk Model
-
-Stage 8 adds a deterministic neural-network risk model that is always part
-of normal analysis and `--risk`. There is no command-line switch to
-disable it. The network runs entirely in the interpreter using only the
-C++17 standard library and fixed embedded weights; no Python, external
-runtime, or additional executable is required at run time. The optional
-offline script `tools/train_risk_nn.py` documents how the weights were
-distilled and can regenerate `src/risk_nn_weights.hpp`; it is outside the
-interpreter and is not needed to build or use Raha Lang.
-
-Each risk point is converted into the same 16 integer inputs:
-
-- a one-hot encoding of the eight point kinds: array index, division or
-  remainder, dereference, user-defined call, `goto`, `alloc`, `free`, and
-  `autofree`
-- `fromInput`: whether a relevant operand, or a memory point's allocation
-  size, is derived from a function parameter
-- `inLoop`: whether the point is inside a loop
-- `loopDepth`: enclosing loop depth clamped to `0` through `3`
-- `inIf`: whether the point is inside an `if` condition
-- `knownSafe`: whether static analysis proved the operation hazard free
-- `knownUnsafe`: whether static analysis proved a known hazard such as a
-  constant out-of-bounds index or zero divisor
-- `hasDirectGuard`: whether a direct stage 4 guard covers the point
-- `hasPrecondition`: whether a relevant stage 3 precondition exists
-
-Input validation rejects non-binary flags, a non-one-hot point kind,
-impossible loop-depth or in-loop combinations, and mutually exclusive
-`knownSafe` and `knownUnsafe` flags. The fixed architecture is
-`16 -> 16 (ReLU) -> 1` and the neural-network model version is `2`. The
-single real output is rounded with `floor(x + 0.5)` and clamped to the
-score range `1` through `10`. The embedded weights were distilled over all
-1536 valid feature vectors so the network reproduces the deterministic
-stage 6 and stage 10 heuristic score on every valid input. The final
-score is always:
-
-```
-finalScore = clamp(max(nnScore, heuristicScore), 1, 10)
-```
-
-The neural network can therefore raise a heuristic score but never lower
-it. Execution, guards, recovery, output, exit codes, and fatal error
-reporting are unchanged; the model only contributes a risk score and never
-skips a guard, suppresses an error, or proves that a program is safe.
-
-If the neural network cannot produce a valid score, analysis falls back to
-the heuristic score for the affected points. Weight-validation failures
-emit one warning on standard error, and per-point input or numerical
-failures emit a warning for that point, in the format:
-
-```
-[nn-fallback] line <N>: <reason>; heuristic used
-```
-
-The normal path prints no warning and has no verbose mode. Fallback affects
-only scoring, not execution. Fallback results are not written to the
-cache, and a cache hit with fallback leaves the existing cache entry
-unchanged.
-
-When a cache hit evaluates a risk report, the neural network runs only for
-cached points whose final score is at least `7`; lower-score points reuse
-their cached result. Missing, stale, corrupt, or invalid cache entries,
-`--no-cache`, and `--risk` evaluate all risk points from scratch;
-`--analyze` does not run risk analysis and ignores the cache. The cache
-key includes the neural-network version, so changing the recorded model
-version causes a full analysis.
-
-By default `--risk` renders the heuristic risk report using the final
-combined score. `--risk-debug=nn` renders only the neural-network score,
-`--risk-debug=heuristic` renders only the heuristic score, and
-`--risk-debug=both` renders the final score together with both component
-scores. The debug view for a point keeps the same section grouping,
-ordering, and zone labels as stage 6. `--risk-debug` is valid only with
-`--risk`; malformed, duplicate, or conflicting combinations exit with code
-2.
-
-## Stage 9 Features
-
-### Accessible Memory and Allocation API
-
-Stage 9 adds an explicit manual memory API. `alloc(size)` returns a
-`Handle` value and records a reservation of the requested positive integer
-size. `free(handle)` releases that reservation. The interpreter tracks
-each reservation's handle identity, size, allocation line and column,
-associated variable name, `autofree` flag, and freed/released state.
-Handles are opaque bookkeeping values; the language does not expose raw
-addresses or readable or writable memory contents through a handle.
-
-Memory operations require accessible memory. It can be enabled by a
-top-level source declaration:
-
-```
+Plain `import "path.rh"` expands imported top-level statements at the import
+site before analysis. Paths are resolved relative to the importing file (or the
+current directory when there is no source path). Duplicate imports are loaded
+once, and circular imports are rejected with a syntax error. Imported functions
+are ordinary user code, not trusted stdlib: guards, risk analysis, and
+`sysAccess` rules still apply, and imported files cannot declare `sysAccess` or
+`accessibleMemory`.
+
+Built-in modules are top-level declarations: `import std`, `import gui`,
+`import net`, `import term`, `import sqlite`, `import mysql`, `import
+postgres`, and `import mongo`. The standard library is always auto-injected;
+`net`, `term`, `gui`, and the database modules inject their embedded trusted
+wrappers only when imported. Unknown module names are rejected by the analyzer.
+
+## System Access and Standard Library
+
+### `sysAccess`
+
+Direct access to `sys_*` builtins requires `--sys-access` or a top-level
+`sysAccess = true` declaration (default `false`; the CLI flag overrides an
+in-code `false`). The analyzer and interpreter both enforce this, including
+cache-hit paths. User definitions of `sys_*` names take precedence in user code
+and do not require access.
+
+Core system builtins:
+
+- Files: `sys_open(path, mode)` (`r`, `w`, `a`; handle or `-1`),
+  `sys_read(handle, size)` (string, empty at EOF), `sys_write(handle, data)`
+  (bytes written or `-1`), `sys_close(handle)` (`0` or `-1`),
+  `sys_file_exists(path)`, `sys_file_size(path)` (`-1` on failure),
+  `sys_mkdir(path)` (creates missing directories; `0` or `-1`),
+  `sys_remove(path)` (recursively removes a file or directory, returning the
+  removed entry count or `-1`), `sys_sha256(data)` (lowercase hex SHA-256).
+- Processes: `sys_exec(command)`, `sys_spawn(command)`, `sys_wait(handle)`.
+- Time and environment: `sys_time()` (Unix epoch milliseconds),
+  `sys_sleep(milliseconds)` (`0` or `-1`), `sys_get_env(name)` (empty string if
+  missing), `sys_set_env(name, value)`.
+- Exit: `sys_exit(code)` flushes output, runs leak cleanup, and exits with the
+  requested code.
+
+Paths, commands, and environment arguments must be valid UTF-8 without NUL;
+file contents are arbitrary bytes. Commands run through the system shell
+(`cmd.exe /C` on Windows, `/bin/sh -c` on POSIX).
+
+Invalid paths, modes, handles, read sizes, sleep durations, environment names,
+invalid UTF-8/NUL OS text, and dangerous commands fail with the `[guard]`
+diagnostic path when guards are enabled. Dangerous commands are detected before
+process creation by a case-insensitive heuristic (for example recursive/forced
+deletion, disk formatting, shutdown/reboot, privilege and service commands,
+piped shells, and download-and-execute tools). The heuristic can have false
+positives and is risk reduction, not proof of safety. With `--no-guards` these
+cases do not execute; they return the documented failure sentinel (`-1`,
+`false`, empty string, or no-op) without making an invalid OS call.
+
+### Public wrappers in `std.rh`
+
+The auto-imported, Raha-written `stdlib/std.rh` is embedded at build time and
+injected as trusted code. User definitions of public names win, and user
+shadowing of `len` or `sys_*` cannot hijack trusted standard-library calls.
+Trusted standard-library declarations are excluded from risk reports and
+`--analyze` output, while user call sites are analyzed and reported normally.
+
+Public wrappers: `read_file`, `write_file`, `file_exists`, `file_size`,
+`make_dir`, `remove_path`, `sha256_hex`, `run_command`, `execute_command`,
+`start_process`, `spawn_process`, `wait_process`, `current_time`, `sleep`,
+`get_env`, `set_env`, and `command_args`.
+
+### Accessible Memory
+
+The explicit manual memory API is `alloc(size)` and `free(handle)`. `alloc`
+returns a `Handle` value and records a reservation of the requested positive
+integer size; `free` releases that reservation. The interpreter tracks each
+reservation's handle identity, size, allocation line and column, associated
+variable name, `autofree` flag, and freed/released state. Handles are opaque
+bookkeeping values; the language does not expose raw addresses or readable or
+writable memory contents through a handle.
+
+Memory operations require accessible memory, enabled by a top-level source
+declaration:
+
+```raha
 accessibleMemory = true
 ```
 
-or by the CLI option `--accessibleMemory`. The precedence order is:
+or by `--accessibleMemory`. The CLI flag enables it and overrides an in-code
+`false`; the default is `false`. An `accessibleMemory` declaration is valid
+only at top level with the literal `true` or `false`. Duplicate declarations
+and declarations inside functions or nested blocks are analysis errors. Without
+accessible memory, any `alloc`/`free` call is an analysis error.
 
-1. CLI `--accessibleMemory` (enables accessible memory)
-2. in-code `accessibleMemory = true` or `accessibleMemory = false`
-3. default `false`
+`alloc(size)` requires one `int` or `unsigned int` argument greater than zero.
+Negative, zero, or non-integer sizes are runtime errors. `free(handle)`
+requires one argument and returns no value. The names `alloc` and `free` are
+reserved: variables, functions, and parameters cannot reuse them. Wrong builtin
+arity and using `free(...)` as a value are analysis errors.
 
-An `accessibleMemory` declaration is valid only as a top-level global
-declaration with the literal `true` or `false`. Inside a function or
-nested block it is an analysis error (`accessibleMemory is only allowed
-at top level`), and more than one top-level declaration is an analysis
-error (`duplicate accessibleMemory declaration`). `accessibleMemory =
-false` is valid when no memory operations are used, `accessibleMemory =
-true` is valid even when the program never uses `alloc`, `free`, or
-`autofree`, and the CLI flag can enable memory operations when the source
-declaration is absent or `false`. Without accessible memory, any `alloc`
-or `free` call is an analysis error with message `alloc/free require
-accessibleMemory = true`.
+A handle can be stored with an explicit typed declaration, inferred with an
+ordinary assignment, passed to functions, and declared as a typed parameter:
 
-`alloc(size)` requires exactly one argument of integer type `int` or
-`unsigned int` and a value greater than zero. Negative, zero, or
-non-integer sizes are runtime errors: a non-positive integer reports
-`alloc size must be greater than 0 (got: N)`, and a non-integer argument
-reports `alloc size must be an integer (got: type)`. `alloc` returns a
-`Handle`. `free(handle)` requires exactly one argument and returns no
-value. The built-in names `alloc` and `free` are reserved: variables,
-functions, and parameters cannot reuse them. Wrong built-in arity and
-using `free(...)` as a value in an assignment, `print` argument,
-`return`, function argument, `alloc` size, nested `free` argument, or
-loop expression are analysis errors.
-
-### Handle Type
-
-A handle can be stored with an explicit typed declaration, inferred with
-an ordinary assignment, passed to functions, and declared as a typed
-parameter:
-
-```
+```raha
 accessibleMemory = true
 
 Handle explicitHandle = alloc(64)
@@ -1290,632 +505,453 @@ release(explicitHandle)
 free(inferred)
 ```
 
-Explicit `Handle` declarations require an initializer like other typed
-declarations. `Handle` is distinct from `ptr` and from all scalar types.
-It cannot be mixed with `ptr` in typed declarations, typed parameters,
-call arguments, or assignments in either direction, including untyped
-assignments that would change an existing `ptr` cell into a `Handle` or a
-`Handle` cell into a `ptr`. Handles cannot be dereferenced with `*h` or
-assigned through `*h = ...`, a `Handle` cannot be assigned through a
-pointer dereference `*p = h`, and `&h` cannot take the address of a
-`Handle` variable. Indexing a handle `h[i]`, using unary `-` or `not` on
-a handle, using a handle in binary operations or comparisons, and using a
-handle as an `if`/loop condition are rejected. When the operand type is
-statically known, these are analysis type errors; when a handle reaches an
-operation through an untyped function parameter or return value, the
-interpreter reports the corresponding runtime type error or handle guard
-behavior. In particular, `*h` on a dynamically obtained handle reports
-`dereference (*) is not allowed on Handle values (Handle is not a
-pointer; got: handle)`.
+Explicit `Handle` declarations require an initializer, like other typed
+declarations. `Handle` is distinct from `ptr` and from all scalar types. It
+cannot be mixed with `ptr` in declarations, parameters, arguments, or
+assignments, and cannot be dereferenced, indexed, addressed, used in unary or
+binary operations/comparisons, or used as an `if`/loop condition. Statically
+known violations are analysis type errors; violations reached through untyped
+code produce runtime type errors or handle guard behavior.
 
-### Autofree Declarations
+`autofree` declares the variable in the current scope with `Handle` type and
+tracks the allocation associated with it:
 
-```
+```raha
 accessibleMemory = true
 autofree buffer = alloc(512)
 ```
 
-`autofree` is valid only when accessible memory is enabled; otherwise
-analysis reports `autofree only valid with accessibleMemory = true`. The
-initializer must be a direct `alloc(...)` call; otherwise analysis reports
-`autofree requires alloc initialization`. `autofree` is allowed at top
-level and inside functions and nested blocks. It declares the named
-variable in the current scope with `Handle` type, and the analyzer rejects
-a same-scope redefinition with `redefinition of variable 'name' in the
-same scope is not allowed`. The allocation is tracked as an `autofree`
-allocation associated with that variable. Calling `free(buffer)`
-explicitly is still allowed and suppresses the leak warning for that
-allocation. If the allocation is still unfreed at normal program end,
-leak cleanup reports it with the dedicated autofree warning format and
-releases it unless cleanup is disabled.
+`autofree` is valid only when accessible memory is enabled and requires a
+direct `alloc(...)` initializer. It is allowed at top level, inside functions,
+and inside nested blocks. Same-scope redefinition is an analysis error. Calling
+`free(buffer)` explicitly suppresses the leak warning for that allocation.
 
-### Leak Cleanup and Warnings
+Leak cleanup runs only when execution reaches a successful or nonfatal-normal
+end, never after a fatal syntax, analysis, guard, runtime, or strict error.
+Every reservation not explicitly freed produces one `[leak]` warning on
+standard error in allocation order:
 
-Leak cleanup runs only when execution reaches a successful or
-nonfatal-normal end, including completion after stage 5 recoverable
-errors. It never runs after a fatal syntax, analysis, guard, runtime, or
-strict error. Every reservation that was not explicitly freed produces
-one `[leak]` warning on standard error in allocation order, including
-allocations still open after a function or block has returned:
-
-```
+```text
 [leak] line 12: allocated 1024 bytes (variable 'x'), never freed; freed by cleanup
 [leak] line 15: autofree variable 'y' (512 bytes) was not freed; freed by cleanup
 ```
 
-Named variables use `(variable 'name')`. An allocation that is never
-bound to a variable uses `(unnamed handle)` instead, for example `[leak]
-line 8: allocated 64 bytes (unnamed handle), never freed; freed by
-cleanup`. An `autofree` variable uses the dedicated `autofree variable
-'name' (N bytes) was not freed; freed by cleanup` form. Reassigning a
-variable does not hide an earlier unfreed allocation; each allocation is
-reported with the variable name recorded when it was bound. Explicitly
-freed allocations produce no warning. If there are no leaks, cleanup
-prints nothing.
+Unnamed handles use `(unnamed handle)`. Reassigning a variable does not hide an
+earlier unfreed allocation. By default cleanup releases each unfreed
+reservation after reporting it; successful cleanup does not change program
+output or the exit code. `--no-gc` disables leak cleanup and warnings;
+`--gc-warn-only` emits warnings without releasing reservations. The two flags
+are mutually exclusive.
 
-By default cleanup releases each unfreed reservation after reporting it.
-Successful leak cleanup does not change program output or the exit code: a
-normal program finishing with `[leak]` warnings still exits with code
-`0`. `--no-gc` completely disables leak cleanup and release and emits no
-`[leak]` warnings. `--gc-warn-only` emits the same `[leak]` warnings but
-does not release reservations. `--no-gc` and `--gc-warn-only` are
-distinct flags; combining them or combining either flag with `--analyze`,
-`--risk`, or `--clear-cache` is a usage error that prints the usage line
-and exits with code 2. Both flags are runtime execution policy only and
-are not stored in the analysis cache.
+Invalid `free` calls always report a `[guard]` error, even with `--no-guards`:
+wrong argument type, a handle that was never allocated, or a handle that was
+already freed (`cannot free non-Handle value`, `handle was never allocated`,
+`double free of handle`). Invalid frees are fatal, are never recovered, and
+suppress leak cleanup.
 
-### Free Guard Exception
+### Desktop GUI
 
-**Invalid `free` calls always report a `[guard]` error, even when
-`--no-guards` is passed.** This is an explicit exception to the
-`--no-guards` behavior of stage 4. Because a wrong value can reach `free`
-through dynamically typed code, the analyzer does not statically reject
-the argument type of `free`; the check is performed at runtime on the
-dynamic value. Invalid free cases are:
+The core builtins are `sys_create_window(title, width, height)` (window handle
+or `-1`; dimensions `1..10000`), `sys_show_window(window)`,
+`sys_destroy_window(window)`, `sys_poll_event(window, timeout_ms)` (event code;
+`0` on timeout), `sys_window_should_close(window)` (bool), event queries
+`sys_event_key`, `sys_event_x`, `sys_event_y`, `sys_event_button`,
+`sys_event_width`, and `sys_event_height`, and frame drawing `sys_begin_frame`,
+`sys_clear`, `sys_fill_rect`, `sys_draw_text`, and `sys_end_frame`. Colors are
+packed `0xRRGGBB` integer values written in decimal (for example `16746496` is
+orange `0xFF8800`, since Raha has no hex literals). Window handles are separate
+from file/process/socket handles, and direct access to `sys_*` requires
+`--sys-access` or `sysAccess = true`.
 
-- wrong argument type, such as `free(5)` or `free(pointer)`: `cannot free
-  non-Handle value (got: type)`
-- a handle value that was never allocated: `handle was never allocated`
-- a handle that was already freed: `double free of handle`
+Public trusted wrappers: `create_window`, `show_window`, `destroy_window`,
+`window_should_close`, `poll_event`, `event_key`, `event_x`, `event_y`,
+`event_button`, `event_width`, `event_height`, `begin_frame`, `clear`,
+`fill_rect`, `draw_text`, `end_frame`, and event-code helpers `event_none`,
+`event_quit`, `event_key_down`, `event_key_up`, `event_mouse_move`,
+`event_mouse_down`, `event_mouse_up`, and `event_resize`.
 
-The diagnostic has the form:
+Events are polled without callbacks: `0` none/timeout, `1` quit, `2` key_down,
+`3` key_up, `4` mouse_move, `5` mouse_down, `6` mouse_up, `7` resize. Mouse
+buttons are `1` (left), `2` (right), and `3` (middle). Rendering uses an
+off-screen 32-bit backbuffer that is resized with the window and presented on
+`sys_end_frame`. Invalid handles, dimensions, titles, colors, text, sizes,
+timeouts, and coordinates follow guard/`--no-guards` sentinel behavior; remaining
+windows are destroyed at interpreter exit.
 
+On Windows the backend uses Win32/GDI. On POSIX, CMake detects X11 with
+`find_package(X11 QUIET)`; when X11 development libraries or a display are not
+available the same functions return `Unsupported`/`IoError` without breaking
+the build. OS-specific code stays in `src/platform_win32.cpp` and
+`src/platform_posix.cpp` behind `src/platform.hpp`; CMake selects the platform
+with `-DRAHA_PLATFORM=auto|win32|posix`.
+
+### Native FFI
+
+Core builtins `sys_lib_open(path)`, `sys_lib_symbol(library, name)`,
+`sys_lib_call_int(symbol, arg1, ... arg6)`, and `sys_lib_close(library)` load a
+shared library (`.dll`/`.so`/`.dylib`), resolve a symbol, call it through the C
+ABI with up to six signed 32-bit integer arguments and a 32-bit integer return
+value, and unload it. These builtins require `--sys-access` or
+`sysAccess = true`. Invalid handles and malformed paths/names follow the
+existing guard/`--no-guards` sentinel (`-1`) behavior. OS-specific loading lives
+in the platform layer (`LoadLibraryW`/`GetProcAddress` on Win32,
+`dlopen`/`dlsym` on POSIX).
+
+## Analysis, Guards, Recovery, and Strict Mode
+
+### Static Precondition Analysis
+
+`raha <file.rh> --analyze` runs the analyzer and a deterministic precondition
+analysis over each function. It does not execute the program, insert guards, or
+change runtime behavior. The report is printed in function definition order:
+
+```text
+function get(arr, i):
+  requires 0 <= i < len(arr)
+function divide(x, y):
+  requires y != 0
+function read(p):
+  requires p != null
+function advance(i, n):
+  requires i >= 0
+function noPre(x):
+  (no preconditions)
 ```
-<path>: [guard] line N, col C: free guard failed <at top level|in function 'name'>: <reason>
+
+Four kinds of parameter preconditions are detected:
+
+- **Array index bounds:** array access `arr[index]` using a parameter in the
+  index emits `0 <= index`. If the base is a known array variable or typed
+  array parameter, the upper bound `< len(arr)` is added; literal array bases
+  use their literal length. If the length cannot be determined, the report adds
+  `(upper bound unknown)`.
+- **Non-zero divisors:** a parameter in the right operand of `/` or `%` emits a
+  condition such as `p != 0` or `y - 1 != 0`.
+- **Pointer dereference:** `*p` where `p` is a parameter emits `p != null`.
+- **Parameter-dependent loops:** comparisons in `while` or C-style `for`
+  conditions emit the minimal lower bound, such as `i >= 0`. Comparisons
+  combined with `and` are traversed; `or` is not used.
+
+Type information from typed parameters guides the analysis; for untyped
+parameters, array or pointer usage is inferred from operations. Preconditions
+are deduplicated and sorted deterministically. When a precondition cannot be
+evaluated at function entry (for example because it contains a call, nested
+index, or local variable), the report adds:
+
+```text
+  note: entry check deferred to operation guard for '<precondition text>'
 ```
 
-Invalid free failures exit with code 1, are never recovered by stage 5
-recovery, and do not trigger leak cleanup or `[leak]` warnings. Valid
-free calls are unaffected by `--no-guards`, `--no-gc`, and
-`--gc-warn-only`.
+A deferred precondition is enforced by the operation guard when the operation
+executes. The analysis is function-local and conservative; it does not perform
+interprocedural analysis, flow-sensitive value tracking, or deep pointer
+liveness analysis, and the report is advisory rather than a proof of safety.
 
-### Risk Analysis and Memory Coverage
+### Runtime Guards
 
-Stage 9 originally deferred memory risk points to stage 10. With stage
-10, `alloc`, `free`, and `autofree` are first-class `--risk` points and
-are scored by the updated heuristic and 16-input neural network;
-`accessibleMemory` declarations themselves remain non-risk declarations.
-Array, division, dereference, call, and `goto` risk points in the same
-program continue to be reported normally.
+Guards are enabled by default. A guard violation fails fast with phase `guard`
+and exit code 1:
 
-As with all earlier stages, static checks, guards, and leak cleanup are
-risk-reduction mechanisms and do not prove memory safety or guarantee that
-a program cannot leak or misuse memory. Manual allocation mistakes such
-as forgetting to free are reported with cleanup warnings, and invalid
-frees are detected dynamically by the free guard, not statically.
-
-## Stage 10 Features
-
-### Memory Risk Points, Updated Heuristic, Neural Network, and Cache
-
-Stage 10 extends `--risk` with memory-risk points:
-
-- `alloc(size)` is reported as an `alloc` point with base score `4`; for
-  example `alloc(n)` with a parameter-derived size scores `7 (boundary)`
-  and `alloc(64)` scores `3 (low)`.
-- `free(handle)` is reported as a `free` point with base score `3`; for
-  example `free(h)` scores `3 + 1 = 4 (low)` (option A: the hazard
-  adjustment is `+1` with no separate free-guard subtraction).
-- `autofree x = alloc(size)` is reported as one exclusive `autofree`
-  point with base score `5` (`alloc + 1`), not as separate `alloc` and
-  `autofree` points; for example `autofree x = alloc(64)` scores `4
-  (low)` and `autofree x = alloc(n)` scores `8 (boundary)`.
-
-For memory points, the deterministic heuristic starts from the base
-score, applies a `+1` baseline hazard (a known positive constant
-allocation size contributes `-2`, for a net `-1`; a known invalid
-constant size contributes `+3`), adds `+2` when the allocation size is
-parameter-derived, adds `+1` per loop level capped at `+3`, adds `+1`
-inside an `if` condition, and clamps to `1` through `10`. The ordinary
-call point is not also emitted for `alloc` or `free`, and arguments to
-`alloc` are still scanned for nested risk points. `autofree` emits
-exactly one point and skips a separate `alloc` point for its initializer.
-Memory points use the same `low`, `boundary` (`7`), and `high` (`9`)
-thresholds as other points, and the same `--risk-debug=nn|heuristic|both`
-views.
-
-The neural network now has model version `2`, `16` inputs, and
-architecture `16 -> 16 (ReLU) -> 1`; the three additional one-hot kind
-inputs are `isAlloc`, `isFree`, and `isAutofree`, making eight mutually
-exclusive point kinds and `1536` valid feature vectors. The embedded
-weights are distilled deterministically over the full domain so the
-rounded neural-network score equals the updated heuristic on every valid
-vector. `finalScore` remains `clamp(max(nnScore, heuristicScore), 1,
-10)`, so the neural network is still conservative and affects only
-`--risk` scoring, never execution, guards, recovery, `[guard]` errors,
-leak cleanup, or `accessibleMemory` behavior.
-
-The cache format version is now `6` with interpreter identifier
-`raha-0.11.0` and neural-network model version `2`; old cache entries are
-automatically invalidated by the version/key change. Memory risk points
-are serialized in the cache payload and validated against fresh scans,
-including their kind, features, heuristic score, neural-network score,
-and final score; tampered memory risk records are rejected as invalid,
-while valid cache entries still produce deterministic cache hits and
-re-evaluate the neural network on cache hits for points whose final score
-is at least `7`.
-
-Guards, recovery, leak cleanup, `accessibleMemory`, `autofree` runtime
-behavior, and CLI parsing remain unchanged. Invalid CLI combinations still
-exit with code `2`; healthy output is unchanged; and fatal out-of-bounds
-or double-free errors still report their `[guard]` diagnostics exactly as
-in stage 9.
-
-## Stage 11 Features
-
-### Deterministic Runtime Effect-Data Collection
-
-Stage 11 adds optional deterministic collection of executed risk points
-with `--collect-data` and `--data-out=<path>`. Normal execution without
-`--collect-data` is unchanged. Collection is runtime-only: the flag is not
-part of the cache key and the cache format is unchanged, so collected data
-is byte-identical on a cache miss, on a cache hit, and with `--no-cache`,
-and cache files are byte-identical with and without the flag.
-
-Data is written as UTF-8 JSON Lines, one compact JSON object per line, to
-`raha_data.jsonl` in the current working directory by default, or to the
-path selected by `--data-out=<path>`. Every record has the same fixed key
-order:
-
+```text
+<path>: [guard] line N, col C: message
 ```
+
+Guards operate at four points:
+
+- **Function entry:** after arguments are evaluated and parameters are bound
+  and converted, entry-checkable preconditions are checked. The diagnostic
+  points at the call site.
+- **Array index access:** every evaluated `arr[i]` checks `0 <= i < len(arr)`.
+  A non-integer index is a runtime type error.
+- **Division and modulo:** `/` and `%` check that the divisor is non-zero.
+- **Pointer dereference:** every read or write through `*p` checks pointer
+  validity and reports non-pointer values or dangling pointers specifically.
+
+Passing `--no-guards` disables these four guard categories and restores the
+corresponding runtime errors, except that invalid-free guards are always
+enforced. `--no-guards` cannot be combined with `--analyze`, `--risk`, or
+`--clear-cache`.
+
+### Nonfatal Runtime Error Recovery
+
+Recovery is enabled by default for four runtime error categories:
+
+- **Undefined variable reads:** reading an undefined variable recovers to `0`
+  with a `[recover]` warning. Assigning to an undefined variable introduces it;
+  taking its address (`&x`) and calling an undefined function remain analysis
+  errors.
+- **Missing function return values:** using the result of a function that ends
+  through a bare `return` or without `return` recovers to `0` with a warning at
+  the call site. Calling such a function as a standalone statement is valid and
+  does not warn.
+- **Implicit incompatible numeric typing:** assigning, initializing, passing,
+  or returning a numeric value into an incompatible numeric declared type
+  recovers with deterministic conversion. Float-to-integer truncates toward
+  zero and saturates at integer bounds; negative floats converted to
+  `unsigned int` saturate to `0`; integer and unsigned values convert to
+  `float` normally.
+- **Uninitialized shared variables:** reading a `shared name` before assignment
+  recovers to `0` and warns; assignment initializes it for later reads.
+
+Each recovery writes a warning to standard error and execution continues:
+
+```text
+<path>: [recover] line N, col C: reason
+```
+
+A program that finishes with only recoveries exits with code 0. Fatal errors are
+never recovered: out-of-bounds indexing, division/modulo by zero, invalid or
+dangling pointer dereference, missing `goto` labels, redefinitions,
+pointer-to-pointer violations, invalid targets, nonnumeric type mismatches, and
+invalid-free guards remain fatal.
+
+### Strict Mode
+
+`--strict` disables recovery. The four recoverable categories fail fast with
+phase `strict` and exit code 1:
+
+```text
+<path>: [strict] line N, col C: reason
+```
+
+No `[recover]` warning is printed for a strict failure. Fatal errors keep their
+normal diagnostics. `--strict` may be combined with `--start` and
+`--no-guards`, but not with `--analyze`.
+
+### Diagnostics
+
+Raha diagnostics use the format:
+
+```text
+<path>: [phase] line N, col C: message
+```
+
+The phase is `syntax`, `analysis`, `runtime`, `guard`, `strict`, or `recover`.
+Recovery warnings and `[leak]` warnings are written to standard error; they do
+not change a successful exit code.
+
+## Risk Analysis
+
+Risk analysis is read-only and never executes the program, inserts guards, or
+changes runtime behavior. Scores are heuristic risk estimates intended for risk
+reduction, not a proof of safety.
+
+### Heuristic and Neural Model
+
+The heuristic scores eight kinds of sensitive points from `1` to `10` and marks
+zones: `1`–`6` `low`, `7`–`8` `boundary`, and `9`–`10` `high`. Point kinds are
+array access, division/remainder, dereference, user-defined calls, `goto`,
+`alloc`, `free`, and `autofree`. The built-ins `print` and `len` are not risk
+points. System wrappers and builtins also produce heuristic-only kinds
+`file_open` (base `4`), `file_write` (base `6`), `process_exec` (base `7`),
+`time` (base `2`), and `env` (base `3`); user-shadowed names remain generic
+`call` points.
+
+Base scores are array `6`, division/remainder `6`, dereference `8`, call `4`,
+`goto` `3`, `alloc` `4`, `free` `3`, and `autofree` `5`. Adjustments are
+deterministic and conservative:
+
+- `+2` when the relevant operand (or memory size) is parameter-derived or
+  dynamically unknown.
+- `-2` when a statically known safe constant is used, such as an in-bounds
+  constant index, a non-zero constant divisor, or a safe direct `*(&x)`.
+- An additional `+2` for statically known hazards such as a constant
+  out-of-bounds index or a constant zero divisor.
+- `+1` per enclosing loop level, capped at `+3`.
+- `+1` when the point is inside an `if` condition expression.
+- `+2` for a call when the target function has at least one precondition.
+- `-3` when a direct guard fully covers a statically safe point or an
+  entry-checkable call; `-1` when an operational guard exists but dynamic risk
+  remains.
+- For memory points: a baseline `+1` hazard adjustment; a known positive
+  constant allocation size contributes `-2`, a known invalid constant size
+  contributes `+3`, and a parameter-derived size adds `+2`.
+- For system kinds: input/unsafe adjustments apply; known-safe literal
+  paths/names/times and safe commands subtract `1`; dangerous constant commands
+  add `3`; file/environment known-unsafe add `2`.
+
+The deterministic neural network runs in the interpreter with embedded fixed
+weights (no external runtime needed). Each point is converted to 16 integer
+inputs: one-hot point kind plus `fromInput`, `inLoop`, `loopDepth`, `inIf`,
+`knownSafe`, `knownUnsafe`, `hasDirectGuard`, and `hasPrecondition`. The
+architecture is `16 -> 16 (ReLU) -> 1`, model version `2`, and the rounded
+output is clamped to `1..10`. The final score is:
+
+```text
+finalScore = clamp(max(nnScore, heuristicScore), 1, 10)
+```
+
+The neural network can raise a heuristic score but never lower it. System-only
+kinds never use the neural network (`nnScore` is `-1`/`n/a`; final equals
+heuristic). If the network cannot produce a valid score, analysis falls back to
+the heuristic and may warn:
+
+```text
+[nn-fallback] line <N>: <reason>; heuristic used
+```
+
+Fallback affects only scoring, never execution or guards. The optional
+`tools/train_risk_nn.py` script documents how the embedded weights were
+distilled and regenerates `src/risk_nn_weights.hpp`; it is not needed to build
+or run Raha.
+
+Report format groups points under `top level:` and then each function in
+definition order, sorted by line and column. A program with no points prints
+`(no risk points)`.
+
+```sh
+raha <file.rh> --risk
+raha <file.rh> --risk --risk-debug=nn
+raha <file.rh> --risk --risk-debug=heuristic
+raha <file.rh> --risk --risk-debug=both
+```
+
+`--risk-debug` is valid only with `--risk`; default `--risk` renders the final
+combined score. `--risk` cannot be combined with `--analyze`, `--start`,
+`--no-guards`, `--strict`, `--no-cache`, `--no-gc`, `--gc-warn-only`, or
+`--clear-cache`; it may be combined with `--accessibleMemory` and
+`--risk-debug`.
+
+### Runtime Effect Data Collection
+
+`--collect-data` records executed risk points to UTF-8 JSON Lines: by default
+`raha_data.jsonl` in the current working directory, or the path selected with
+`--data-out=<path>`. `--data-out` is valid only with `--collect-data`.
+
+Every record has fixed key order:
+
+```text
 line, function, point, kind, features, heuristic, nn, final, zone, outcome, effect
 ```
 
 - `line` is the executed point's source line.
 - `function` is the enclosing function name, or `null` at top level.
-- `point` is the risk point's static source text.
-- `kind` is one of `array`, `division`, `dereference`, `call`, `goto`,
-  `alloc`, `free`, or `autofree`.
-- `features` is the 16-element integer feature vector from the risk
-  analysis, including the loop-depth value `0` through `3`.
-- `heuristic`, `nn`, and `final` are the point's deterministic heuristic,
-  neural-network, and final scores; `zone` is `low`, `boundary`, or
-  `high`.
-- `outcome` is one of `none`, `guard`, `recover`, `leak`, or `fatal`, and
-  `effect` is `none` or `<class>:<detail>` as described below.
+- `point` is the point's static source text.
+- `kind` is `array`, `division`, `dereference`, `call`, `goto`, `alloc`,
+  `free`, or `autofree`.
+- `features` is the 16-element integer feature vector.
+- `heuristic`, `nn`, and `final` are the scores; `zone` is `low`, `boundary`,
+  or `high`.
+- `outcome` is `none`, `guard`, `recover`, `leak`, or `fatal`.
+- `effect` is `none` or `<class>:<detail>`.
 
-A record is emitted only when a sensitive point actually executes, in
-execution order; points in unexecuted branches are not recorded, and a
-point inside a loop produces one record for each execution. If an
-executed point has an error or recovery, its outcome and effect reflect
-that runtime event, while non-sensitive failures outside points do not
-create point records. Top-level function metadata is `null`, and points
-in functions use the function name. Strings are JSON-escaped. Records
-contain no timestamps, file paths, raw memory addresses, handles, or
-random identifiers, so repeated runs with the same source and runtime
-behavior produce byte-identical files.
+Records are emitted only when sensitive points actually execute, in execution
+order; loops emit one record per iteration. Effect classes are:
 
-The effect classes are:
+- `none`: executed normally.
+- `guard:<reason>`: a guard failure occurred at the point; the guard error is
+  still reported unchanged.
+- `recover:<reason>`: recovery occurred while the point was active; recovery
+  warnings and continuation are unchanged.
+- `leak:<bytes> bytes`: at cleanup, each unfreed allocation emits an appended
+  record with `outcome` `leak`, keeping the allocation point metadata. Leak
+  records are produced even with `--no-gc`/`--gc-warn-only`; fatal errors
+  suppress cleanup and leak records.
+- `fatal:<reason>`: another fatal error at the point.
 
-- `none`: the point executed normally, with `outcome` `none` and
-  `effect` `none`.
-- `guard:<reason>`: a stage 4 guard failure occurred at the point, with
-  `outcome` `guard`. The guard error is still reported and rethrown
-  unchanged with its normal diagnostic and exit code. For example, the
-  out-of-bounds example produces `outcome: "guard"` and `effect:
-  "guard:array index guard failed at top level: index 5 out of bounds for
-  array of length 3"`. With `--no-guards`, the same program produces
-  `outcome: "fatal"` and `effect: "fatal:array index out of bounds: index
-  5 for length 3"` while preserving the runtime error.
-- `recover:<reason>`: stage 5 recovery occurred while the point was
-  active, with `outcome` `recover`. Recovery warnings and continued
-  execution are unchanged; for example an undefined index variable
-  produces `effect: "recover:undefined variable 'missing'"`. Under
-  `--strict`, the strict failure is recorded as `fatal` and is still
-  reported unchanged.
-- `leak:<bytes> bytes`: at normal completion and leak cleanup, each
-  execution that allocated a still-unfreed reservation produces a
-  separate appended record at cleanup/end with `outcome` `leak` and
-  `effect` `leak:<bytes> bytes`. The record keeps the same point
-  metadata, features, scores, zone, function, line, and point text as the
-  executed allocation point, while that allocation's earlier execution
-  record may remain `none` (or `recover` if recovery occurred there).
-  Leak records are produced during collection even with `--no-gc` or
-  `--gc-warn-only`, without changing those flags' warning/release
-  behavior, and fatal errors suppress cleanup and therefore leak
-  records.
-- `fatal:<reason>`: any other fatal error at the point, such as a
-  runtime or strict error, with `outcome` `fatal`. Errors are never
-  swallowed or hidden; original diagnostics and exit codes are preserved.
+Successful OS effects are recorded with the same schema: `file_open:<path>`,
+`file_write:<path>`, and `process_exec:<cmd>`. Failed, guarded, unsupported, or
+optional calls emit no effect. New-kind records render `"nn":null` and keep the
+old neural-network type bits zero. Records contain no timestamps, paths, raw
+addresses, handles, or random identifiers, so repeated runs are byte-identical.
 
-The data file is opened before program execution. If it cannot be opened
-for writing, execution does not start, standard output remains empty, a
-clear error is printed on standard error, and the process exits with code
-`1`. `--collect-data` may be combined with normal execution options
-including `--start`, `--no-guards`, `--strict`, `--no-cache`,
-`--accessibleMemory`, `--no-gc`, and `--gc-warn-only`. Combining
-`--collect-data` with `--analyze`, `--risk`, or `--clear-cache` is a
-usage error with exit code `2`, and `--data-out` without `--collect-data`
-is also a usage error with exit code `2`. Existing option conflicts and
-output behavior are unchanged.
+The data file is opened before execution. If it cannot be opened, execution does
+not start and the process exits with code 1. `--collect-data` cannot be combined
+with `--analyze`, `--risk`, or `--clear-cache`.
 
-Stage 11 effects cover only in-interpreter effects and runtime metadata.
-System-level effects are added in Stage 13 (`file_open`, `file_write`, and
-`process_exec`); `file_delete:<path>` and `network_connect:<host>` remain
-reserved. Collecting data and scoring risks reduce risk but do not prove
-safety.
+`tools/train_risk_nn_real.py` validates JSONL data (`[<path>]`, `--input
+<path>`, `--min-records <N>`). It is a skeleton: with fewer than 50 labeled
+records it reports insufficient data and exits 0; with enough data it prints a
+`TODO` message, writes no weights, and exits 3. It does not train models.
 
-### Training-Script Skeleton
+### Analysis Cache
 
-`tools/train_risk_nn_real.py` is a non-training skeleton for future
-effect-based neural-network training. It reads JSONL from
-`raha_data.jsonl` by default or from a supplied path (`python
-tools/train_risk_nn_real.py [<path>] [--input <path>] [--min-records
-<N>]`), validates the JSON syntax and record structure, including
-required fields, 16 feature values, score ranges, point kinds, zones,
-outcomes, and effect strings, and treats records with `effect != "none"`
-as labeled. Malformed JSONL or a missing/unreadable file is reported
-clearly with a nonzero exit code (`2`).
+The deterministic on-disk analysis cache avoids repeating precondition
+collection, risk heuristic scoring, neural-network risk work, guard planning,
+and memory analysis when the same source and configuration run again. It stores
+only analysis data — never program output, variable values, recovery results, or
+runtime errors.
 
-If there are fewer than 50 labeled records (the default minimum), the
-script reports insufficient data and exits with code `0` without changing
-any weights. If there are at least 50 labeled records, it prints a `TODO`
-message stating that real training is not implemented, writes no weights,
-and exits with code `3`. Stage 11 contains no training logic;
-`kRiskNnVersion` remains `2`. The reserved system-effect prefixes above
-are documented for future data but are not produced or trained on in this
-stage.
+The cache lives in `.raha_cache` next to the source file; each entry is
+`<key-hex>.cache`. It can be deleted manually at any time. `raha <file.rh>
+--clear-cache` removes the whole `.raha_cache` directory for that source
+location without parsing or executing the program.
 
-## Stage 12 Features
+The key is a SHA-256 hash of: source text, interpreter version (`raha-1.0.0`),
+heuristic version (`1`), neural-network version (`2`), risk thresholds (`7` for
+boundary, `9` for high), cache format version (`6`), analysis configuration
+(guards, strict, accessible memory, CLI `--start`, `sysAccess`), and the
+embedded `std.rh` hash. The file path is not part of the key. Changing any of
+these causes a full analysis.
 
-### Interpreter Speed Optimizations with Preserved Behavior
+The cache file contains an eight-byte magic header, format version, 32-byte key,
+payload length, payload SHA-256, and length-prefixed payload. The payload stores
+the source hash, function preconditions with metadata and source positions,
+risk reports and structured risk records (features, heuristic, neural, final
+scores, package attribution), guard decision records, and memory analysis
+records. Malformed, stale, or inconsistent entries, mismatched source hashes,
+invalid risk records, or preconditions that cannot be rebound are silently
+rejected and rebuilt.
 
-Stage 12 adds interpreter performance optimizations selected from measured
-execution time: buffered `print` output and analyzer-assigned variable
-slots. Language semantics, healthy and error output, guard and recovery
-behavior, leak cleanup, `--collect-data` records, `--risk`/`--analyze`
-reports, and the cache format and parity are unchanged. These
-optimizations reduce execution risk and interpreter overhead only; they
-do not claim absolute safety.
-
-`print` output is accumulated in an in-memory buffer and flushed when the
-buffer reaches approximately 64 KiB, at the normal end of a run, before
-fatal errors and runtime recovery throws, before `--collect-data` writes
-records (including cleanup leak records), and before any future input
-operation if one is added. Each evaluated argument and its preceding
-separator is appended as soon as the argument finishes evaluating, so if
-a later argument fails (for example, `print(10, 20, 1 / 0)`), the output
-emitted for earlier arguments is preserved exactly as before and the
-buffer is flushed before the error is reported. Integer, unsigned, float,
-pointer, and Handle formatting uses `std::to_chars` where available with
-the same fallback and output text as stage 11.
-
-The analyzer now assigns a slot index within each lexical scope and
-records the scope nesting depth on variable references, assignments,
-declarations, loop variables, parameters, typed declarations, and
-`autofree` declarations. The runtime `Environment` keeps the original
-name-to-symbol map and cells for diagnostics, lookups, redefinition
-checks, and fallback, and also stores a slot-indexed cell-ID vector for
-fast variable reads and writes. A slot fast path is used only when the
-recorded slot and depth resolve to a live cell; otherwise execution falls
-back safely to the original name lookup. Consequently runs that skip the
-analyzer on a cache hit (where no slot metadata is present), uninitialized
-or skipped declarations (including `goto` across scopes), shadowed
-variables, shared declarations, nested scopes, closures using the global
-environment, typed and `fixed` assignments, address-of operations, and
-error reporting by variable name all keep their previous behavior. Guard
-checks, strict failures, and the `goto` guard/data-point path are not
-optimized away.
-
-Benchmarks compare stage 12 against stage 11 for 1M-print, 1M-arithmetic,
-`goto`, and `while` workloads. Print buffering removes the per-value
-stream formatting cost and showed the largest improvement; slot-based
-variable access reduces lookup overhead for arithmetic and loop
-execution. The `goto` benchmark shows `goto` execution is comparable to or
-faster than the equivalent `while` loop and is not a bottleneck relative
-to variable and block operations, so stage 12 does not add a separate
-`goto` map optimization and preserves guarded `goto` behavior and data
-points.
-
-The benchmark harness `tools/bench_interpreter.py` generates the four
-workloads, verifies their outputs against both executables, runs
-`--no-cache`, alternates runs, and reports median/min CPU times (using
-process CPU time on Windows and a resource usage fallback elsewhere):
-
-```
-python tools/bench_interpreter.py --exe build/raha [--baseline-exe <stage11-raha>] --iterations 1000000 --repeats 3
-```
-
-The benchmark is a measurement tool, not a guarantee of absolute speedup;
-absolute timings depend on the compiler, machine, and operating system.
-The `raha_bench_script` CTest smoke test checks the harness's
-verification and comparison output when Python 3 is available.
-
-## Stage 13 Features
-
-### OS Abstraction Layer, Strings, and Standard Library
-
-Stage 13 adds a neutral operating-system interface behind
-`src/platform.hpp`. All OS-specific code lives in
-`src/platform_win32.cpp` or `src/platform_posix.cpp`; core interpreter
-sources contain no Windows or POSIX headers, macros, or calls. CMake
-selects the implementation with `-DRAHA_PLATFORM=auto|win32|posix`
-(`auto` detects the host; only the matching platform source is compiled).
-Adding another platform requires a new `src/platform_*.cpp`
-implementation and build selection, without interpreter changes.
-Unavailable or invalid OS operations return documented sentinel values
-and clear errors instead of crashing.
-
-`string` is a first-class immutable byte string. It supports byte length
-via `len(s)`, arbitrary bytes from files (including NUL), `+` and `+=`,
-bytewise comparisons (`==`, `!=`, `<`, `<=`, `>`, `>=`), indexing `s[i]`
-returning a one-byte string, raw `print(s)`, typed `string` and `fixed
-string` declarations, arrays, parameters, and returns. Literal escapes
-are `\n`, `\r`, `\t`, `\0`, `\\`, `\"`, `\'`, and `\xHH`; unknown,
-incomplete, unclosed, or multi-line literals are syntax errors. Slicing,
-regex, Unicode operations, and number/string conversion are not added in
-this stage. `len` is a public core builtin for arrays and strings; a
-user-defined `len` still takes precedence for compatibility, while
-trusted standard-library code always resolves builtin `len` and `sys_*`.
-
-The core builtins are `sys_open(path, mode)` (`r`, `w`, `a`; handle or
-`-1`), `sys_read(handle, size)` (string, empty at EOF), `sys_write(handle,
-data)` (bytes written or `-1`), `sys_close(handle)` (`0` or `-1`),
-`sys_file_exists(path)`, `sys_file_size(path)` (`-1` on failure),
-`sys_mkdir(path)` (creates missing directories; `0` or `-1`),
-`sys_remove(path)` (recursively removes a file or directory, returning
-the removed entry count or `-1`), `sys_sha256(data)` (lowercase hex
-SHA-256 of a byte string), `sys_exec(command)`, `sys_spawn(command)`,
-`sys_wait(handle)`, `sys_time()` (Unix epoch milliseconds),
-`sys_sleep(milliseconds)` (`0` or `-1`), `sys_get_env(name)` (empty
-string if missing), `sys_set_env(name, value)`, and `sys_exit(code)`
-(flushes output, runs leak cleanup, and exits with the requested code).
-Paths, commands, and environment arguments must be valid UTF-8 without
-NUL; file contents are arbitrary bytes. Commands run through the system
-shell (`cmd.exe /C` on Windows, `/bin/sh -c` on POSIX).
-
-Direct access to `sys_*` requires `--sys-access` or a top-level
-`sysAccess = true` declaration (default `false`; the CLI flag overrides an
-in-code `false`). The analyzer and interpreter both enforce this,
-including cache-hit paths. User definitions of `sys_*` names take
-precedence in user code and do not require access. Normal programs use
-the auto-imported, Raha-written `stdlib/std.rh`, embedded at build time
-and injected as trusted code; user definitions of public names such as
-`read_file` win, and user shadowing of `len` or `sys_*` cannot hijack
-trusted standard-library calls. The public wrappers are `read_file`,
-`write_file`, `file_exists`, `file_size`, `make_dir`, `remove_path`,
-`sha256_hex`, `run_command`, `execute_command`, `start_process`,
-`spawn_process`, `wait_process`, `current_time`, `sleep`, `get_env`, and
-`set_env`. Trusted standard-library declarations are excluded from risk
-reports and `--analyze` output, while user call sites are analyzed and
-reported normally.
-
-Invalid paths, modes, handles, read sizes, sleep durations, environment
-names, invalid UTF-8/NUL OS text, and dangerous commands passed to
-`sys_exec`, `sys_spawn`, or the process wrappers fail with the existing
-`[guard]` diagnostic path when guards are enabled. Dangerous commands are
-detected before process creation by a case-insensitive heuristic (for
-example recursive/forced deletion, disk formatting, shutdown/reboot,
-privilege and service commands, piped shells, and download-and-execute
-tools); the heuristic can have false positives and is risk reduction, not
-proof of safety. With `--no-guards` these cases do not report or execute
-the dangerous command; they return the documented failure sentinel
-(`-1`, `false`, empty string, or no-op) without making an invalid OS
-call.
-
-`--collect-data` now records successful operating-system effects using
-the same JSONL schema: `file_open:<path>` for successful file
-opens/reads, `file_write:<path>` for successful writes, and
-`process_exec:<cmd>` for successful process launches. A single point can
-produce multiple effect records (for example `write_file` records both
-`file_open` and `file_write`). Failed, guarded, unsupported, or
-optional calls emit no effect; a point with no effect records `none`.
-New-kind records render `"nn":null` and their feature vector keeps the
-old neural-network type bits zero.
-
-`--risk` adds heuristic-only kinds `file_open` (base `4`), `file_write`
-(base `6`), `process_exec` (base `7`), `time` (base `2`), and `env`
-(base `3`), mapped from the sys builtins and standard-library wrappers;
-user-shadowed names remain generic `call` points. Inputs add `+2`, loop
-nesting and `if` context add the existing context adjustment, known-safe
-literal paths/names/times and safe commands subtract `1`, dangerous
-constant commands add `3` (and file/environment known-unsafe add `2`).
-New kinds never use the neural network: `nnScore` is `-1` (N/A),
-`final` equals `heuristic`, `--risk-debug=nn|both` renders `nn=n/a`, and
-old point kinds retain their exact Stage 10 scores, neural-network
-evaluation, and `--risk-debug` output. The data collector also emits
-`null` for `nn` on new kinds.
-
-The cache format version is now `5` with interpreter identifier
-`raha-0.11.0`; old entries are invalidated. Cache keys and configuration
-include `sysAccess` and the embedded `std.rh` hash (source `sysAccess`
-and the effective CLI/source access produce the same key when
-equivalent). New risk points round-trip through the cache, are validated
-on read (including that new-kind `nnScore` is `-1` and `final ==
-heuristic`), and tampered entries are rejected and reanalyzed. Normal
-execution, guards, recovery, memory management, leak cleanup, and output
-for Stages 1 through 12 remain compatible.
-
-## Stage 14 Features
-
-### Desktop GUI Layer (Win32 Backend)
-
-Stage 14 adds a polling-based, immediate-mode GUI layer on top of the
-neutral platform interface in `src/platform.hpp`. All Win32/GDI code stays
-in `src/platform_win32.cpp` and all X11 code stays in
-`src/platform_posix.cpp`; core interpreter sources remain OS-neutral. On
-POSIX, CMake detects X11 (`find_package(X11 QUIET)`): when available, the
-Xlib backend is compiled and linked; when X11 development libraries are
-not found (or no display is available), the same functions return
-`Unsupported`/`IoError` without breaking the build.
-
-The core builtins are `sys_create_window(title, width, height)` (window
-handle or `-1`; dimensions `1..10000`), `sys_show_window(window)`,
-`sys_destroy_window(window)`, `sys_poll_event(window, timeout_ms)`
-(event code; `0` on timeout), `sys_window_should_close(window)` (bool),
-event queries `sys_event_key`, `sys_event_x`, `sys_event_y`,
-`sys_event_button`, `sys_event_width`, and `sys_event_height`, and frame
-drawing `sys_begin_frame`, `sys_clear`, `sys_fill_rect`, `sys_draw_text`,
-and `sys_end_frame`. Colors are packed `0xRRGGBB` integer values written
-in decimal (for example `16746496` is orange `0xFF8800`, since Raha has
-no hex literals). Window handles are separate from file/process handles,
-and direct access to `sys_*` still requires `--sys-access` or
-`sysAccess = true`.
-
-The public trusted wrappers in `stdlib/std.rh` are `create_window`,
-`show_window`, `destroy_window`, `window_should_close`, `poll_event`,
-`event_key`, `event_x`, `event_y`, `event_button`, `event_width`,
-`event_height`, `begin_frame`, `clear`, `fill_rect`, `draw_text`,
-`end_frame`, and event-code helpers `event_none`, `event_quit`,
-`event_key_down`, `event_key_up`, `event_mouse_move`, `event_mouse_down`,
-`event_mouse_up`, and `event_resize`.
-
-Events are polled without callbacks: `0` none/timeout, `1` quit, `2`
-key_down, `3` key_up, `4` mouse_move, `5` mouse_down, `6` mouse_up, `7`
-resize. Mouse buttons are `1` (left), `2` (right), and `3` (middle).
-Rendering uses an off-screen 32-bit backbuffer that is resized with the
-window and presented to the window on `sys_end_frame`; `WM_PAINT`
-repaints from the backbuffer. Invalid handles, dimensions, titles,
-colors, text, sizes, timeouts, and coordinates follow the existing
-guard/`--no-guards` sentinel behavior; remaining windows are destroyed at
-interpreter exit.
-
-## Stage 15 Features
-
-### Imports, Built-in Modules, and Native FFI
-
-- **File imports**: `import "path.rh"` parses the target file and expands
-  its top-level statements at the import site before analysis. Paths are
-  resolved relative to the importing file (or the current directory when
-  there is no source path). Duplicate imports are loaded once, and
-  circular imports are rejected with a syntax error. Imported functions
-  are ordinary user code, not trusted stdlib: guards, risk analysis, and
-  `sysAccess` rules still apply, and imported files cannot declare
-  `sysAccess` or `accessibleMemory`.
-- **Built-in modules**: `import std`, `import gui`, `import net`,
-  `import term`, `import sqlite`, `import mysql`, `import postgres`, and
-  `import mongo` are accepted as top-level declarations (stdlib is always
-  auto-injected; `net`, `term`, and the database modules inject their
-  embedded trusted wrappers only when imported). Unknown module names are
-  rejected by the analyzer.
-- **Dynamic libraries / FFI**: core builtins `sys_lib_open(path)`,
-  `sys_lib_symbol(library, name)`, `sys_lib_call_int(symbol, arg1, ...
-  arg6)`, and `sys_lib_close(library)` load a shared library
-  (`.dll`/`.so`/`.dylib`), resolve a symbol, call it through the C ABI
-  with up to six signed 32-bit integer arguments and a 32-bit integer
-  return value, and unload it. These builtins require `--sys-access` or
-  `sysAccess = true`. Invalid handles and malformed paths/names follow the
-  existing guard/`--no-guards` sentinel (`-1`) behavior. All OS-specific
-  loading code lives in the platform layer (`LoadLibraryW`/
-  `GetProcAddress` on Win32, `dlopen`/`dlsym` on POSIX).
-
-## Stage 16 Features
-
-### Network Module (`import net`)
-
-Stage 16 adds raw TCP and UDP sockets behind the neutral platform
-interface in `src/platform.hpp`. All OS-specific networking code lives in
-`src/platform_win32.cpp` (Winsock2, linked with `ws2_32`) and
-`src/platform_posix.cpp` (BSD sockets, `getaddrinfo`, `poll`,
-`dlopen`-style libc calls only in the platform layer). Core sources
-remain OS-neutral. Socket handles are opaque non-negative integers
-separate from file/process/window/library handles, and open sockets are
-closed when the interpreter exits.
-
-The `net` module uses real module gating: `stdlib/net.rh` is embedded into
-the binary and its trusted wrappers (`tcp_connect`, `tcp_listen`,
-`tcp_accept`, `tcp_send`, `tcp_recv`, `tcp_shutdown`, `udp_bind`,
-`udp_send`, `udp_recv`, `net_wait`, `net_close`, `net_local_port`,
-`net_last_peer_ip`, `net_last_peer_port`, `net_resolve`, plus
-`net_wait_read`/`net_wait_write`/`net_wait_both`) are injected only when
-the program contains `import net`. Direct access to the `sys_net_*`
-builtins requires `sysAccess = true` or `--sys-access`.
-
-Timeouts use `-1` for infinite wait, `0` for immediate polling, and a
-positive value in milliseconds. `net_wait(handle, timeout, mode)`
-returns a bitmask (`1` readable/EOF, `2` writable, `4` error) or `0` on
-timeout. `tcp_recv`/`udp_recv` return a string that may contain arbitrary
-bytes and is empty on EOF, timeout, or error; use `net_wait` to
-distinguish readiness/EOF from timeout. Invalid handles and arguments
-follow the existing guard/`--no-guards` sentinel (`-1` or empty string)
-behavior, while network failures such as refused connections, DNS failure,
-or timeouts return sentinels rather than guard failures. Loopback tests
-cover TCP and UDP round-trips, binary data, timeouts, shutdown/EOF,
-invalid handles, and cleanup in `tests/test_stage16.cpp`.
-
-## Stage 17 Features
+Cache hits parse the source to build the current AST, rebind preconditions to
+it, skip precondition collection and guard planning, and validate risk and
+memory records against fresh scans. Neural evaluation is rerun only for cached
+points whose final score is at least `7`; lower-score points reuse cached
+results. Neural fallback results are never written to the cache. Cache entries
+are written atomically through a temporary file; write failures are ignored.
+`--no-cache` performs full analysis and neither reads nor writes entries;
+`--analyze` and `--risk` are always fresh and uncached. Cache checks detect
+accidental corruption and simple edits; the cache is not encrypted or
+authenticated against deliberate recomputation.
 
 ### Optional Per-Package Risk Data and Models
 
-Every Raha library can optionally carry its own risk data and model. The
-absence of `raha.risk`, the absence of data, or the absence of a model
-produces no error, warning, or restriction, and the program behaves
-exactly as before (scored by the global heuristic and neural network).
-This capability works without a package manager and its file template is
-usable by the package manager. No user data is collected or sent, and
-there is no central trainer; each library only supplies its own risk
-data and model.
+Every Raha library can optionally carry its own risk data and model. The absence
+of `raha.risk`, data, or a model produces no error, warning, or restriction, and
+the program behaves as usual. No user data is collected or sent, and there is no
+central trainer.
 
 A package is any directory containing `raha.risk`; the nearest ancestor
-directory of an imported `.rh` file is used to attribute its functions.
-All risk files are optional:
+directory of an imported `.rh` file is used to attribute its functions. Files:
 
-- `raha.risk`: INI-like manifest with `[package]` (`name`, `version`)
-  and optional `[risk]` (`data = <relative path>`, `model = <relative
-  path>`, either may be `none`). Unknown sections/keys (including any
-  attempt to declare trust) are rejected.
-- `risk_data.jsonl`: one explicit labeled sample per line, schema `1`,
-  with `package`, `version`, `function`, `kind` (`call`), `features`
-  (16 integers), and `label` (`1..10`). Explicit labels are required:
-  the absence of a guard or effect is never treated as a safe label.
-  `--collect-data` emits package provenance (`package`,
-  `package_version`, `package_function`, and package score/trust when
-  present) to help curate data.
-- `risk_model.txt`: versioned `16 -> 16 -> 1` MLP trained
-  deterministically in C++ (`raha risk train <package-dir>`), with
-  package identity, source/data SHA-256 hashes, and trainer version.
-  Each covered function gets a learned bias entry, and uncovered
-  functions never receive a package score. Package models ship
+- `raha.risk`: INI-like manifest with `[package]` (`name`, `version`) and
+  optional `[risk]` (`data = <relative path>`, `model = <relative path>`,
+  either may be `none`). Unknown sections/keys (including any attempt to
+  declare trust) are rejected.
+- `risk_data.jsonl`: one explicit labeled sample per line, schema `1`, with
+  `package`, `version`, `function`, `kind` (`call`), `features` (16 integers),
+  and `label` (`1..10`). Explicit labels are required; the absence of a guard
+  or effect is never treated as a safe label. `--collect-data` emits package
+  provenance (`package`, `package_version`, `package_function`, and package
+  score/trust when present) to help curate data.
+- `risk_model.txt`: versioned `16 -> 16 -> 1` MLP trained deterministically in
+  C++ (`raha risk train <package-dir>`), with package identity, source/data
+  SHA-256 hashes, and trainer version. Each covered function gets a learned
+  bias entry; uncovered functions never receive a package score. Models ship
   prebuilt; Raha never trains at program runtime.
 
-Scoring for a `Call` point that resolves to a package function (the call
-point is attributed by the resolved callee declaration, not by name
-guessing):
+Scoring for a `Call` point resolving to a package function (attributed by the
+resolved callee declaration, not by name guessing):
 
 - No valid package model: existing heuristic/global behavior, with a
   diagnostic in `--risk-debug` if the point belongs to a package.
-- Untrusted package model: `final = max(heuristic, globalNN, packageNN)`
-  — it can only raise risk.
-- Explicitly trusted package model: `final = clamp(packageNN, 1, 10)` —
-  it may lower risk.
+- Untrusted package model: `final = max(heuristic, globalNN, packageNN)` — it
+  can only raise risk.
+- Explicitly trusted package model: `final = clamp(packageNN, 1, 10)` — it may
+  lower risk.
 
-Only `Call` points resolving into that package are affected; non-`Call`
-risk kinds (array index, division, dereference, etc.) inside package code
-remain under heuristic/global scoring. Calls to builtins, stdlib, the
-main program, or another package are not attributed to this package.
+Only `Call` points resolving into that package are affected; non-`Call` kinds
+inside package code remain under heuristic/global scoring. Calls to builtins,
+stdlib, the main program, or another package are not attributed to this package.
 
-Trust is an explicit user action stored in `raha.trust` beside the main
-program file (`raha risk trust <package-dir> --project <dir>`),
-recording package name/version and source-tree, data, and model hashes.
+Trust is an explicit user action stored in `raha.trust` beside the main program
+file, recording package name/version and source-tree, data, and model hashes.
 Editing package source, data, or model automatically invalidates trust; a
-package manifest can never self-declare trust. Invalid declared data or a
-stale/invalid model only warns and ignores that model without breaking the
-package or unrelated programs. A data-only package is valid and inert at
-runtime until someone trains a model with `raha risk train`.
+manifest can never self-declare trust. Invalid data or a stale/invalid model
+only warns and ignores that model. A data-only package is inert at runtime until
+someone trains a model.
 
-The deterministic C++ CLI commands are:
-
-```
+```sh
 raha risk train <package-dir>            # train and write the declared model file
 raha risk validate <package-dir>         # validate manifest/data/model and show fit/trust
 raha risk info <package-dir>             # show hashes, coverage, and trust state
@@ -1923,90 +959,143 @@ raha risk trust <package-dir> --project <dir>
 raha risk untrust <package-dir> --project <dir>
 ```
 
-Cache format version is now `6`. Cache keys include the risk-package
-algorithm version and a fingerprint of package source/data/model hashes
-and trust state, and cached risk records carry package
-attribution/score/trust fields that are validated on read, so package
-updates and trust changes invalidate stale cache entries. A complete
-sample package is in `examples/packages/math` with a usage example in
-`examples/risk_package_use.rh` (`raha examples/risk_package_use.rh
---risk --risk-debug=both`).
+A complete sample package is in `examples/packages/math` with usage in
+`examples/risk_package_use.rh` (`raha examples/risk_package_use.rh --risk
+--risk-debug=both`).
 
-## Stage 18 Features
+## Command-Line Reference
 
-### Terminal / TUI Primitives (`import term`)
-
-TUI support is provided as OS-level terminal primitives plus a
-standard-library module, not as a framework under `frameworks/`. The
-neutral platform interface in `src/platform.hpp` exposes
-`sys_term_isatty`, `sys_term_width`, `sys_term_height`,
-`sys_term_raw_enable`, `sys_term_raw_disable`, `sys_term_restore`,
-`sys_term_read(timeoutMs)`, and `sys_term_write(text)`. Windows uses
-Console modes with virtual-terminal processing
-(`src/platform_win32.cpp`); POSIX uses `termios`,
-`ioctl(TIOCGWINSZ)`, and `poll` (`src/platform_posix.cpp`). Direct access
-to these builtins requires `sysAccess = true` or `--sys-access`.
-
-`stdlib/term.rh` is embedded and injected only when a program contains
-`import term`. Its trusted wrappers expose:
-
-- Terminal lifecycle and inspection: `term_enter`, `term_leave`,
-  `term_restore`, `term_isatty`, `term_width`, `term_height`,
-  `term_size`, `term_poll_size`, `term_raw_enter`, `term_raw_leave`,
-  `term_read`, `term_write`.
-- Pure ANSI builders: styles (`term_reset`, `term_bold`, `term_dim`,
-  `term_italic`, `term_underline`, `term_reverse`), 16-color and 24-bit
-  colors (`term_fg`, `term_bg`, `term_fg_rgb`, `term_bg_rgb`),
-  screen/line clearing, cursor movement, alternate screen, mouse
-  enable/disable, `term_repeat`, `term_progress`, and
-  `term_clear_line_text`.
-- Pure input parsing: `term_extract_keys`, `term_flush_keys`, and
-  `term_poll` decode raw bytes into normalized `key` and `mouse` event
-  maps. Keys include arrows, Home/End, Insert/Delete, PageUp/PageDown,
-  F1-F12, Enter/Tab/Backspace/Esc, Ctrl combinations, Alt combinations,
-  and UTF-8 characters; modified CSI arrows and SGR mouse
-  press/release/drag/wheel events are recognized. Incomplete trailing
-  escape sequences or UTF-8 characters stay in `rest` until more input
-  arrives or `term_flush_keys` is called. `term_is_key` and
-  `term_is_mouse` inspect events.
-
-Raw mode is coordinated with interpreter output buffering:
-`sys_term_write` flushes buffered `print` output before writing, and the
-interpreter calls `sys_term_restore` on normal completion, `sys_exit`,
-runtime errors, and destruction. The platform layer also registers an
-idempotent `atexit` restore that resets styles, disables
-mouse/bracketed-paste modes, shows the cursor, leaves the alternate
-screen, and restores the saved terminal modes. Pure rendering and parser
-tests plus CLI import/analyze coverage live in `tests/test_terminal.cpp`.
-
-## Stage 19 Features
-
-### Database Modules (`sqlite`, `mysql`, `postgres`, `mongo`)
-
-Stage 19 adds trusted standard-library modules for SQLite, MySQL,
-PostgreSQL, and MongoDB. Each module is embedded into the binary and
-injected only when imported (`import sqlite`, `import mysql`,
-`import postgres`, or `import mongo`). The native adapters call the C
-APIs directly: the bundled SQLite amalgamation in `third_party/sqlite/`,
-the MySQL C API / MariaDB Connector/C (not the C++ Connector), `libpq`,
-and `libmongoc` + `libbson`. SQLite is always available; the external
-client libraries are optional and loaded dynamically at runtime, so
-programs that import those modules still start and report structured
-errors when a driver library or server is unavailable.
-
-The MySQL client library is discovered automatically: first the
-`RAHA_MYSQL_LIBRARY` environment variable (an explicit override, which
-must name a valid library on the host), then the normal platform loader
-search paths, then well-known install locations (WAMP, XAMPP, Laragon,
-MySQL tool directories, and `Program Files` on Windows; standard library
-directories on POSIX). An explicit invalid override reports the exact
-path and OS error; a missing library is reported as a structured
-connection error, not a crash.
-
-Because the language has no map literal syntax, configuration maps are
-built with `map_new` and `map_set`:
-
+```text
+raha <file.rh> [--start <function>] [--no-guards] [--strict] [--no-cache]
+     [--accessibleMemory] [--sys-access] [--no-gc | --gc-warn-only]
+     [--collect-data [--data-out=<path>]]
+raha <file.rh> --clear-cache
+raha <file.rh> --analyze [--accessibleMemory]
+raha <file.rh> --risk [--accessibleMemory] [--risk-debug=nn|heuristic|both]
 ```
+
+- `--start <function>` selects the entry point from the command line.
+- `--no-guards` disables the four guard categories; invalid-free guards remain.
+- `--strict` disables recovery and fails fast with phase `strict`.
+- `--analyze` prints the static analysis report without executing or using the
+  cache. It may be combined only with `--accessibleMemory`.
+- `--risk` prints the risk report without executing or using the cache. It may
+  be combined with `--accessibleMemory` and `--risk-debug`.
+- `--risk-debug` selects the risk report view and is valid only with `--risk`.
+- `--no-cache` disables cache reading and writing.
+- `--clear-cache` removes `.raha_cache` next to the source and exits without
+  parsing or executing the file. It cannot be combined with other options.
+- `--accessibleMemory` enables the manual memory API for normal execution,
+  `--analyze`, and `--risk`; it overrides an in-code declaration.
+- `--sys-access` enables direct access to `sys_*` builtins.
+- `--no-gc` disables leak cleanup and warnings; `--gc-warn-only` warns without
+  releasing reservations. They are mutually exclusive.
+- `--collect-data` records executed risk points; `--data-out=<path>` selects
+  the output file and requires `--collect-data`.
+
+Options must follow the source path, and each option may not be repeated. Normal
+execution options `--start`, `--no-guards`, `--strict`, `--no-cache`,
+`--accessibleMemory`, `--sys-access`, one of `--no-gc`/`--gc-warn-only`, and
+`--collect-data` (with optional `--data-out`) may be combined in any order. Any
+other shape, invalid debug value, conflicting combination, or duplicate option
+prints the usage line and exits with code 2.
+
+Exit codes:
+
+- `0`: success, including runs that recovered, completed cleanup with or
+  without `[leak]` warnings, and successful `--analyze`, `--risk`, or
+  `--clear-cache`.
+- `1`: syntax, analysis, guard, runtime, or strict error; invalid-free guards;
+  failure to open/write a `--collect-data` output file.
+- `2`: invalid command-line usage or unreadable input file.
+
+## Built-in Modules
+
+### Networking (`import net`)
+
+The `net` module provides raw TCP and UDP sockets behind the platform layer.
+Socket handles are opaque integers separate from file/process/window/library
+handles, and open sockets close at interpreter exit. `stdlib/net.rh` is embedded
+and injected only when `import net` is present. Direct `sys_net_*` access
+requires `sysAccess = true` or `--sys-access`.
+
+Public wrappers: `tcp_connect(host, port, timeoutMs)`, `tcp_listen(host, port,
+backlog)`, `tcp_accept(listener, timeoutMs)`, `tcp_send(handle, data,
+timeoutMs)`, `tcp_recv(handle, maxBytes, timeoutMs)`, `tcp_shutdown(handle)`,
+`udp_bind(host, port)`, `udp_send(handle, host, port, data)`, `udp_recv(handle,
+maxBytes, timeoutMs)`, `net_wait(handle, timeoutMs, mode)`, `net_close(handle)`,
+`net_local_port(handle)`, `net_last_peer_ip(handle)`,
+`net_last_peer_port(handle)`, `net_resolve(host)`, `net_wait_read()`,
+`net_wait_write()`, and `net_wait_both()`.
+
+Timeouts use `-1` for infinite wait, `0` for immediate polling, and positive
+milliseconds otherwise. `net_wait` returns a bitmask (`1` readable/EOF, `2`
+writable, `4` error) or `0` on timeout. `tcp_recv`/`udp_recv` return a string
+that may contain arbitrary bytes and is empty on EOF, timeout, or error; use
+`net_wait` to distinguish readiness/EOF from timeout. Invalid handles/arguments
+follow guard/`--no-guards` sentinel behavior (`-1` or empty string); network
+failures such as refused connections, DNS failure, or timeouts return
+sentinels rather than guard failures.
+
+### Terminal (`import term`)
+
+TUI support is provided as OS-level terminal primitives plus a standard-library
+module. The platform builtins are `sys_term_isatty`, `sys_term_width`,
+`sys_term_height`, `sys_term_raw_enable`, `sys_term_raw_disable`,
+`sys_term_restore`, `sys_term_read(timeoutMs)`, and `sys_term_write(text)`.
+Windows uses console modes with virtual-terminal processing; POSIX uses
+`termios`, `ioctl(TIOCGWINSZ)`, and `poll`. Direct access requires `sysAccess =
+true` or `--sys-access`.
+
+`stdlib/term.rh` is injected only when `import term` is present. Wrappers:
+
+- Lifecycle/inspection: `term_enter`, `term_leave`, `term_restore`,
+  `term_isatty`, `term_width`, `term_height`, `term_size`, `term_poll_size`,
+  `term_raw_enter`, `term_raw_leave`, `term_read`, `term_write`.
+- Pure ANSI builders: styles `term_reset`, `term_bold`, `term_dim`,
+  `term_italic`, `term_underline`, `term_reverse`; 16-color and 24-bit colors
+  `term_fg`, `term_bg`, `term_fg_rgb`, `term_bg_rgb`; clearing and cursor
+  movement (`term_clear_screen`, `term_clear_line`, `term_clear_to_end`,
+  `term_home`, `term_move`, `term_up`, `term_down`, `term_left`, `term_right`);
+  alternate screen, cursor, and mouse enable/disable; `term_repeat`,
+  `term_progress`, and `term_clear_line_text`.
+- Input parsing: `term_extract_keys`, `term_flush_keys`, and `term_poll` decode
+  raw bytes into normalized `key` and `mouse` event maps. Keys include arrows,
+  Home/End, Insert/Delete, PageUp/PageDown, F1-F12, Enter/Tab/Backspace/Esc,
+  Ctrl/Alt combinations, and UTF-8 characters. Modified CSI arrows and SGR
+  mouse press/release/drag/wheel events are recognized. Incomplete trailing
+  escape sequences or UTF-8 characters stay in `rest` until more input arrives
+  or `term_flush_keys` is called. `term_is_key` and `term_is_mouse` inspect
+  events.
+
+Raw mode coordinates with output buffering: `sys_term_write` flushes buffered
+`print` output, and the interpreter restores the terminal on normal completion,
+`sys_exit`, runtime errors, and destruction. An idempotent `atexit` restore
+resets styles, disables mouse/bracketed-paste modes, shows the cursor, leaves
+the alternate screen, and restores saved terminal modes.
+
+### Databases (`sqlite`, `mysql`, `postgres`, `mongo`)
+
+Each module is embedded and injected only when imported. Native adapters call
+the C APIs directly: the bundled SQLite amalgamation in `third_party/sqlite/`,
+the MySQL C API / MariaDB Connector/C, `libpq`, and `libmongoc` + `libbson`.
+SQLite is always available; external client libraries are loaded dynamically at
+runtime, so programs still start and report structured errors when a driver or
+server is unavailable.
+
+Common API per module: `sqlite_connect(map config)`, `sqlite_version()`,
+`sqlite_close(conn)`, `sqlite_exec(conn, sql, params)`, `sqlite_begin(conn)`,
+`sqlite_commit(conn)`, `sqlite_rollback(conn)`, and `sqlite_null()`. The same
+names exist with prefixes `mysql_`, `postgres_` (e.g. `postgres_connect`,
+`postgres_exec`, `postgres_null`), and MongoDB provides `mongo_connect`,
+`mongo_version`, `mongo_close`, `mongo_exec`, `mongo_ping`, `mongo_find`,
+`mongo_find_one`, `mongo_insert_one`, `mongo_insert_many`, `mongo_update_one`,
+`mongo_update_many`, `mongo_delete_one`, `mongo_delete_many`, `mongo_count`,
+`mongo_create_index`, `mongo_command`, and `mongo_null`.
+
+Configuration maps are built with `map_new` and `map_set`:
+
+```raha
 import sqlite
 
 cfg = map_new()
@@ -2024,23 +1113,119 @@ if conn["ok"] == true {
 ```
 
 Execution results include `columns`, `column_types`, `rows`, `nulls`,
-`affected_rows`, and `last_insert_id`. A `NULL` value is sent as a
-parameter with `sqlite_null()` (and the equivalent driver helpers
-`mysql_null()`, `pg_null()`, and `mongo_null()`) and is reported for
-each row in `nulls`. Open connections are closed automatically at the
-end of execution, on `sys_exit`, and on runtime errors. A missing library
-or a connection failure is returned as a structured error map so the
-program can degrade gracefully.
+`affected_rows`, and `last_insert_id`. A `NULL` value is sent as a parameter
+with the driver's null helper and reported per row in `nulls`. Open connections
+close automatically at program end, on `sys_exit`, and on runtime errors. A
+missing library or connection failure returns a structured error map so programs
+can degrade gracefully.
 
-## Automatic Risk Model Training After Package Install
+MySQL client discovery order: `RAHA_MYSQL_LIBRARY` (explicit path, which must
+name a valid library on the host), normal platform loader paths, then
+well-known install locations (WAMP, XAMPP, Laragon, MySQL tool directories, and
+`Program Files` on Windows; standard library directories on POSIX). An invalid
+explicit override reports the exact path and OS error; a missing library is a
+structured connection error, not a crash.
 
-If the installed package has a risk manifest that declares both data and
-a model, the same `raha risk train <pkg>` operation runs automatically
-and deterministically after a successful install. Data-only packages are
-left unchanged, and no trust is ever granted automatically. A training
-failure is only a warning and does not break installation.
+## Frameworks
 
+Five ordinary Raha framework packages live under `frameworks/<name>/`. Each has
+a `raha.risk` manifest with `[package]` `name`/`version`, Raha sources, a README,
+tests, and an example. Optional risk metadata is intentionally omitted from all
+five, so they are inert packages and are never auto-trained or auto-trusted.
+
+- `raha.web` (`frameworks/web/`): HTTP/1.1 server and network-free handler
+  dispatch, routing with `:param` and `*wildcard` patterns, middleware,
+  JSON/text/HTML/redirect response helpers, request query/header/body/JSON
+  accessors, and traversal-safe static file serving. Import
+  `frameworks/web/web.rh` as `web`.
+- `raha.test` (`frameworks/test/`): TAP-style suites with named top-level test
+  functions, assertion helpers that record failures and continue, summary maps,
+  and `finish(summary)` for CLI exit codes. Import `frameworks/test/test.rh` as
+  `t`.
+- `raha.cli` (`frameworks/cli/`): command and subcommand groups, option parsing
+  (`--name`, `--name=value`, `-n`, `--` terminator), generated help/version
+  output, and array-based dispatch for tests. Import `frameworks/cli/cli.rh` as
+  `cli`.
+- `raha.template` (`frameworks/template/`): escaped `{{var}}` and raw
+  `{{{var}}}` interpolation with dot paths, `{% if %}`/`{% else %}`/`{% endif
+  %}` conditionals with `not`/`==`/`!=`, and nested `{% for item in items %}`
+  array loops. Import `frameworks/template/template.rh` as `tpl`.
+- `raha.gui` (`frameworks/gui/`): stateful application map over the standard
+  GUI primitives, event and draw callbacks, headless dispatch testing, color
+  helpers (`gui_rgb`, `gui_hex_color`), and a main loop. Import
+  `frameworks/gui/gui.rh` as `gui`.
+
+Main programs calling network, file, process, GUI, or `sys_exit` functionality
+declare `sysAccess = true`; imported framework files never declare `sysAccess`
+or `accessibleMemory`.
+
+Run each framework's tests directly or through CTest:
+
+```sh
+build/raha frameworks/web/tests/run_tests.rh --no-cache
+ctest --test-dir build --output-on-failure
 ```
+
+CTest registers `raha_framework_web`, `raha_framework_test`,
+`raha_framework_cli`, `raha_framework_template`, and `raha_framework_gui`, plus
+C++ tests for a real localhost HTTP server (`framework_web_real_http_server`)
+and `--` argument forwarding (`framework_cli_separator_arguments`).
+
+## Package Manager
+
+The package manager client is built into the interpreter (`src/package_manager`)
+and requires no external tool. Packages install under `raha_packages/<name>/`
+and are recorded in `raha.lock` (version, SHA-256, and source registry). The
+default public mirror is `rhpm.coodeplus.ir`; it will move to
+`pm.rahalang.com` in the future.
+
+```sh
+raha install <name>[@<version>] [--registry <url>] [--project <dir>]
+raha remove <name> [--project <dir>]
+raha list [--project <dir>]
+raha search [query] [--project <dir>]
+raha info <name> [--project <dir>]
+raha update [name] [--project <dir>]
+raha pack <dir> --out <file.rpkg>
+raha registry build <packages-root> --out <dir> [--name <name>]
+raha mirror add <url> [--name <name>] [--project <dir>]
+raha mirror remove <name|url> [--project <dir>]
+raha mirror list [--project <dir>]
+raha mirror sync <url|name> [--out <dir>] [--project <dir>]
+```
+
+Package archives are deterministic and reproducible (`RAHA-PKG 1`); the SHA-256
+of every file and of the whole archive is verified. Dangerous paths such as
+`..`, absolute paths, backslashes, and drive letters are rejected in archives
+and registries; extraction happens in a temporary directory followed by an
+atomic move.
+
+### Mirrors and Fallback
+
+Mirror order is read from `<project>/raha.mirrors` (`raha-mirrors 1`, lines of
+`<name> <url>`). When no mirrors file exists, the client uses `RAHA_MIRRORS`
+(comma/semicolon/space separated URLs), then `RAHA_REGISTRY_URL`, then the
+default `http://127.0.0.1:8787`. For `install`/`update`, the client tries
+mirrors in order and falls back to the next mirror on connection errors, HTTP
+errors, missing packages, size/hash mismatches, or invalid archives. Only
+`http://` URLs are supported for now; TLS is expected to be terminated by a
+reverse proxy such as Nginx or Caddy.
+
+`raha mirror sync <source> --out <dir>` downloads `/api/v1/index.json`, all
+listed archives, verifies sizes and SHA-256, writes the same static registry
+layout (`api/v1/index.json`, `api/v1/packages/<name>.json`,
+`packages/<name>/<version>/<name>-<version>.rpkg`), and can itself be served as
+an independent mirror.
+
+### Risk Training After Package Install
+
+If the installed package has a risk manifest declaring both data and a model,
+`raha risk train <pkg>` runs automatically and deterministically after a
+successful install. Data-only packages are left unchanged, and no trust is ever
+granted automatically. A training failure is only a warning and does not break
+installation.
+
+```sh
 raha install math --registry http://rhpm.coodeplus.ir --project ./my_app
 # [risk] Trained risk model for math 0.1.0 from 8 samples -> risk_model.txt
 
@@ -2049,88 +1234,143 @@ raha risk trust raha_packages/math --project ./my_app
 raha risk untrust raha_packages/math --project ./my_app
 ```
 
-An untrusted model can only raise the risk score of calls within its own
-package (`max(heuristic, globalNN, packageNN)`). Risk reduction applies
-only to a user-trusted model and only to `Call` sites entering that
-package. Changing the source, data, or model invalidates trust.
+An untrusted model can only raise risk for calls within its own package;
+lowering risk requires explicit user trust and only applies to `Call` sites
+entering that package. Changing source, data, or model invalidates trust.
 
-## Package Manager, Registry Server, Mirrors and Website
+## Registry Server and Own Mirrors
 
-The package manager is built directly into the `raha` CLI
-(`src/package_manager.hpp/.cpp`). HTTP registries are plain static
-directories, so anyone can host, copy, or mirror them. No package manager
-work requires a separate executable.
+The registry server lives in `packagemanager-server/server.rh`, written in Raha
+on top of `raha.web`. It serves the registry API, static registry files, the web
+UI, and (when `RAHA_PM_WEBROOT` is set) the project website from `/`. It can be
+run standalone or under a process manager such as systemd or PM2. Unsafe paths
+such as `..`, backslashes, `%`, and `:` are rejected, and non-GET methods on
+static routes receive a 405 response.
 
-```
-raha install <name>[@<version>] [--registry <url>] [--project <dir>]
-raha remove <name> [--project <dir>]
-raha list [--project <dir>]
-raha search [query] [--project <dir>]
-raha info <name> [--project <dir>]
-raha update [name] [--project <dir>]
-raha pack <package-dir> --out <file.rpkg>
-raha registry build <packages-root> --out <dir> [--name <name>]
-raha mirror add <url> [--name <name>] [--project <dir>]
-raha mirror remove <name|url> [--project <dir>]
-raha mirror list [--project <dir>]
-raha mirror sync <url|name> [--out <dir>] [--project <dir>]
-```
+Build a static registry and run the server:
 
-### Mirrors and fallback
+```sh
+build/raha registry build examples/packages \
+  --out packagemanager-server/registry \
+  --name "Raha Official Registry"
 
-Mirror order is read from `<project>/raha.mirrors` (`raha-mirrors 1`,
-lines of `<name> <url>`). When no mirrors file exists, the client uses
-`RAHA_MIRRORS` (comma/semicolon/space separated URLs), then
-`RAHA_REGISTRY_URL`, then the default `http://127.0.0.1:8787`. For
-`install`/`update`, the client tries mirrors in order and falls back to
-the next mirror on connection errors, HTTP errors, missing packages,
-size/hash mismatches, or invalid archives. Only `http://` URLs are
-supported for now; TLS will be terminated by a reverse proxy such as
-Nginx.
-
-`raha mirror sync <source> --out <dir>` downloads `/api/v1/index.json`,
-all listed archives, verifies sizes and SHA-256, writes the same static
-registry layout (`api/v1/index.json`, `api/v1/packages/<name>.json`,
-`packages/<name>/<version>/<name>-<version>.rpkg`), and can itself be
-served as an independent mirror.
-
-### Registry server (Raha)
-
-The registry server is `packagemanager-server/server.rh`, written in Raha
-on top of the `raha.web` framework. It serves the registry routes and the
-static web UI; when `RAHA_PM_WEBROOT` is set, the project website is also
-served from the root of the same server. Unsafe paths such as `..`,
-backslashes, `%`, and `:` are rejected, and non-GET methods receive a 405
-response.
-
-```
+RAHA_PM_PORT=8787 \
+RAHA_PM_REGISTRY=packagemanager-server/registry \
+RAHA_PM_WEBROOT=build/website \
 build/raha packagemanager-server/server.rh
 ```
 
-Recognized variables are listed in the "Running Your Own Mirror or
-Server" section above. When local MySQL is reachable, the server can
-publish and delete packages and manage accounts; when MySQL is
-unavailable, the same endpoints degrade cleanly to the read-only status
+On Windows, set the same variables before running:
+
+```powershell
+$env:RAHA_PM_PORT="8787"
+$env:RAHA_PM_REGISTRY="packagemanager-server\registry"
+$env:RAHA_PM_WEBROOT="build\website"
+.\build\raha.exe packagemanager-server\server.rh
+```
+
+To make a complete static copy of an existing registry:
+
+```sh
+build/raha mirror sync http://rhpm.coodeplus.ir --out my-mirror
+RAHA_PM_PORT=8788 RAHA_PM_REGISTRY=my-mirror \
+build/raha packagemanager-server/server.rh
+```
+
+The `my-mirror` directory uses the same static registry layout
+(`api/v1/index.json`, `api/v1/packages/*.json`, and `packages/...`) and can be
+served by any web server or CDN.
+
+### Server Environment Variables
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `RAHA_PM_HOST` | `127.0.0.1` | Bind address |
+| `RAHA_PM_PORT` | `8787` | TCP listen port |
+| `RAHA_PM_REGISTRY` | `registry` (or `packagemanager-server/registry`) | Static registry directory |
+| `RAHA_PM_WEBROOT` | unset | Optional static website directory served at `/` |
+| `RAHA_PM_UI_DIR` | `packagemanager-server/web` | Registry web UI directory |
+| `RAHA_PM_MAX_REQUESTS` | `0` (forever) | Optional request limit then exit |
+| `RAHA_PM_MAX_UPLOAD_BYTES` | `8388608` | Maximum `.rpkg` upload size |
+| `RAHA_PM_DB_HOST` | `127.0.0.1` | MySQL host |
+| `RAHA_PM_DB_PORT` | `3306` | MySQL port |
+| `RAHA_PM_DB_USER` | `root` | MySQL user |
+| `RAHA_PM_DB_PASSWORD` | empty | MySQL password |
+| `RAHA_PM_DB_NAME` | `raha_pm` | MySQL database |
+| `RAHA_MYSQL_LIBRARY` | auto-discovery | Full path to MySQL/MariaDB client shared library |
+| `RAHA_PM_SECRET` | empty | Secret mixed into session token seeds |
+
+The server reads database settings from the process environment only; it does
+not load `.env` files or read a database config file. With PM2, set them in the
+ecosystem `env` block and recreate the app (`pm2 delete <name>` then `pm2 start
+ecosystem.config.cjs`), because a plain restart may keep the old environment.
+With systemd, use `EnvironmentFile=` in the unit and run `systemctl daemon-reload`
+before restarting. The MySQL client library is loaded dynamically; if it is
+missing, install a client package (`libmariadb3` or equivalent) and set
+`RAHA_MYSQL_LIBRARY` to the full versioned `.so` path when needed.
+
+When local MySQL is reachable, the server supports accounts, sign-in/registration,
+package publishing, and deletion. When MySQL is unavailable, browsing and
+downloads still work and the same endpoints degrade cleanly to the read-only
+status path. `GET /api/v1/status` reports `mysql_available`, `mysql_database`,
+`mysql_server`, and `mysql_error`.
+
+The server is built on `raha.web`, which also provides the full web UI. The
+website and mirrors are plain static files and can sit behind Nginx/Caddy with
+TLS.
+
+## Project Website
+
+The English static project website source lives in `website/` (home,
+documentation, package-manager guide, server/mirror guide, and OS-aware
+download page). The `raha_website` build target (built by default) copies it to
+`build/website`, creates `build/RahaLang.zip`, and places a copy at
+`build/website/downloads/RahaLang.zip` for the download page. The site has no
+external dependencies and can be served by the Raha registry server via
+`RAHA_PM_WEBROOT=build/website` or by any static web server or CDN.
+
+## Testing
+
+The CTest suite covers the interpreter, language, cache, neural model, risk
+package, package manager, platform separation, terminal and database modules,
+the five frameworks, the registry server (including a real localhost
+integration with the Raha server), the training script, and the website.
+
+```sh
+ctest --test-dir build --output-on-failure
+```
+
+When local MySQL is reachable, the suite also exercises the registry web UI:
+registration, session cookies, `.rpkg` upload validation and indexing,
+ownership enforcement on delete, and logout against a test database. When
+MySQL is unavailable, those requests degrade cleanly to the read-only status
 path.
 
-### Sample flow
+The package manager tests cover deterministic archive packing, round-trip
+extraction, tamper rejection, unsafe archive paths, registry building/parsing,
+automatic risk training semantics, mirror configuration, and real localhost
+integration against `packagemanager-server/server.rh`: health check, install
+with automatic risk training and lockfile, mirror sync, serving the mirror, and
+installing from the mirror.
 
-```
-build/raha install math --registry http://rhpm.coodeplus.ir --project my_app
-```
+## Security and Design Guarantees
 
-The C++ test suite `tests/test_package_manager.cpp` covers deterministic
-archive packing, round-trip extraction, tamper rejection, unsafe archive
-paths, registry building/parsing, auto training semantics (train,
-data-only inert, invalid data warning without trust), mirror config
-commands, and real localhost integration against
-`packagemanager-server/server.rh` using the compiled `raha` executable:
-health check, install with automatic risk training and lockfile, mirror
-sync, serving the mirror, and installing from the mirror. When local
-MySQL is reachable it also exercises the English UI at `/`, registration,
-session cookies, `.rpkg` upload validation/indexing/download, ownership
-enforcement on delete, owner deletion, and logout against a test
-database; when MySQL is unavailable it verifies that those requests
-degrade cleanly to the read-only status path.
-`tests/test_website.cmake` verifies the generated website and
-distribution archive.
+- Package archives are deterministic and reproducible (`RAHA-PKG 1`); the
+  SHA-256 of every file and of the whole archive is verified.
+- Dangerous paths such as `..`, absolute paths, backslashes, and drive letters
+  are rejected in archives and registries; extraction happens in a temporary
+  directory followed by an atomic move.
+- Installing a package with `raha.risk` data and a model automatically trains
+  the risk model after installation; training failures are only warnings and
+  never grant automatic trust.
+- No user data is collected or sent, and there is no central trainer. Per-package
+  models are optional and inert unless explicitly trusted.
+- Guards, recovery, static analysis, leak cleanup, and risk scoring reduce risk;
+  they do not prove absolute safety. Passing guards does not guarantee that a
+  program cannot fail for some input.
+- The registry and mirrors are plain static files and can sit behind Nginx or
+  Caddy with TLS. Only `http://` URLs are supported by the client; terminate TLS
+  at a reverse proxy.
+- The analysis cache stores only analysis data and uses checksums for accidental
+  corruption; it is not encrypted or authenticated against deliberate
+  recomputation and is not a security boundary.
